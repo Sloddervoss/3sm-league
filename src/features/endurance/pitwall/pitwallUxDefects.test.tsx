@@ -318,7 +318,7 @@ describe("Bart UX defect 3 — bounded retention without cross-identity or inval
         live contextKey="device|transport-a" motionEnabled={false}
       />,
     );
-    expect(view.container.querySelector("[data-premium-pinned-own-row]")).toBeNull();
+    expect(view.container.querySelectorAll("tbody tr:not(.ptp-class-row)")).toHaveLength(1);
     expect(view.container.querySelectorAll("[data-timing-row-id]")).toHaveLength(1);
   });
 

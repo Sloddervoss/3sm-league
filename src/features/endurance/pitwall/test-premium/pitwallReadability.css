@@ -563,9 +563,6 @@
 [data-pitwall-test-premium] .ptp-timing-table col.ptp-col-sector {
   width: clamp(74px, calc(400px / var(--ptp-sector-count, 1)), 92px);
 }
-[data-pitwall-test-premium] .ptp-timing-table .ptp-own-pinned > tr > td {
-  top: 32px;
-}
 
 /* Focus: dezelfde leesbare maat, geen tweede kleinere typografie. */
 [data-ptp-focus="true"] .ptp-mast-title h1 {
@@ -669,9 +666,6 @@
 [data-ptp-focus="true"] .ptp-timing-table thead th {
   height: 34px;
   font-size: 14px;
-}
-[data-ptp-focus="true"] .ptp-timing-table .ptp-own-pinned > tr > td {
-  top: 34px;
 }
 [data-ptp-focus="true"] .ptp-timing-note {
   font-size: 14px;
@@ -909,7 +903,6 @@
 [data-pitwall-test-premium] .ptp-timing-table col.ptp-col-lap { width: 50px; }
 [data-pitwall-test-premium] .ptp-timing-table col.ptp-col-gap { width: 106px; }
 [data-pitwall-test-premium] .ptp-timing-table col.ptp-col-pit { width: 52px; }
-[data-pitwall-test-premium] .ptp-timing-table .ptp-own-pinned > tr > td { top: 38px; }
 [data-pitwall-test-premium] .ptp-timing-table thead th.ptp-col-gap { width: 106px; }
 [data-pitwall-test-premium] .ptp-timing-table thead th.ptp-col-pit { width: 52px; }
 

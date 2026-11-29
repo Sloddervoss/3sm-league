@@ -230,8 +230,7 @@ export function PremiumTimingPanel({
       : null;
     if (!row) return;
     const headerHeight = root.querySelector("thead")?.getBoundingClientRect().height ?? 28;
-    const ownHeight = root.querySelector(".ptp-own-pinned")?.getBoundingClientRect().height ?? 0;
-    const top = row.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - headerHeight - ownHeight;
+    const top = row.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - headerHeight;
     if (typeof root.scrollTo === "function") {
       root.scrollTo({ top: Math.max(0, top), behavior: motionEnabled ? "smooth" : "auto" });
     } else {
@@ -239,10 +238,8 @@ export function PremiumTimingPanel({
     }
   };
 
-  // Dezelfde gevalideerde waarden in de ranglijst en de vastgezette eigen rij.
-  // De samenvatting heeft geen FLIP-id en verandert de echte sorteervolgorde niet.
-  const renderTimingRow = (r: StandingsDerivation["rows"][number], pinned = false) => {
-    const move = pinned ? 0 : moves[r.id] ?? 0;
+  const renderTimingRow = (r: StandingsDerivation["rows"][number]) => {
+    const move = moves[r.id] ?? 0;
     const modelName = typeof r.carName === "string" ? r.carName.trim() : "";
     const carName = modelName || (r.isPlayer ? ownCarLabel?.trim() : null) || null;
     const timing = live ? sectorTimings?.get(r.id) ?? null : null;
@@ -274,13 +271,12 @@ export function PremiumTimingPanel({
       : live && legacyComplete
         ? `Gecontroleerde laatste ronde · ${metrics?.sectorSource ?? "bron onbekend"} · afwijking ${metrics?.sectorErrorSeconds?.toFixed(3) ?? "onbekend"} s`
         : `Geen gecontroleerde sectorreeks · bronafwijkingen ${metrics?.sectorMismatchCount ?? "onbekend"}`;
-    const flashLap = !pinned && lapFlash[r.id] === r.lap ? r.lap : null;
+    const flashLap = lapFlash[r.id] === r.lap ? r.lap : null;
     return (
       <tr
-        data-timing-row-id={pinned ? undefined : r.id}
-        data-premium-pinned-own-row={pinned ? "true" : undefined}
-        data-pitwall-own-row={!pinned && r.isPlayer ? "true" : undefined}
-        data-premium-own-row={!pinned && r.isPlayer ? "true" : undefined}
+        data-timing-row-id={r.id}
+        data-pitwall-own-row={r.isPlayer ? "true" : undefined}
+        data-premium-own-row={r.isPlayer ? "true" : undefined}
         data-sector-mixed-laps={mixedRow ? "true" : undefined}
         className={r.isPlayer ? "is-own" : undefined}
       >
@@ -302,7 +298,7 @@ export function PremiumTimingPanel({
           <div className="ptp-driver">
             <span className="ptp-driver-line">
               <span className="ptp-driver-name" title={driverLabel(r)}>{driverLabel(r)}</span>
-              {r.isPlayer && <span className="ptp-you">{pinned ? "JIJ · VAST" : "JIJ"}</span>}
+              {r.isPlayer && <span className="ptp-you">JIJ</span>}
             </span>
             <span className="ptp-driver-meta">
               {teamLabel(r) && <span className="ptp-team">{teamLabel(r)}</span>}
@@ -527,13 +523,6 @@ export function PremiumTimingPanel({
               <th scope="col" className="ptp-col-car">Auto</th>
             </tr>
           </thead>
-          {/* Alleen vastzetten als er meer dan één auto is; bij een enkele auto
-              zou dezelfde rij twee keer onder elkaar staan. */}
-          {ownRow && visibleRows.length > 1 && (
-            <tbody className="ptp-own-pinned" aria-label="Eigen auto — vastgezet">
-              {renderTimingRow(ownRow, true)}
-            </tbody>
-          )}
           <tbody>
             {visibleRows.map((r, index) => (
               <Fragment key={r.id}>
