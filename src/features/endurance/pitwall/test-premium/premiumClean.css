@@ -403,9 +403,6 @@
 [data-pitwall-test-premium] .ptp-timing-table col.ptp-col-pit { width: 48px; }
 [data-pitwall-test-premium] .ptp-timing-table col.ptp-col-car { width: 176px; }
 
-[data-pitwall-test-premium] .ptp-timing-table .ptp-own-pinned > tr > td {
-  top: 34px;
-}
 
 [data-pitwall-test-premium] .ptp-pos {
   font-size: 17px;
@@ -427,11 +424,6 @@
   color: #ffb27a;
 }
 
-/* The pinned row is a fallback while the real row is off-screen; keep it
-   visible but quieter than the live own-car row in the classification. */
-[data-pitwall-test-premium] .ptp-timing-table tbody.ptp-own-pinned > tr > td {
-  background: #18120e;
-}
 
 [data-pitwall-test-premium] .ptp-col-time {
   font-size: 15px;
@@ -653,9 +645,6 @@
   height: 46px;
 }
 
-[data-ptp-focus="true"] .ptp-timing-table .ptp-own-pinned > tr > td {
-  top: 32px;
-}
 
 [data-ptp-focus="true"] [data-pitwall-slot="own-car"] {
   display: block;

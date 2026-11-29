@@ -266,8 +266,8 @@ describe("pitwall-test premium — alleen op de testroute, klassiek blijft klass
     details["device-1"] = missing;
     try {
       const { view } = await renderPage();
-      await waitFor(() => expect(view.container.querySelector('[data-premium-pinned-own-row] .ptp-col-car')).not.toBeNull());
-      expect(view.container.querySelector('[data-premium-pinned-own-row] .ptp-col-car')?.textContent).toBe("—");
+      await waitFor(() => expect(view.container.querySelector('[data-premium-own-row] .ptp-col-car')).not.toBeNull());
+      expect(view.container.querySelector('[data-premium-own-row] .ptp-col-car')?.textContent).toBe("—");
     } finally {
       details["device-1"] = original;
     }

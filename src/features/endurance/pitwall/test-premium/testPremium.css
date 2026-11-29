@@ -1067,18 +1067,6 @@
   scrollbar-width: thin;
   scrollbar-color: #33404d #0a0f14;
 }
-/* Volledige eigen rij blijft zichtbaar, ook bij P16/P40 en handmatig scrollen.
-   De normale ranglijst behoudt haar eigen volgorde en haar unieke FLIP-id's. */
-[data-pitwall-test-premium] .ptp-timing-table .ptp-own-pinned > tr > td {
-  position: sticky;
-  top: 28px;
-  z-index: 2;
-  background: #24170e;
-  border-bottom: 2px solid var(--ptp-orange);
-}
-[data-pitwall-test-premium] .ptp-own-pinned .ptp-you {
-  white-space: nowrap;
-}
 [data-pitwall-test-premium] .ptp-timing-scroll:focus-visible {
   outline: 2px solid var(--ptp-orange);
   outline-offset: -2px;
@@ -1824,9 +1812,6 @@
   }
   [data-pitwall-test-premium] .ptp-timing-table col.ptp-col-sector {
     width: clamp(40px, calc(144px / var(--ptp-sector-count, 1)), 48px);
-  }
-  [data-pitwall-test-premium] .ptp-timing-table tbody.ptp-own-pinned {
-    display: none;
   }
   [data-pitwall-test-premium] .ptp-sector-lap-mark {
     font-size: 9px;

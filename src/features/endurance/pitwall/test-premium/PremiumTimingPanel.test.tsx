@@ -156,7 +156,7 @@ describe("premium timing — echte tabel, echte rerender", () => {
     const rival = view.container.querySelector<HTMLElement>('[data-timing-row-id="a"]')!;
     expect(rival.querySelector(".ptp-col-car")?.textContent).toBe("BMW M4 GT4");
     expect(rival.querySelector(".ptp-col-class")).toBeNull();
-    const own = view.container.querySelector<HTMLElement>('[data-premium-pinned-own-row]')!;
+    const own = view.container.querySelector<HTMLElement>('[data-premium-own-row]')!;
     expect(own.querySelector(".ptp-col-car")?.textContent).toBe("Porsche 718 Cayman GT4");
   });
 
@@ -164,23 +164,25 @@ describe("premium timing — echte tabel, echte rerender", () => {
     const view = renderPanel([row("a", 1, 10, { carClass: "GT4", carName: "  " })], { ownCarLabel: "Porsche 718 Cayman GT4" });
     expect(view.container.querySelector('[data-timing-row-id="a"] .ptp-col-car')?.textContent).toBe("—");
   });
-  it("houdt de volledige eigen auto op P16 vast zonder de ranglijst of FLIP-identiteit te vervalsen", () => {
+  it("toont eigen tijden één keer op P16 en behoudt de samenvatting erboven", () => {
     const rows = Array.from({ length: 29 }, (_, n) => row(`car-${n + 1}`, n + 1, 10, { isPlayer: n === 15 }));
     const view = renderPanel(rows);
-    const pinned = view.container.querySelector("[data-premium-pinned-own-row]") as HTMLElement;
-    expect(pinned).not.toBeNull();
-    expect(within(pinned).getByLabelText("Positie 16")).toBeTruthy();
-    expect(within(pinned).getByText("Coureur car-16")).toBeTruthy();
-    expect(pinned.querySelector("[data-timing='last-lap']")?.textContent).toBe("1:32.400");
-    expect(pinned.hasAttribute("data-timing-row-id")).toBe(false);
+    const own = view.container.querySelector("[data-premium-own-row]") as HTMLElement;
+    expect(view.container.querySelectorAll("tbody tr:not(.ptp-class-row)")).toHaveLength(29);
+    expect(screen.getAllByText("Coureur car-16", { exact: true })).toHaveLength(1);
+    expect(view.container.querySelector(".ptp-focus-cell[data-tone=own]")?.textContent).toContain("P16");
+    expect(within(own).getByLabelText("Positie 16")).toBeTruthy();
+    expect(within(own).getByText("Coureur car-16")).toBeTruthy();
+    expect(own.querySelector("[data-timing='last-lap']")?.textContent).toBe("1:32.400");
+    expect(own.getAttribute("data-timing-row-id")).toBe("car-16");
     expect(view.container.querySelectorAll("[data-timing-row-id]")).toHaveLength(29);
     expect([...view.container.querySelectorAll("[data-timing-row-id]")].map((el) => el.getAttribute("data-timing-row-id"))).toEqual(rows.map((r) => r.id));
     expect(animate).not.toHaveBeenCalled();
   });
 
-  it("verzint geen vaste eigen rij wanneer de bron geen eigen auto aanwijst", () => {
+  it("verzint geen eigen rij wanneer de bron geen eigen auto aanwijst", () => {
     const view = renderPanel([row("a", 1), row("b", 2)]);
-    expect(view.container.querySelector("[data-premium-pinned-own-row]")).toBeNull();
+    expect(view.container.querySelector("[data-premium-own-row]")).toBeNull();
   });
 
   it("houdt een expliciete sectorplek zichtbaar zonder een driesectorbaan te verzinnen", () => {
@@ -188,16 +190,16 @@ describe("premium timing — echte tabel, echte rerender", () => {
     expect(screen.getByRole("columnheader", { name: "Sectoren" })).toBeTruthy();
     expect(screen.queryByRole("columnheader", { name: "S1" })).toBeNull();
     expect(view.container.querySelector(".ptp-class-row th")?.getAttribute("colspan")).toBe(String(view.container.querySelectorAll("thead th").length));
-    const rows = view.container.querySelectorAll("[data-timing-row-id], [data-premium-pinned-own-row]");
+    const rows = view.container.querySelectorAll("[data-timing-row-id]");
     for (const r of rows) expect(r.querySelector(".ptp-col-sector")?.textContent).toBe("—");
   });
 
-  it("houdt alle zes door de bestaande layouthelper opgegeven sectorkolommen in beide rijen", () => {
+  it("houdt alle zes door de bestaande layouthelper opgegeven sectorkolommen in alle rijen", () => {
     vi.spyOn(paceSeries, "trackSectorCount").mockReturnValue(6);
     const view = renderPanel([row("me", 16, 10, { isPlayer: true })]);
     for (let n = 1; n <= 6; n++) expect(screen.getByRole("columnheader", { name: `S${n}` })).toBeTruthy();
     expect(screen.queryByRole("columnheader", { name: "Sectoren" })).toBeNull();
-    for (const r of view.container.querySelectorAll("[data-timing-row-id], [data-premium-pinned-own-row]")) {
+    for (const r of view.container.querySelectorAll("[data-timing-row-id]")) {
       expect(r.querySelectorAll(".ptp-col-sector")).toHaveLength(6);
       expect(r.querySelectorAll("td")).toHaveLength(view.container.querySelectorAll("thead th").length);
     }
@@ -423,8 +425,17 @@ describe("premium timing — echte tabel, echte rerender", () => {
       row("me", 3, 10, { isPlayer: true, driverName: "Vincent" }),
     ]);
     const ownButton = screen.getByRole("button", { name: /Eigen rij/ });
-    expect(() => fireEvent.click(ownButton)).not.toThrow();
-    expect(view.container.querySelector("tr[data-timing-row-id='me']")).not.toBeNull();
+    const root = screen.getByRole("region", { name: /Live timing/ });
+    const own = view.container.querySelector("tr[data-timing-row-id='me']")!;
+    const rect = (top: number, height = 0) => ({ top, height }) as DOMRect;
+    Object.defineProperty(root, "getBoundingClientRect", { value: () => rect(100) });
+    Object.defineProperty(root.querySelector("thead")!, "getBoundingClientRect", { value: () => rect(100, 32) });
+    Object.defineProperty(own, "getBoundingClientRect", { value: () => rect(250) });
+    const scrollTo = vi.fn();
+    Object.defineProperty(root, "scrollTo", { value: scrollTo });
+    root.scrollTop = 40;
+    fireEvent.click(ownButton);
+    expect(scrollTo).toHaveBeenCalledWith({ top: 158, behavior: "smooth" });
   });
 
   it("toont in de eigen focuscel dezelfde gap tot de auto voor je als de klassieke strook", () => {
