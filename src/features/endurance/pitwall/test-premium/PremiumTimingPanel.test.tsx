@@ -448,6 +448,15 @@ describe("premium timing — echte tabel, echte rerender", () => {
     expect(own.textContent).toContain("-2.4s");
   });
 
+  it("verbergt de oude gap in de tabel en focusstrook offline, zonder rondetijden te wissen", () => {
+    const me = row("me", 2, 10, { isPlayer: true });
+    const behind = row("behind", 5, 9, { gapToPlayerSeconds: -786.8 });
+    const view = renderPanel([me, behind], { standings: standings([me, behind], { behind }), live: false });
+    expect(screen.queryByText("-786.8s")).toBeNull();
+    expect(view.container.querySelector('[data-timing-row-id="behind"] [data-timing="gap"]')?.textContent).toBe("—");
+    expect(view.container.querySelector('[data-timing-row-id="behind"] [data-timing="last-lap"]')?.textContent).toContain("1:32.400");
+  });
+
   it("toont een expliciet streepje voor een ontbrekende of ongeldige Safety Rating", () => {
     const view = renderPanel([
       row("a", 1, 10, { safetyRating: 5.5, licenseClass: "A" }),

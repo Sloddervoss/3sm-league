@@ -139,7 +139,7 @@ export const StandingsWidget = ({ v3, standings, ownCarLabel, ownCarNumber, live
       </div> : <>
       {/* AHEAD / YOU / BEHIND — wie zit er direct voor en achter je. */}
       <div className="grid gap-px border-b border-[#161C27] bg-[#161C27] sm:grid-cols-3" data-pitwall-slot="ahead-you-behind">
-        <RelativeRow tone="sky" label="Voor" opponent={ahead} trend={aheadTrend} />
+        <RelativeRow tone="sky" label="Voor" opponent={ahead} trend={live ? aheadTrend : null} live={live} />
         <div className="bg-orange-500/[0.09] px-3.5 py-2">
           <p className="text-[10px] font-black uppercase tracking-[0.16em] text-orange-300">Jij</p>
           <div className="mt-1 flex items-baseline gap-1.5 font-mono text-[12px] font-bold text-white">
@@ -147,11 +147,11 @@ export const StandingsWidget = ({ v3, standings, ownCarLabel, ownCarNumber, live
             {ownCarNumber && <span className="text-slate-400">#{ownCarNumber}</span>}
             <span className="truncate">{ownCarLabel ?? "Mijn auto"}</span>
             {ahead && (
-              <span className="ml-auto text-[12px] font-black text-orange-300">{ahead.inPit ? "PIT" : renderGap(ahead)}</span>
+              <span className="ml-auto text-[12px] font-black text-orange-300">{live && ahead.inPit ? "PIT" : renderGap(ahead, false, live)}</span>
             )}
           </div>
         </div>
-        <RelativeRow tone="rose" label="Achter" opponent={behind} trend={behindTrend} />
+        <RelativeRow tone="rose" label="Achter" opponent={behind} trend={live ? behindTrend : null} live={live} />
       </div>
 
       {visibleRows.length > 0 && (
@@ -231,7 +231,7 @@ export const StandingsWidget = ({ v3, standings, ownCarLabel, ownCarNumber, live
                           r.carNumber ? `nummer ${r.carNumber}` : null,
                           r.bestLapSeconds != null ? `beste ${preciseLapTime(r.bestLapSeconds)}` : null,
                           r.lap != null ? `ronde ${r.lap}` : null,
-                          renderGap(r, false) !== "—" ? `gap ${renderGap(r, false)}` : null,
+                          renderGap(r, false, live) !== "—" ? `gap ${renderGap(r, false, live)}` : null,
                           r.inPit ? "in de pit" : null,
                         ].filter(Boolean).join(" · ")}
                       </span>
@@ -274,7 +274,7 @@ export const StandingsWidget = ({ v3, standings, ownCarLabel, ownCarNumber, live
                       );
                     })}
                     <td className="pitwall-col-secondary px-2 py-1.5 text-right font-mono text-slate-300">{r.lap ?? "—"}</td>
-                    <td className="pitwall-col-secondary px-2 py-1.5 text-right font-mono font-semibold text-orange-300">{renderGap(r, false)}</td>
+                    <td className="pitwall-col-secondary px-2 py-1.5 text-right font-mono font-semibold text-orange-300">{renderGap(r, false, live)}</td>
                     <td className="pitwall-col-secondary px-2 py-1.5 text-center text-[11px] font-bold text-yellow-400">{r.inPit ? "PIT" : "—"}</td>
                   </tr>
                 </Fragment>
@@ -298,11 +298,13 @@ function RelativeRow({
   label,
   opponent,
   trend,
+  live,
 }: {
   tone: "sky" | "rose";
   label: string;
   opponent: V3Opponent | null;
   trend: number | null;
+  live: boolean;
 }) {
   const labelClass = tone === "sky" ? "text-sky-300" : "text-rose-300";
   return (
@@ -315,7 +317,7 @@ function RelativeRow({
           <span className="truncate">{driverLabel(opponent)}</span>
           <span className="ml-auto flex items-center gap-1.5">
             <TrendMark rate={trend} />
-            <span className="text-[12px] font-black text-orange-300">{opponent.inPit ? "PIT" : renderGap(opponent)}</span>
+            <span className="text-[12px] font-black text-orange-300">{live && opponent.inPit ? "PIT" : renderGap(opponent, false, live)}</span>
           </span>
         </div>
       ) : (
