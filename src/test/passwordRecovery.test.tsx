@@ -15,6 +15,10 @@ async function open(path: string) {
   vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'test-key');
   mocks.create.mockImplementation((_url, _key, options) => options ? ({ auth: { setSession: mocks.setSession, updateUser: mocks.updateUser, signOut: mocks.signOut } }) : ({ auth: { resetPasswordForEmail: mocks.reset } }));
   window.history.replaceState(null, '', path);
+  const { capturePasswordRecoveryFromLocation } = await import('../lib/passwordRecoveryBootstrap');
+  const { captureShareTokenFromLocation } = await import('../lib/shareTokenBootstrap');
+  capturePasswordRecoveryFromLocation();
+  if (path.includes('type=recovery')) captureShareTokenFromLocation();
   const { default: AuthPage } = await import('../pages/AuthPage');
   render(<MemoryRouter initialEntries={[window.location.pathname + window.location.search]}><AuthPage /></MemoryRouter>);
 }

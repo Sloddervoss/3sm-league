@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import { capturePasswordRecoveryFromLocation } from "./lib/passwordRecoveryBootstrap";
 import { captureShareTokenFromLocation } from "./lib/shareTokenBootstrap";
 import "./index.css";
 
@@ -61,6 +62,7 @@ window.__3smAppStarted = true;
 // The fragment token is captured and stripped before the application module
 // graph loads. App (and any future analytics imported there) can never observe
 // the bearer token in location.href.
+capturePasswordRecoveryFromLocation();
 captureShareTokenFromLocation();
 
 const start = async () => {
