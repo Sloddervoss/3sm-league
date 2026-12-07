@@ -1,15 +1,75 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { supabase } from "@/integrations/supabase/client";
+import { passwordRecovery, supabase } from "@/integrations/supabase/client";
 import { motion } from "framer-motion";
 import { LogIn, UserPlus, Mail, Lock, User } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import { toast } from "sonner";
 
-const AuthPage = () => {
+const PasswordRecoveryPage = () => {
+  const [account, setAccount] = useState<string | null | undefined>(passwordRecovery ? undefined : null);
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [done, setDone] = useState(false);
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    let mounted = true;
+    passwordRecovery?.session.then((email) => { if (mounted) setAccount(email); });
+    return () => { mounted = false; };
+  }, []);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!account || !passwordRecovery || saving || done) return;
+    if (password.length < 6 || password !== confirm) {
+      setMessage(password.length < 6 ? "Gebruik minimaal 6 tekens." : "De wachtwoorden komen niet overeen.");
+      return;
+    }
+    setSaving(true);
+    setMessage("");
+    try {
+      const error = await passwordRecovery.update(password);
+      if (error) {
+        if (error.status === 401 || error.status === 403 || error.code === "session_not_found") setAccount(null);
+        else setMessage(error.code === "same_password" ? "Kies een ander wachtwoord dan je vorige." : error.code === "weak_password" ? "Kies een sterker wachtwoord." : "Opslaan is niet gelukt. Probeer opnieuw.");
+      } else {
+        setPassword("");
+        setConfirm("");
+        setDone(true);
+      }
+    } catch {
+      setMessage("Opslaan is niet gelukt. Probeer opnieuw.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const inputStyle = "w-full rounded-md border border-border bg-secondary p-2.5 text-foreground";
+  return (
+    <main className="min-h-screen flex items-center justify-center bg-background px-4">
+      <section className="w-full max-w-md rounded-lg border border-border bg-card p-8">
+        <h1 className="font-heading text-2xl font-black mb-4">Nieuw wachtwoord</h1>
+        {done ? <><p role="status">Je wachtwoord is gewijzigd.</p><a className="underline" href="/auth/">Naar inloggen</a></>
+          : account === undefined ? <p role="status">Resetlink controleren…</p>
+          : !account ? <><p role="alert">Deze resetlink is ongeldig of verlopen.</p><a className="underline" href="/auth/?forgot=1">Vraag een nieuwe resetlink aan</a></>
+          : <form onSubmit={submit} className="space-y-4">
+              <p>Wachtwoord wijzigen voor <strong className="break-all">{account}</strong></p>
+              <label className="block">Nieuw wachtwoord<input className={inputStyle} type="password" autoComplete="new-password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+              <label className="block">Herhaal wachtwoord<input className={inputStyle} type="password" autoComplete="new-password" required minLength={6} value={confirm} onChange={(e) => setConfirm(e.target.value)} /></label>
+              {message && <p role="alert">{message}</p>}
+              <button type="submit" disabled={saving} className="w-full rounded-md bg-gradient-racing p-2.5 font-bold text-primary-foreground disabled:opacity-50">{saving ? "Opslaan…" : "Wachtwoord opslaan"}</button>
+            </form>}
+      </section>
+    </main>
+  );
+};
+
+const LoginPage = ({ startForgot }: { startForgot: boolean }) => {
   const [isLogin, setIsLogin] = useState(true);
-  const [isForgotPassword, setIsForgotPassword] = useState(false);
+  const [isForgotPassword, setIsForgotPassword] = useState(startForgot);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -22,7 +82,7 @@ const AuthPage = () => {
     e.preventDefault();
     setLoading(true);
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/auth`,
+      redirectTo: `${window.location.origin}/auth/?reset=1`,
     });
     if (error) {
       toast.error(error.message);
@@ -200,6 +260,11 @@ const AuthPage = () => {
       <Footer />
     </div>
   );
+};
+
+const AuthPage = () => {
+  const [params] = useSearchParams();
+  return params.has("reset") ? <PasswordRecoveryPage /> : <LoginPage startForgot={params.has("forgot")} />;
 };
 
 export default AuthPage;
