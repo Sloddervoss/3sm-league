@@ -69,6 +69,8 @@ describe("0.4.2 standings derivation", () => {
     expect(renderGap(null)).toBe("—");
     expect(renderPosition(null)).toBe("—");
     expect(renderGap(opp({ id: "a", gapToPlayerSeconds: 2.1 }))).toBe("+2.1s");
+    expect(renderGap(opp({ id: "a", gapToPlayerSeconds: 2.1, connected: false }))).toBe("—");
+    expect(renderGap(opp({ id: "a", gapToPlayerSeconds: -786.8 }), false, false)).toBe("—");
     expect(renderPosition(6)).toBe("6");
   });
 

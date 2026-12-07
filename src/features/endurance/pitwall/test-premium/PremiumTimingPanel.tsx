@@ -65,6 +65,7 @@ function FocusCell({
   own,
   gapTitle,
   gapNote,
+  live = true,
 }: {
   tone: "ahead" | "own" | "behind";
   label: string;
@@ -79,6 +80,7 @@ function FocusCell({
   };
   gapTitle?: string;
   gapNote?: string;
+  live?: boolean;
 }) {
   const value = own
     ? {
@@ -93,8 +95,8 @@ function FocusCell({
           position: opponent.position ?? null,
           number: opponent.carNumber ?? null,
           name: driverLabel(opponent),
-          gap: opponent.inPit ? "PIT" : renderGap(opponent),
-          pit: Boolean(opponent.inPit),
+          gap: live && opponent.inPit ? "PIT" : renderGap(opponent, false, live),
+          pit: Boolean(live && opponent.inPit),
         }
       : null;
 
@@ -317,7 +319,7 @@ export function PremiumTimingPanel({
                 carName ? `auto ${carName}` : null,
                 r.bestLapSeconds != null ? `beste ${preciseLapTime(r.bestLapSeconds)}` : null,
                 r.lap != null ? `ronde ${r.lap}` : null,
-                renderGap(r, false) !== "—" ? `gap ${renderGap(r, false)}` : null,
+                renderGap(r, false, live) !== "—" ? `gap ${renderGap(r, false, live)}` : null,
                 r.inPit ? "in de pit" : null,
               ].filter(Boolean).join(" · ")}
             </span>
@@ -326,9 +328,9 @@ export function PremiumTimingPanel({
         <td
           data-timing="gap"
           className="ptp-col-gap"
-          aria-label={r.isPlayer ? "Gap tot jouw auto: nul" : `Gap tot jouw auto: ${renderGap(r, false)}`}
+          aria-label={r.isPlayer ? "Gap tot jouw auto: nul" : `Gap tot jouw auto: ${renderGap(r, false, live)}`}
         >
-          {renderGap(r, false)}
+          {renderGap(r, false, live)}
         </td>
         <td
           data-timing="last-lap"
@@ -465,7 +467,7 @@ export function PremiumTimingPanel({
       )}
 
       <div className="ptp-focus" aria-label="Direct voor, jij en direct achter">
-        <FocusCell tone="ahead" label="Voor" opponent={standings.ahead} />
+        <FocusCell tone="ahead" label="Voor" opponent={standings.ahead} live={live} />
         <FocusCell
           tone="own"
           label="Jij"
@@ -473,13 +475,13 @@ export function PremiumTimingPanel({
             position: standings.overallPosition,
             number: ownCarNumber,
             name: ownCarLabel,
-            gap: standings.ahead ? (standings.ahead.inPit ? "PIT" : renderGap(standings.ahead)) : null,
-            pit: Boolean(standings.ahead?.inPit),
+            gap: standings.ahead ? (live && standings.ahead.inPit ? "PIT" : renderGap(standings.ahead, false, live)) : null,
+            pit: Boolean(live && standings.ahead?.inPit),
           }}
           gapTitle={standings.ahead ? "Gap tot de auto voor je" : undefined}
           gapNote={standings.ahead ? "tot voor" : undefined}
         />
-        <FocusCell tone="behind" label="Achter" opponent={standings.behind} />
+        <FocusCell tone="behind" label="Achter" opponent={standings.behind} live={live} />
       </div>
 
       <div

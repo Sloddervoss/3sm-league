@@ -133,8 +133,8 @@ export function deriveStandings(
 }
 
 /** Render a gap value: prefer gapToPlayer for ahead/behind, else null. */
-export function renderGap(o: V3Opponent | null, useLeader = false): string {
-  if (!o) return "—";
+export function renderGap(o: V3Opponent | null, useLeader = false, live = true): string {
+  if (!live || !o || o.connected === false) return "—";
   const secs = useLeader ? o.gapToLeaderSeconds : o.gapToPlayerSeconds;
   if (secs == null || isNaN(secs) || !isFinite(secs)) return "—";
   return `${secs >= 0 ? "+" : ""}${secs.toFixed(1)}s`;
