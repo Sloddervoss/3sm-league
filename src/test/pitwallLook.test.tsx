@@ -146,6 +146,23 @@ describe("Live timing — kolommen, klassesortering en de eigen rij", () => {
     expect(screen.queryByText(/achter leider/i)).toBeNull();
   });
 
+  it("verbergt gaps en trends bij offline gaan en toont actuele waarden na reconnect", () => {
+    const props = { standings, ownCarLabel: "3SM Endurance", ownCarNumber: null };
+    const view = render(<StandingsWidget {...props} live />);
+    expect(screen.getAllByText("-42.8s").length).toBeGreaterThan(0);
+    expect(screen.getByText(/^sluit /)).toBeInTheDocument();
+    view.rerender(<StandingsWidget {...props} live={false} />);
+    expect(screen.queryByText("-42.8s")).toBeNull();
+    expect(screen.queryByText(/^sluit /)).toBeNull();
+    const fresh = { ...standings,
+      rows: standings.rows.map((r) => r.id === "p1" ? { ...r, gapToPlayerSeconds: -2.7 } : r),
+      ahead: standings.ahead ? { ...standings.ahead, gapToPlayerSeconds: -2.7 } : null,
+    };
+    view.rerender(<StandingsWidget {...props} standings={fresh} live />);
+    expect(screen.getAllByText("-2.7s").length).toBeGreaterThan(0);
+    expect(screen.queryByText("-42.8s")).toBeNull();
+  });
+
   it("houdt de klassesortering en toont de klassenkop met het aantal in beeld", () => {
     const view = render(<StandingsWidget standings={standings} ownCarLabel="3SM Endurance" ownCarNumber={null} live />);
     const rows = view.container.querySelectorAll("tbody tr[data-pitwall-own-row], tbody tr:not([data-pitwall-own-row])");
