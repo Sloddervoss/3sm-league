@@ -1,0 +1,13 @@
+[Unit]
+Description=Refresh the read-only 3SM iRacing race-week feed
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/3sm-iracing-preview/venv/bin/python /opt/3sm-iracing-preview/refresh-iracing-preview.py /var/www/3sm/downloads/iracing-endurance-preview.json
+TimeoutStartSec=90
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/www/3sm/downloads

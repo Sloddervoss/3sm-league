@@ -6,7 +6,7 @@ import { useLanguage } from "@/i18n/useLanguage";
 import { amsToUTC } from "@/lib/dateHelpers";
 import PreviewModal from "@/components/preview/PreviewModal";
 import { Field, inputClass, Panel, PrimaryButton, SecondaryButton, StatusPill } from "../shared/ui";
-import { PreliminaryEnduranceSchedule } from "./PreliminaryEnduranceSchedule";
+import { preliminaryCatalogCards, usePreliminaryEnduranceFeed } from "./preliminaryEndurance";
 import { InviteePicker } from "./InviteePicker";
 import {
   catalogDateWindow,
@@ -106,12 +106,13 @@ const officialEventLogos: Record<string, string> = {
 
 /** Uniek-logo voor een event: exacte source_key eerste, dan serie-prefix (bv. serie-race). */
 const officialEventLogoFor = (sourceKey: string): string | undefined => {
+  const seriesKey = /:(?:week\d+|preview):/.test(sourceKey) ? sourceKey.replace(/^iracing:\d{4}:/, "iracing:2026:") : sourceKey;
   const exact = officialEventLogos[sourceKey];
   if (exact) return exact;
   return Object.entries(officialEventLogos)
     .filter(([key]) => key !== "iracing:2026:portimao-1000")
     .sort(([a], [b]) => b.length - a.length)
-    .find(([key]) => sourceKey.startsWith(`${key}:`))?.[1];
+    .find(([key]) => seriesKey.startsWith(`${key}:`))?.[1];
 };
 
 const fallbackEventVisual = "/endurance-assets/endurance-card-landscape.webp";
@@ -254,7 +255,7 @@ const ActivationPanel = ({ event, slot, onClose }: { event: IRacingCatalogEvent;
   </Panel>;
 };
 
-const CompactEventCard = ({ event, onOpen, canManage, interestedCount }: { event: IRacingCatalogEvent; onOpen: () => void; canManage: boolean; interestedCount: number }) => {
+const CompactEventCard = ({ event, onOpen, canManage, interestedCount, preview = false }: { event: IRacingCatalogEvent; onOpen: () => void; canManage: boolean; interestedCount: number; preview?: boolean }) => {
   const { language } = useLanguage();
   const c = copy[language];
   const selected = selectedCatalogSlot(event);
@@ -273,16 +274,16 @@ const CompactEventCard = ({ event, onOpen, canManage, interestedCount }: { event
     </div>
     <div className="space-y-3 p-5">
       <div className="flex flex-wrap gap-2">
-        <StatusPill>{c.officialSource}</StatusPill>
+        <StatusPill>{preview ? (language === "nl" ? "Voorlopig" : "Preliminary") : c.officialSource}</StatusPill>
         <StatusPill tone={selected ? "orange" : "neutral"}>{selected ? c.selected : event.slots.length ? c.slotsKnown(futureSlots.length) : c.timesFollow}</StatusPill>
       </div>
       <h3 className="font-heading text-xl font-black leading-tight text-white">{event.name}</h3>
       <div className="space-y-1.5 text-xs text-gray-400">
         <p className="flex gap-2"><CalendarDays className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" />{catalogDateWindow(event, language)}</p>
         <p className="flex gap-2"><MapPinned className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" />{event.circuit ?? "Circuit nog niet gepubliceerd"}{event.configuration ? ` · ${event.configuration}` : ""}</p>
-        <p className="flex gap-2"><Gauge className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" />{event.class_ids.join(" · ") || "Klassen nog niet gepubliceerd"}</p>
+        <p className="flex gap-2"><Gauge className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" />{preview ? (language === "nl" ? "Inschrijving nog niet open" : "Registration not open yet") : event.class_ids.join(" · ") || "Klassen nog niet gepubliceerd"}</p>
       </div>
-      <p className="pt-1 text-xs font-bold text-orange-300 group-hover:text-orange-200">{c.cardDetails}</p>
+      <p className="pt-1 text-xs font-bold text-orange-300 group-hover:text-orange-200">{preview ? (language === "nl" ? "Bekijk details →" : "View details →") : c.cardDetails}</p>
     </div>
   </button>;
 };
@@ -415,30 +416,42 @@ export const IRacingEventCatalog = () => {
     return () => window.clearInterval(timer);
   }, []);
   const [openEventId, setOpenEventId] = useState<string | null>(null);
-  const visible = useMemo(() => {
-    const today = catalogTodayAmsterdam(now);
-    return sortCatalogByNextStart(events.filter((event) => isRaceableCatalogEvent(event, today, now)));
-  }, [events, now]);
+  const today = catalogTodayAmsterdam(now);
+  const { data: previewFeed } = usePreliminaryEnduranceFeed();
+  const previews = useMemo(() => preliminaryCatalogCards(events, today, previewFeed), [events, today, previewFeed]);
+  const previewIds = useMemo(() => new Set(previews.map((event) => event.id)), [previews]);
+  const visible = useMemo(() => sortCatalogByNextStart([
+    ...events.filter((event) => isRaceableCatalogEvent(event, today, now)), ...previews,
+  ], now), [events, now, today, previews]);
 
   if (isLoading) return <Panel><p role="status" className="text-sm text-gray-400">{c.loading}</p></Panel>;
-  const preliminary = <PreliminaryEnduranceSchedule events={events} now={now} language={language} />;
-  if (isError) return <><Panel><p role="alert" className="text-sm text-red-300">Officiële kalender kon niet worden geladen: {(error as Error).message}</p></Panel>{preliminary}</>;
-  if (!visible.length) return preliminary;
+  if (!visible.length && !isError) return null;
 
   const openEvent = openEventId ? visible.find((event) => event.id === openEventId) ?? null : null;
-
+  const openPreview = openEvent && previewIds.has(openEvent.id) ? openEvent : null;
+  const close = () => setOpenEventId(null);
   return <section aria-labelledby="official-endurance-title" className="space-y-5">
     <div><p className="text-xs font-black uppercase tracking-[0.22em] text-orange-400">{c.calendarEyebrow}</p><h2 id="official-endurance-title" className="mt-2 font-heading text-3xl font-black text-white">Endurance & Special Events</h2><p className="mt-2 max-w-3xl text-sm leading-relaxed text-gray-400">{c.intro}</p></div>
+    {isError && <Panel><p role="alert" className="text-sm text-red-300">Officiële kalender kon niet worden geladen: {(error as Error).message}</p></Panel>}
     <div className="grid gap-5 md:grid-cols-2 2xl:grid-cols-3">
       {visible.map((event) => <CompactEventCard
         key={event.id}
         event={event}
         onOpen={() => setOpenEventId(event.id)}
-        canManage={canManage}
+        canManage={canManage && !previewIds.has(event.id)}
+        preview={previewIds.has(event.id)}
         interestedCount={managerInterest.find((row) => row.catalog_event_id === event.id)?.interested_count ?? 0}
       />)}
     </div>
-    {preliminary}
-    <EventDetailModal event={openEvent} open={Boolean(openEvent)} onClose={() => setOpenEventId(null)} canManage={canManage} />
+    {openPreview ? <PreviewModal open onClose={close} ariaLabel={`${openPreview.name} details`} maxWidth="720px">
+      <div className="space-y-4 p-6 sm:p-8">
+        <StatusPill>{language === "nl" ? "Voorlopig" : "Preliminary"}</StatusPill>
+        <h3 className="font-heading text-2xl font-black text-white">{openPreview.name}</h3>
+        <EventVisual event={openPreview} className="h-24 w-full max-w-md object-contain object-left" />
+        <p className="text-sm text-gray-300">{catalogDateWindow(openPreview, language)}</p>
+        <p className="text-sm text-gray-300">{language === "nl" ? "Starttijden volgen. Inschrijven is nog niet mogelijk." : "Start times are pending. Registration is not open yet."}</p>
+        <a href={openPreview.official_url ?? undefined} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 text-sm text-orange-300">{language === "nl" ? "Bekijk de bron" : "View the source"}<ExternalLink className="h-4 w-4" /></a>
+      </div>
+    </PreviewModal> : <EventDetailModal event={openEvent} open={Boolean(openEvent)} onClose={close} canManage={canManage} />}
   </section>;
 };

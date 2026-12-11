@@ -58,6 +58,11 @@ vi.mock("@/features/endurance/repository/iracingEventsRepository", () => ({
   ] }),
 }));
 
+vi.mock("@/features/endurance/calendar/preliminaryEndurance", async (original) => ({
+  ...(await original<typeof import("@/features/endurance/calendar/preliminaryEndurance")>()),
+  usePreliminaryEnduranceFeed: () => ({}),
+}));
+
 const renderCatalog = (language: "nl" | "en" = "nl") => {
   localStorage.setItem("3sm-language", language);
   return render(<LanguageProvider><MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><IRacingEventCatalog /></MemoryRouter></LanguageProvider>);
@@ -74,6 +79,18 @@ describe("iRacing Endurance catalogus browserflow", () => {
     mutateAsync.mockClear(); setSlotInterest.mockClear(); setEventInterest.mockClear();
     localClassIds.current = ["GTP", "LMP2", "GT3"]; localStorage.clear();
     authRoles.isSuperAdmin = false; authRoles.isEnduranceManager = true;
+  });
+
+  it("toont voorlopige races als afzonderlijke kaarten in hetzelfde overzicht, ook voor managers zonder inschrijfacties", () => {
+    vi.setSystemTime(new Date("2026-12-11T12:00:00Z"));
+    renderCatalog();
+    expect(screen.getAllByText("Voorlopig")).toHaveLength(36);
+    fireEvent.click(screen.getByRole("button", { name: /Details voor Production Endurance Challenge — Tsukuba/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Inschrijven is nog niet mogelijk");
+    expect(dialog).not.toHaveTextContent(/Ik heb interesse|Deze gaan we rijden|Open race/);
+    expect(setEventInterest).not.toHaveBeenCalled();
+    expect(mutateAsync).not.toHaveBeenCalled();
   });
 
   afterEach(() => {

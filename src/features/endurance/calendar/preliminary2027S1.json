@@ -1,236 +1,293 @@
-[
-  {
-    "id": 419,
-    "slug": "imsa-endurance-series",
-    "source": "https://www.optimal-lap.gg/schedule/2027-season-1/series/imsa-endurance-series-419",
-    "weeks": [
-      [
-        1,
-        "Watkins Glen International Cup"
-      ],
-      [
-        3,
-        "Mobility Resort Motegi Grand Prix"
-      ],
-      [
-        5,
-        "Daytona International Speedway Road Course"
-      ],
-      [
-        7,
-        "Hockenheimring Baden-Württemberg Grand Prix"
-      ],
-      [
-        9,
-        "Autodromo Internazionale del Mugello Grand Prix"
-      ],
-      [
-        11,
-        "Road America Full Course"
-      ]
-    ]
-  },
-  {
-    "id": 331,
-    "slug": "global-endurance-tour",
-    "source": "https://www.optimal-lap.gg/schedule/2027-season-1/series/global-endurance-tour-331",
-    "weeks": [
-      [
-        2,
-        "Circuit Paul Ricard Grand Prix"
-      ],
-      [
-        4,
-        "Canadian Tire Motorsports Park"
-      ],
-      [
-        6,
-        "MotorLand Aragón Outer"
-      ],
-      [
-        8,
-        "Autodromo Internazionale Enzo e Dino Ferrari Grand Prix"
-      ],
-      [
-        10,
-        "Autódromo José Carlos Pace Grand Prix"
-      ],
-      [
-        12,
-        "Circuit de Spa-Francorchamps Grand Prix Pits"
-      ]
-    ]
-  },
-  {
-    "id": 584,
-    "slug": "production-endurance-challenge",
-    "source": "https://www.optimal-lap.gg/schedule/2027-season-1/series/production-endurance-challenge-584",
-    "weeks": [
-      [
-        1,
-        "Tsukuba Circuit 2000 Full"
-      ],
-      [
-        2,
-        "Circuit Paul Ricard East"
-      ],
-      [
-        3,
-        "Virginia International Raceway Full Course"
-      ],
-      [
-        4,
-        "Autódromo Hermanos Rodríguez Grand Prix"
-      ],
-      [
-        5,
-        "Autodromo Internazionale del Mugello Short"
-      ],
-      [
-        6,
-        "[Legacy] Phoenix Raceway - 2008 Road Course"
-      ],
-      [
-        7,
-        "New Hampshire Motor Speedway Road Course with South Oval"
-      ],
-      [
-        8,
-        "Okayama International Circuit Full Course"
-      ],
-      [
-        9,
-        "Circuit de Barcelona Catalunya Historic"
-      ],
-      [
-        10,
-        "Road America Full Course"
-      ],
-      [
-        11,
-        "Charlotte Motor Speedway Roval 2025"
-      ],
-      [
-        12,
-        "Sebring International Raceway International"
-      ]
-    ]
-  },
-  {
-    "id": 572,
-    "slug": "imsa-sportscar-endurance-challenge",
-    "source": "https://www.optimal-lap.gg/schedule/2027-season-1/series/imsa-sportscar-endurance-challenge-572",
-    "weeks": [
-      [
-        1,
-        "Hockenheimring Baden-Württemberg Grand Prix"
-      ],
-      [
-        3,
-        "Miami International Autodrome Grand Prix"
-      ],
-      [
-        5,
-        "Daytona International Speedway Road Course"
-      ],
-      [
-        7,
-        "Circuit Paul Ricard Grand Prix"
-      ],
-      [
-        9,
-        "Oulton Park Circuit Intl w/out Brittens"
-      ],
-      [
-        11,
-        "Sebring International Raceway International"
-      ]
-    ]
-  },
-  {
-    "id": 492,
-    "slug": "imsa-michelin-pilot-challenge-series",
-    "source": "https://www.optimal-lap.gg/schedule/2027-season-1/series/imsa-michelin-pilot-challenge-series-492",
-    "weeks": [
-      [
-        2,
-        "Okayama International Circuit Full Course"
-      ],
-      [
-        4,
-        "Mount Panorama Circuit"
-      ],
-      [
-        6,
-        "Autódromo José Carlos Pace Grand Prix"
-      ],
-      [
-        8,
-        "Donington Park Racing Circuit National"
-      ],
-      [
-        10,
-        "Red Bull Ring Grand Prix"
-      ],
-      [
-        12,
-        "Nürburgring Grand-Prix-Strecke BES/WEC"
-      ]
-    ]
-  },
-  {
-    "id": 237,
-    "slug": "gt-endurance-series-by-simucube",
-    "source": "https://www.optimal-lap.gg/schedule/2027-season-1/series/gt-endurance-series-by-simucube-237",
-    "weeks": [
-      [
-        1,
-        "Autodromo Nazionale Monza Grand Prix"
-      ],
-      [
-        2,
-        "Road America Full Course"
-      ],
-      [
-        3,
-        "Circuit Paul Ricard Grand Prix"
-      ],
-      [
-        4,
-        "Watkins Glen International Boot"
-      ],
-      [
-        5,
-        "Nürburgring Grand-Prix-Strecke Grand Prix"
-      ],
-      [
-        6,
-        "Daytona International Speedway Road Course"
-      ],
-      [
-        7,
-        "Silverstone Circuit Grand Prix"
-      ],
-      [
-        8,
-        "Circuit de Spa-Francorchamps Grand Prix Pits"
-      ],
-      [
-        9,
-        "St. Petersburg Grand Prix Grand Prix"
-      ],
-      [
-        10,
-        "Red Bull Ring Grand Prix"
-      ],
-      [
-        11,
-        "Mount Panorama Circuit"
-      ],
-      [
-        12,
-        "Circuit des 24 Heures du Mans 24 Heures du Mans"
-      ]
-    ]
-  }
-]
+{
+  "source": "https://archive.org/download/2027s-1/2027s1.pdf",
+  "rows": [
+    {
+      "slug": "gt-endurance-series-by-simucube",
+      "name": "GT Endurance Series by Simucube",
+      "year": 2027,
+      "track": "Autodromo Nazionale Monza - Grand Prix",
+      "start": "2026-12-15",
+      "end": "2026-12-21"
+    },
+    {
+      "slug": "imsa-endurance-series",
+      "name": "IMSA Endurance Series",
+      "year": 2027,
+      "track": "Watkins Glen International - Cup",
+      "start": "2026-12-15",
+      "end": "2026-12-21"
+    },
+    {
+      "slug": "production-endurance-challenge",
+      "name": "Production Endurance Challenge",
+      "year": 2027,
+      "track": "Tsukuba Circuit - 2000 Full",
+      "start": "2026-12-15",
+      "end": "2026-12-21"
+    },
+    {
+      "slug": "global-endurance-tour",
+      "name": "Global Endurance Tour",
+      "year": 2027,
+      "track": "Circuit Paul Ricard - Grand Prix",
+      "start": "2026-12-22",
+      "end": "2026-12-28"
+    },
+    {
+      "slug": "gt-endurance-series-by-simucube",
+      "name": "GT Endurance Series by Simucube",
+      "year": 2027,
+      "track": "Road America - Full Course",
+      "start": "2026-12-22",
+      "end": "2026-12-28"
+    },
+    {
+      "slug": "production-endurance-challenge",
+      "name": "Production Endurance Challenge",
+      "year": 2027,
+      "track": "Circuit Paul Ricard - East",
+      "start": "2026-12-22",
+      "end": "2026-12-28"
+    },
+    {
+      "slug": "gt-endurance-series-by-simucube",
+      "name": "GT Endurance Series by Simucube",
+      "year": 2027,
+      "track": "Circuit Paul Ricard - Grand Prix",
+      "start": "2026-12-29",
+      "end": "2027-01-04"
+    },
+    {
+      "slug": "imsa-endurance-series",
+      "name": "IMSA Endurance Series",
+      "year": 2027,
+      "track": "Mobility Resort Motegi - Grand Prix",
+      "start": "2026-12-29",
+      "end": "2027-01-04"
+    },
+    {
+      "slug": "production-endurance-challenge",
+      "name": "Production Endurance Challenge",
+      "year": 2027,
+      "track": "Virginia International Raceway - Full Course",
+      "start": "2026-12-29",
+      "end": "2027-01-04"
+    },
+    {
+      "slug": "global-endurance-tour",
+      "name": "Global Endurance Tour",
+      "year": 2027,
+      "track": "Canadian Tire Motorsports Park",
+      "start": "2027-01-05",
+      "end": "2027-01-11"
+    },
+    {
+      "slug": "gt-endurance-series-by-simucube",
+      "name": "GT Endurance Series by Simucube",
+      "year": 2027,
+      "track": "Watkins Glen International - Boot",
+      "start": "2027-01-05",
+      "end": "2027-01-11"
+    },
+    {
+      "slug": "production-endurance-challenge",
+      "name": "Production Endurance Challenge",
+      "year": 2027,
+      "track": "Autódromo Hermanos Rodríguez - Grand Prix",
+      "start": "2027-01-05",
+      "end": "2027-01-11"
+    },
+    {
+      "slug": "gt-endurance-series-by-simucube",
+      "name": "GT Endurance Series by Simucube",
+      "year": 2027,
+      "track": "Nürburgring Grand-Prix-Strecke - Grand Prix",
+      "start": "2027-01-12",
+      "end": "2027-01-18"
+    },
+    {
+      "slug": "imsa-endurance-series",
+      "name": "IMSA Endurance Series",
+      "year": 2027,
+      "track": "Daytona International Speedway - Road Course",
+      "start": "2027-01-12",
+      "end": "2027-01-18"
+    },
+    {
+      "slug": "production-endurance-challenge",
+      "name": "Production Endurance Challenge",
+      "year": 2027,
+      "track": "Autodromo Internazionale del Mugello - Short",
+      "start": "2027-01-12",
+      "end": "2027-01-18"
+    },
+    {
+      "slug": "global-endurance-tour",
+      "name": "Global Endurance Tour",
+      "year": 2027,
+      "track": "MotorLand Aragón - Outer",
+      "start": "2027-01-19",
+      "end": "2027-01-25"
+    },
+    {
+      "slug": "gt-endurance-series-by-simucube",
+      "name": "GT Endurance Series by Simucube",
+      "year": 2027,
+      "track": "Daytona International Speedway - Road Course",
+      "start": "2027-01-19",
+      "end": "2027-01-25"
+    },
+    {
+      "slug": "production-endurance-challenge",
+      "name": "Production Endurance Challenge",
+      "year": 2027,
+      "track": "[Legacy] Phoenix Raceway - 2008 - Road Course",
+      "start": "2027-01-19",
+      "end": "2027-01-25"
+    },
+    {
+      "slug": "gt-endurance-series-by-simucube",
+      "name": "GT Endurance Series by Simucube",
+      "year": 2027,
+      "track": "Silverstone Circuit - Grand Prix",
+      "start": "2027-01-26",
+      "end": "2027-02-01"
+    },
+    {
+      "slug": "imsa-endurance-series",
+      "name": "IMSA Endurance Series",
+      "year": 2027,
+      "track": "Hockenheimring Baden-Württemberg - Grand Prix",
+      "start": "2027-01-26",
+      "end": "2027-02-01"
+    },
+    {
+      "slug": "production-endurance-challenge",
+      "name": "Production Endurance Challenge",
+      "year": 2027,
+      "track": "New Hampshire Motor Speedway - Road Course with South Oval",
+      "start": "2027-01-26",
+      "end": "2027-02-01"
+    },
+    {
+      "slug": "global-endurance-tour",
+      "name": "Global Endurance Tour",
+      "year": 2027,
+      "track": "Autodromo Internazionale Enzo e Dino Ferrari - Grand Prix",
+      "start": "2027-02-02",
+      "end": "2027-02-08"
+    },
+    {
+      "slug": "gt-endurance-series-by-simucube",
+      "name": "GT Endurance Series by Simucube",
+      "year": 2027,
+      "track": "Circuit de Spa-Francorchamps - Grand Prix Pits",
+      "start": "2027-02-02",
+      "end": "2027-02-08"
+    },
+    {
+      "slug": "production-endurance-challenge",
+      "name": "Production Endurance Challenge",
+      "year": 2027,
+      "track": "Okayama International Circuit - Full Course",
+      "start": "2027-02-02",
+      "end": "2027-02-08"
+    },
+    {
+      "slug": "gt-endurance-series-by-simucube",
+      "name": "GT Endurance Series by Simucube",
+      "year": 2027,
+      "track": "St. Petersburg Grand Prix - Grand Prix",
+      "start": "2027-02-09",
+      "end": "2027-02-15"
+    },
+    {
+      "slug": "imsa-endurance-series",
+      "name": "IMSA Endurance Series",
+      "year": 2027,
+      "track": "Autodromo Internazionale del Mugello - Grand Prix",
+      "start": "2027-02-09",
+      "end": "2027-02-15"
+    },
+    {
+      "slug": "production-endurance-challenge",
+      "name": "Production Endurance Challenge",
+      "year": 2027,
+      "track": "Circuit de Barcelona Catalunya - Historic",
+      "start": "2027-02-09",
+      "end": "2027-02-15"
+    },
+    {
+      "slug": "global-endurance-tour",
+      "name": "Global Endurance Tour",
+      "year": 2027,
+      "track": "Autódromo José Carlos Pace - Grand Prix",
+      "start": "2027-02-16",
+      "end": "2027-02-22"
+    },
+    {
+      "slug": "gt-endurance-series-by-simucube",
+      "name": "GT Endurance Series by Simucube",
+      "year": 2027,
+      "track": "Red Bull Ring - Grand Prix",
+      "start": "2027-02-16",
+      "end": "2027-02-22"
+    },
+    {
+      "slug": "production-endurance-challenge",
+      "name": "Production Endurance Challenge",
+      "year": 2027,
+      "track": "Road America - Full Course",
+      "start": "2027-02-16",
+      "end": "2027-02-22"
+    },
+    {
+      "slug": "gt-endurance-series-by-simucube",
+      "name": "GT Endurance Series by Simucube",
+      "year": 2027,
+      "track": "Mount Panorama Circuit",
+      "start": "2027-02-23",
+      "end": "2027-03-01"
+    },
+    {
+      "slug": "imsa-endurance-series",
+      "name": "IMSA Endurance Series",
+      "year": 2027,
+      "track": "Road America - Full Course",
+      "start": "2027-02-23",
+      "end": "2027-03-01"
+    },
+    {
+      "slug": "production-endurance-challenge",
+      "name": "Production Endurance Challenge",
+      "year": 2027,
+      "track": "Charlotte Motor Speedway - Roval 2025",
+      "start": "2027-02-23",
+      "end": "2027-03-01"
+    },
+    {
+      "slug": "global-endurance-tour",
+      "name": "Global Endurance Tour",
+      "year": 2027,
+      "track": "Circuit de Spa-Francorchamps - Grand Prix Pits",
+      "start": "2027-03-02",
+      "end": "2027-03-08"
+    },
+    {
+      "slug": "gt-endurance-series-by-simucube",
+      "name": "GT Endurance Series by Simucube",
+      "year": 2027,
+      "track": "Circuit des 24 Heures du Mans - 24 Heures du Mans",
+      "start": "2027-03-02",
+      "end": "2027-03-08"
+    },
+    {
+      "slug": "production-endurance-challenge",
+      "name": "Production Endurance Challenge",
+      "year": 2027,
+      "track": "Sebring International Raceway - International",
+      "start": "2027-03-02",
+      "end": "2027-03-08"
+    }
+  ]
+}
