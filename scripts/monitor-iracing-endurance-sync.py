@@ -4,6 +4,7 @@ import argparse
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import shlex
 import subprocess
 import time
 
@@ -12,6 +13,21 @@ REMOTE = (
     'systemctl show 3sm-iracing-endurance-sync.service -p Result --value && '
     'journalctl -u 3sm-iracing-endurance-sync.service -n 40 --no-pager -o cat'
 )
+
+# The public proxy can replace a 502 response with its own page. Read the
+# recorded run over the internal path then, not the previous successful JSON.
+DB_REMOTE = "docker exec supabase-db psql -XAt -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -c " + shlex.quote("begin read only; set local statement_timeout='3s'; select json_build_object('status',status,'finished_at',finished_at,'errors',case when error_summary is null then json_build_array() else json_build_array(error_summary) end) from public.endurance_iracing_sync_runs where finished_at is not null order by started_at desc limit 1; rollback;")
+
+
+def run_remote(host, command):
+    return subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', host, command], capture_output=True, text=True, timeout=15, check=True).stdout
+
+
+def assess_failed_run(db, now):
+    candidate = next((line for line in db.splitlines() if line.startswith('{')), None)
+    if candidate is None or json.loads(candidate).get('status') not in ('partial', 'failed'):
+        return 'De laatste import is mislukt; geen recent foutdetail beschikbaar.'
+    return assess('waiting\nexit-code\n' + candidate, now)
 
 
 def assess(text, now):
@@ -51,10 +67,15 @@ def main():
     parser.add_argument('--report-only', action='store_true')
     args = parser.parse_args()
     try:
-        data = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '3sm-web', REMOTE], capture_output=True, text=True, timeout=15, check=True).stdout
-        issue = assess(data, datetime.now(timezone.utc))
+        data = run_remote('3sm-web', REMOTE)
+        now = datetime.now(timezone.utc)
+        lines = data.splitlines()
+        if lines[:2] == ['waiting', 'exit-code'] and 'error code: 502' in data.rsplit('Starting ', 1)[-1]:
+            issue = assess_failed_run(run_remote('3sm-docker', DB_REMOTE), now)
+        else:
+            issue = assess(data, now)
     except (subprocess.SubprocessError, ValueError):
-        issue = 'De importstatus op 3sm-web is niet bereikbaar of niet leesbaar.'
+        issue = 'De importstatus is niet bereikbaar of niet leesbaar.'
     if args.report_only:
         print(issue or 'Import gezond.')
         return
