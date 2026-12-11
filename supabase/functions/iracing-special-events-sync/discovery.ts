@@ -89,3 +89,12 @@ export function hasSeriesScheduleRows(input: unknown): boolean {
       || (typeof entry.start_date === "string" && entry.start_date.trim() !== "");
   });
 }
+
+/** Keep a repeated track/week in a new season separate from historical races. */
+export function seriesBucketForSeason(sourceKey: string, year: number, seasonId: number): string {
+  const match = /^iracing:\d{4}:([^:]+)$/.exec(sourceKey);
+  if (!match || !Number.isInteger(year) || year < 2000 || !Number.isInteger(seasonId) || seasonId <= 0) {
+    throw new Error("ongeldige bronidentiteit voor endurance-seizoen");
+  }
+  return `iracing:${year}:${match[1]}:season${seasonId}`;
+}
