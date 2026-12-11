@@ -208,3 +208,25 @@ Het signaal `season_mapping: ... series volgt het lopende seizoen niet` betekent
 dat er voor die serie geen lopend seizoen gevonden is. Dat hangt aan het seizoen
 en niet aan het kalenderjaar, zodat een seizoen dat over de jaarwisseling loopt
 geen valse melding geeft.
+
+## Seizoenswissel en bewaking
+
+- Een gepubliceerde serie wordt opgezocht op `seriesId`, ook voor gecombineerde
+  series. Een niet-gepubliceerd seizoen wordt als ontbrekende dekking gemeld;
+  het oude schema wordt niet opnieuw geïmporteerd en bestaande races blijven staan.
+- Nieuwe races krijgen een seizoen-gebonden sleutel. Een legacy-rij voor exact
+  hetzelfde officiële `season_id` behoudt zijn ID en koppelingen. Geen nieuwe
+  edities op bestaande inschrijvingen schrijven.
+- De sync leest officiële tijden terug uit de database en telt komende kaarten
+  pas na de import. `date_only` betekent dat exacte tijden ontbreken; nooit
+  tijden genereren uit alleen een datum. De overeengekomen Special Events-selectie
+  blijft onveranderd.
+- De onafhankelijke read-only `scripts/monitor-iracing-endurance-sync.py` controleert
+  timer, ouderdom, status, waarschuwingen en leeg resultaat. `--report-only` leest
+  zonder lokale alertstatus te wijzigen. In Hermes als no-agent-script haalt hij
+  alleen het journaal op en meldt veranderingen, herstel, of na 24 uur een herinnering.
+- Release: controleer de hash van de live Edge-bestanden vóór wijziging, maak
+  een backup van `index.ts`, `discovery.ts` en `normalize.ts`, en herlaad alleen
+  `functions`. Verifieer één run via de bestaande timerdienst en vergelijk de
+  importstatus, werkelijk zichtbare slots en opgeslagen gekoppelde races. Bij
+  regressie herstel de bestanden uit de backup en herlaad dezelfde functiecontainer.
