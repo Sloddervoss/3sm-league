@@ -1,6 +1,5 @@
-import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { PreliminaryEnduranceSchedule, preliminaryEnduranceWeeks } from "@/features/endurance/calendar/PreliminaryEnduranceSchedule";
+import { preliminaryCatalogCards, preliminaryEnduranceWeeks } from "@/features/endurance/calendar/preliminaryEndurance";
 import type { IRacingCatalogEvent } from "@/features/endurance/calendar/iracingCatalogPresentation";
 
 const date = "2026-12-11";
@@ -27,11 +26,9 @@ describe("endurance preliminary schedule", () => {
     expect(preliminaryEnduranceWeeks([{ ...exact, availability_status: "date_only", slots: [] }], date)).toHaveLength(48);
     expect(preliminaryEnduranceWeeks([{ ...exact, slots: [{ ...exact.slots[0], active: false }] }], date)).toHaveLength(48);
   });
-  it("shows source links but no actions that can create a race or registration", () => {
-    render(<PreliminaryEnduranceSchedule events={[]} now={new Date(`${date}T12:00:00Z`)} language="nl" />);
-    expect(screen.getByRole("heading", { name: /Voorlopig schema/ })).toBeVisible();
-    expect(screen.getAllByRole("link", { name: "Global Endurance Tour" })).toHaveLength(6);
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.getByText(/Starttijden en inschrijving volgen/)).toBeVisible();
+  it("builds one date-only card per race and no actionable catalog IDs", () => {
+    const cards = preliminaryCatalogCards([], date);
+    expect(new Set(cards.map(({ id }) => id)).size).toBe(48);
+    expect(cards.every((card) => card.id.startsWith("preview:") && card.availability_status === "date_only" && !card.slots.length && !card.selectedEventId)).toBe(true);
   });
 });

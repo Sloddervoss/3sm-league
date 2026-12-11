@@ -76,6 +76,18 @@ describe("iRacing Endurance catalogus browserflow", () => {
     authRoles.isSuperAdmin = false; authRoles.isEnduranceManager = true;
   });
 
+  it("toont voorlopige races als afzonderlijke kaarten in hetzelfde overzicht, ook voor managers zonder inschrijfacties", () => {
+    vi.setSystemTime(new Date("2026-12-11T12:00:00Z"));
+    renderCatalog();
+    expect(screen.getAllByText("Voorlopig")).toHaveLength(48);
+    fireEvent.click(screen.getByRole("button", { name: /Details voor Production Endurance Challenge — Tsukuba/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Inschrijven is nog niet mogelijk");
+    expect(dialog).not.toHaveTextContent(/Ik heb interesse|Deze gaan we rijden|Open race/);
+    expect(setEventInterest).not.toHaveBeenCalled();
+    expect(mutateAsync).not.toHaveBeenCalled();
+  });
+
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();

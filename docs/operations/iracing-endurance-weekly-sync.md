@@ -233,7 +233,8 @@ geen valse melding geeft.
 
 ## Voorlopige raceweken vóór de API-publicatie
 
-De aparte, alleen-lezen kalenderweergave toont raceweken uit de gedateerde
+De gewone kalender toont elke voorlopige raceweek als eigen kaart in hetzelfde
+chronologische overzicht. De kaart opent alleen-lezen details en gebruikt de gedateerde
 snapshot `preliminary2027S1.json`. Deze snapshot (11 december 2026) bevat de
 zes op dat moment ontbrekende series uit de gepubliceerde seizoenspreview per
 serie; de bronlink staat bij elke vermelding. Gebruik nooit een previewschema
