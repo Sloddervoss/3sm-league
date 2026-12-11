@@ -6,7 +6,7 @@ import { useLanguage } from "@/i18n/useLanguage";
 import { amsToUTC } from "@/lib/dateHelpers";
 import PreviewModal from "@/components/preview/PreviewModal";
 import { Field, inputClass, Panel, PrimaryButton, SecondaryButton, StatusPill } from "../shared/ui";
-import { preliminaryCatalogCards } from "./preliminaryEndurance";
+import { preliminaryCatalogCards, usePreliminaryEnduranceFeed } from "./preliminaryEndurance";
 import { InviteePicker } from "./InviteePicker";
 import {
   catalogDateWindow,
@@ -106,7 +106,7 @@ const officialEventLogos: Record<string, string> = {
 
 /** Uniek-logo voor een event: exacte source_key eerste, dan serie-prefix (bv. serie-race). */
 const officialEventLogoFor = (sourceKey: string): string | undefined => {
-  const seriesKey = /:week\d+:/.test(sourceKey) ? sourceKey.replace(/^iracing:\d{4}:/, "iracing:2026:") : sourceKey;
+  const seriesKey = /:(?:week\d+|preview):/.test(sourceKey) ? sourceKey.replace(/^iracing:\d{4}:/, "iracing:2026:") : sourceKey;
   const exact = officialEventLogos[sourceKey];
   if (exact) return exact;
   return Object.entries(officialEventLogos)
@@ -417,7 +417,8 @@ export const IRacingEventCatalog = () => {
   }, []);
   const [openEventId, setOpenEventId] = useState<string | null>(null);
   const today = catalogTodayAmsterdam(now);
-  const previews = useMemo(() => preliminaryCatalogCards(events, today), [events, today]);
+  const { data: previewFeed } = usePreliminaryEnduranceFeed();
+  const previews = useMemo(() => preliminaryCatalogCards(events, today, previewFeed), [events, today, previewFeed]);
   const previewIds = useMemo(() => new Set(previews.map((event) => event.id)), [previews]);
   const visible = useMemo(() => sortCatalogByNextStart([
     ...events.filter((event) => isRaceableCatalogEvent(event, today, now)), ...previews,

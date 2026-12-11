@@ -233,12 +233,23 @@ geen valse melding geeft.
 
 ## Voorlopige raceweken vóór de API-publicatie
 
-De gewone kalender toont elke voorlopige raceweek als eigen kaart in hetzelfde
-chronologische overzicht. De kaart opent alleen-lezen details en gebruikt de gedateerde
-snapshot `preliminary2027S1.json`. Deze snapshot (11 december 2026) bevat de
-zes op dat moment ontbrekende series uit de gepubliceerde seizoenspreview per
-serie; de bronlink staat bij elke vermelding. Gebruik nooit een previewschema
-als bron voor activation, starttijden, registratie of officiële API-dekking.
-Een matching serie/week verdwijnt uit de preview zodra de echte catalogus
-`exact_slots` met een actief slot in die raceweek bevat. Verlopen weken vallen
-automatisch weg. De snapshot is geen doorlopende synchronisatie van previews.
+Voorlopige rondes krijgen gewone kaarten; geen inschrijf-, interesse- of activatieacties.
+De ingebouwde seed is een gecontroleerde kopie van het iRacing-PDF voor 2027 S1:
+36 rondes in vier teamseries. Solo-series zonder `Team racing` tellen niet mee.
+Starttijden (inclusief de gesimuleerde klok in het PDF) worden niet geïmporteerd.
+Een actief exact slot in dezelfde serie en week vervangt de voorlopige kaart.
+
+De onafhankelijke previewtaak leest uitsluitend het officiële publieke `SeasonSchedule.pdf`.
+De officiële slotimport en diens bewaking blijven ongewijzigd. De previewtaak publiceert uitsluitend
+`/var/www/3sm/downloads/iracing-endurance-preview.json`, atomisch en buiten de release-rsync.
+Bij een onleesbaar/oud PDF blijft het bestaande bestand intact en wordt de service rood; de app
+heeft daarnaast de seed tot de betreffende weken verlopen. Het vaste PDF kan tijdens week 13 nog
+niet de komende seizoenspreview bevatten; de forumpublicatie is login-afgeschermd.
+
+Uitrol op 3sm-web na akkoord: plaats het script in `/opt/3sm-iracing-preview/`, maak daar
+`python3 -m venv venv` en installeer daarin `pymupdf==2.2` (geteste versie). Installeer de bijbehorende
+`.service` en `.timer` uit `scripts/systemd/` in `/etc/systemd/system/`. Bevestig dat de webserver het
+JSON-bestand serveert met HTTP 200 en correcte bytes, en dat de timer actief is. Een lege bronrun
+is geen groene proef: verifieer dat de laatste preview niet wordt overschreven. Voor de initiële
+2027 S1-weergave volstaat de ingebouwde seed. Rollback: stop/disable uitsluitend de previewtimer,
+verwijder alleen diens JSON, en pin de vorige siterelease terug indien ook de UI terug moet.

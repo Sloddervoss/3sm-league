@@ -58,6 +58,11 @@ vi.mock("@/features/endurance/repository/iracingEventsRepository", () => ({
   ] }),
 }));
 
+vi.mock("@/features/endurance/calendar/preliminaryEndurance", async (original) => ({
+  ...(await original<typeof import("@/features/endurance/calendar/preliminaryEndurance")>()),
+  usePreliminaryEnduranceFeed: () => ({}),
+}));
+
 const renderCatalog = (language: "nl" | "en" = "nl") => {
   localStorage.setItem("3sm-language", language);
   return render(<LanguageProvider><MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><IRacingEventCatalog /></MemoryRouter></LanguageProvider>);
@@ -79,7 +84,7 @@ describe("iRacing Endurance catalogus browserflow", () => {
   it("toont voorlopige races als afzonderlijke kaarten in hetzelfde overzicht, ook voor managers zonder inschrijfacties", () => {
     vi.setSystemTime(new Date("2026-12-11T12:00:00Z"));
     renderCatalog();
-    expect(screen.getAllByText("Voorlopig")).toHaveLength(48);
+    expect(screen.getAllByText("Voorlopig")).toHaveLength(36);
     fireEvent.click(screen.getByRole("button", { name: /Details voor Production Endurance Challenge — Tsukuba/ }));
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent("Inschrijven is nog niet mogelijk");
