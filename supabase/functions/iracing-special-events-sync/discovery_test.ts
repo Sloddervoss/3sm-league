@@ -139,3 +139,11 @@ Deno.test("een leeg schema is geen schema", () => {
   check("rij met alleen datum", hasSeriesScheduleRows({ schedules: [{ track: { track_name: "Monza" }, start_date: "2026-11-21" }] }), true);
   check("losse rij", hasSeriesScheduleRows({ track: { track_name: "Monza" }, start_date: "2026-11-21" }), true);
 });
+
+Deno.test("seizoenssleutel bewaart verschillende edities van dezelfde week en baan", async () => {
+  const { seriesBucketForSeason } = await import("./discovery.ts");
+  const seed = "iracing:2026:global-endurance-tour";
+  check("season key", seriesBucketForSeason(seed, 2026, 6483), "iracing:2026:global-endurance-tour:season6483");
+  check("season key", seriesBucketForSeason(seed, 2026, 6500), "iracing:2026:global-endurance-tour:season6500");
+  check("season key", seriesBucketForSeason(seed, 2027, 6600), "iracing:2027:global-endurance-tour:season6600");
+});

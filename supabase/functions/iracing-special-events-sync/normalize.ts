@@ -201,7 +201,7 @@ export function discoverUpcomingSpecialEvents(calendarHtml: string): SpecialEven
     const dates = parseOfficialDateRange(dateText);
     const poster = section.match(/<figure\b[^>]*class="[^"]*wp-block-image[^"]*"[^>]*>[\s\S]*?<img\b[^>]*\bsrc="([^"]+)"/i)?.[1] ?? null;
     const year = dates ? Number(dates.dateStart.slice(0, 4)) : dominantYear;
-    if (!Number.isInteger(year) || year < 2008 || year > 2100) continue;
+    if (year === null || !Number.isInteger(year) || year < 2008 || year > 2100) continue;
     const carsArea = section.split(/Cars Competing<\/h3>/i)[1] ?? "";
     const classIds = officialClassesFromArea(carsArea);
     const trackName = htmlText(section.match(/<a\b[^>]*href="\/tracks\/[^"]+"[^>]*>([\s\S]*?)<\/a>/i)?.[1] ?? "") || null;
@@ -410,12 +410,13 @@ export async function discoverSeriesRaces(
     // Leid de event-einddatum af uit de werkelijke sessiestarttijden, zodat
     // verlopen races door het presentatie-past-filter verborgen worden.
     const sessionStarts: string[] = (row.race_time_descriptors ?? [])
-      .flatMap((descriptor) => descriptor.session_times ?? [])
+      .flatMap((descriptor) => [...(descriptor.session_times ?? []),
+        ...(!descriptor.repeating && descriptor.first_session_time ? [descriptor.first_session_time] : [])])
       .map((raw) => utcIso(raw))
       .filter((value): value is string => Boolean(value));
     const dateEnd = sessionStarts.length
       ? sessionStarts.map((iso) => iso.slice(0, 10)).sort().at(-1) ?? null
-      : seriesSeed.dateEnd ?? null;
+      : row.start_date ?? null;
     const rowSeed: SpecialEventSeed = {
       ...seriesSeed,
       sourceKey,
