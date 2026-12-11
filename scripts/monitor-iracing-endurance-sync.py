@@ -4,6 +4,7 @@ import argparse
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import shlex
 import subprocess
 import time
 
@@ -15,7 +16,7 @@ REMOTE = (
 
 # The public proxy can replace a 502 response with its own page. Read the
 # recorded run over the internal path then, not the previous successful JSON.
-DB_REMOTE = """docker exec supabase-db psql -XAt -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -c "begin read only; set local statement_timeout='3s'; select json_build_object('status',status,'finished_at',finished_at,'errors',case when error_summary is null then json_build_array() else json_build_array(error_summary) end) from public.endurance_iracing_sync_runs where finished_at is not null order by started_at desc limit 1; rollback;"""
+DB_REMOTE = "docker exec supabase-db psql -XAt -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -c " + shlex.quote("begin read only; set local statement_timeout='3s'; select json_build_object('status',status,'finished_at',finished_at,'errors',case when error_summary is null then json_build_array() else json_build_array(error_summary) end) from public.endurance_iracing_sync_runs where finished_at is not null order by started_at desc limit 1; rollback;")
 
 
 def run_remote(host, command):
