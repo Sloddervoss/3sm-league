@@ -230,3 +230,14 @@ geen valse melding geeft.
   `functions`. Verifieer één run via de bestaande timerdienst en vergelijk de
   importstatus, werkelijk zichtbare slots en opgeslagen gekoppelde races. Bij
   regressie herstel de bestanden uit de backup en herlaad dezelfde functiecontainer.
+
+## Voorlopige raceweken vóór de API-publicatie
+
+De aparte, alleen-lezen kalenderweergave toont raceweken uit de gedateerde
+snapshot `preliminary2027S1.json`. Deze snapshot (11 december 2026) bevat de
+zes op dat moment ontbrekende series uit de gepubliceerde seizoenspreview per
+serie; de bronlink staat bij elke vermelding. Gebruik nooit een previewschema
+als bron voor activation, starttijden, registratie of officiële API-dekking.
+Een matching serie/week verdwijnt uit de preview zodra de echte catalogus
+`exact_slots` met een actief slot in die raceweek bevat. Verlopen weken vallen
+automatisch weg. De snapshot is geen doorlopende synchronisatie van previews.
