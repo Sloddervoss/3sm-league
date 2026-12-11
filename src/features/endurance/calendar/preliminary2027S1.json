@@ -1,0 +1,236 @@
+[
+  {
+    "id": 419,
+    "slug": "imsa-endurance-series",
+    "source": "https://www.optimal-lap.gg/schedule/2027-season-1/series/imsa-endurance-series-419",
+    "weeks": [
+      [
+        1,
+        "Watkins Glen International Cup"
+      ],
+      [
+        3,
+        "Mobility Resort Motegi Grand Prix"
+      ],
+      [
+        5,
+        "Daytona International Speedway Road Course"
+      ],
+      [
+        7,
+        "Hockenheimring Baden-Württemberg Grand Prix"
+      ],
+      [
+        9,
+        "Autodromo Internazionale del Mugello Grand Prix"
+      ],
+      [
+        11,
+        "Road America Full Course"
+      ]
+    ]
+  },
+  {
+    "id": 331,
+    "slug": "global-endurance-tour",
+    "source": "https://www.optimal-lap.gg/schedule/2027-season-1/series/global-endurance-tour-331",
+    "weeks": [
+      [
+        2,
+        "Circuit Paul Ricard Grand Prix"
+      ],
+      [
+        4,
+        "Canadian Tire Motorsports Park"
+      ],
+      [
+        6,
+        "MotorLand Aragón Outer"
+      ],
+      [
+        8,
+        "Autodromo Internazionale Enzo e Dino Ferrari Grand Prix"
+      ],
+      [
+        10,
+        "Autódromo José Carlos Pace Grand Prix"
+      ],
+      [
+        12,
+        "Circuit de Spa-Francorchamps Grand Prix Pits"
+      ]
+    ]
+  },
+  {
+    "id": 584,
+    "slug": "production-endurance-challenge",
+    "source": "https://www.optimal-lap.gg/schedule/2027-season-1/series/production-endurance-challenge-584",
+    "weeks": [
+      [
+        1,
+        "Tsukuba Circuit 2000 Full"
+      ],
+      [
+        2,
+        "Circuit Paul Ricard East"
+      ],
+      [
+        3,
+        "Virginia International Raceway Full Course"
+      ],
+      [
+        4,
+        "Autódromo Hermanos Rodríguez Grand Prix"
+      ],
+      [
+        5,
+        "Autodromo Internazionale del Mugello Short"
+      ],
+      [
+        6,
+        "[Legacy] Phoenix Raceway - 2008 Road Course"
+      ],
+      [
+        7,
+        "New Hampshire Motor Speedway Road Course with South Oval"
+      ],
+      [
+        8,
+        "Okayama International Circuit Full Course"
+      ],
+      [
+        9,
+        "Circuit de Barcelona Catalunya Historic"
+      ],
+      [
+        10,
+        "Road America Full Course"
+      ],
+      [
+        11,
+        "Charlotte Motor Speedway Roval 2025"
+      ],
+      [
+        12,
+        "Sebring International Raceway International"
+      ]
+    ]
+  },
+  {
+    "id": 572,
+    "slug": "imsa-sportscar-endurance-challenge",
+    "source": "https://www.optimal-lap.gg/schedule/2027-season-1/series/imsa-sportscar-endurance-challenge-572",
+    "weeks": [
+      [
+        1,
+        "Hockenheimring Baden-Württemberg Grand Prix"
+      ],
+      [
+        3,
+        "Miami International Autodrome Grand Prix"
+      ],
+      [
+        5,
+        "Daytona International Speedway Road Course"
+      ],
+      [
+        7,
+        "Circuit Paul Ricard Grand Prix"
+      ],
+      [
+        9,
+        "Oulton Park Circuit Intl w/out Brittens"
+      ],
+      [
+        11,
+        "Sebring International Raceway International"
+      ]
+    ]
+  },
+  {
+    "id": 492,
+    "slug": "imsa-michelin-pilot-challenge-series",
+    "source": "https://www.optimal-lap.gg/schedule/2027-season-1/series/imsa-michelin-pilot-challenge-series-492",
+    "weeks": [
+      [
+        2,
+        "Okayama International Circuit Full Course"
+      ],
+      [
+        4,
+        "Mount Panorama Circuit"
+      ],
+      [
+        6,
+        "Autódromo José Carlos Pace Grand Prix"
+      ],
+      [
+        8,
+        "Donington Park Racing Circuit National"
+      ],
+      [
+        10,
+        "Red Bull Ring Grand Prix"
+      ],
+      [
+        12,
+        "Nürburgring Grand-Prix-Strecke BES/WEC"
+      ]
+    ]
+  },
+  {
+    "id": 237,
+    "slug": "gt-endurance-series-by-simucube",
+    "source": "https://www.optimal-lap.gg/schedule/2027-season-1/series/gt-endurance-series-by-simucube-237",
+    "weeks": [
+      [
+        1,
+        "Autodromo Nazionale Monza Grand Prix"
+      ],
+      [
+        2,
+        "Road America Full Course"
+      ],
+      [
+        3,
+        "Circuit Paul Ricard Grand Prix"
+      ],
+      [
+        4,
+        "Watkins Glen International Boot"
+      ],
+      [
+        5,
+        "Nürburgring Grand-Prix-Strecke Grand Prix"
+      ],
+      [
+        6,
+        "Daytona International Speedway Road Course"
+      ],
+      [
+        7,
+        "Silverstone Circuit Grand Prix"
+      ],
+      [
+        8,
+        "Circuit de Spa-Francorchamps Grand Prix Pits"
+      ],
+      [
+        9,
+        "St. Petersburg Grand Prix Grand Prix"
+      ],
+      [
+        10,
+        "Red Bull Ring Grand Prix"
+      ],
+      [
+        11,
+        "Mount Panorama Circuit"
+      ],
+      [
+        12,
+        "Circuit des 24 Heures du Mans 24 Heures du Mans"
+      ]
+    ]
+  }
+]

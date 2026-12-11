@@ -6,6 +6,7 @@ import { useLanguage } from "@/i18n/useLanguage";
 import { amsToUTC } from "@/lib/dateHelpers";
 import PreviewModal from "@/components/preview/PreviewModal";
 import { Field, inputClass, Panel, PrimaryButton, SecondaryButton, StatusPill } from "../shared/ui";
+import { PreliminaryEnduranceSchedule } from "./PreliminaryEnduranceSchedule";
 import { InviteePicker } from "./InviteePicker";
 import {
   catalogDateWindow,
@@ -420,8 +421,9 @@ export const IRacingEventCatalog = () => {
   }, [events, now]);
 
   if (isLoading) return <Panel><p role="status" className="text-sm text-gray-400">{c.loading}</p></Panel>;
-  if (isError) return <Panel><p role="alert" className="text-sm text-red-300">Officiële kalender kon niet worden geladen: {(error as Error).message}</p></Panel>;
-  if (!visible.length) return null;
+  const preliminary = <PreliminaryEnduranceSchedule events={events} now={now} language={language} />;
+  if (isError) return <><Panel><p role="alert" className="text-sm text-red-300">Officiële kalender kon niet worden geladen: {(error as Error).message}</p></Panel>{preliminary}</>;
+  if (!visible.length) return preliminary;
 
   const openEvent = openEventId ? visible.find((event) => event.id === openEventId) ?? null : null;
 
@@ -436,6 +438,7 @@ export const IRacingEventCatalog = () => {
         interestedCount={managerInterest.find((row) => row.catalog_event_id === event.id)?.interested_count ?? 0}
       />)}
     </div>
+    {preliminary}
     <EventDetailModal event={openEvent} open={Boolean(openEvent)} onClose={() => setOpenEventId(null)} canManage={canManage} />
   </section>;
 };
