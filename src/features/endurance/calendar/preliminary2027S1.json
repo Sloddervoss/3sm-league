@@ -7,7 +7,12 @@
       "year": 2027,
       "track": "Autodromo Nazionale Monza - Grand Prix",
       "start": "2026-12-15",
-      "end": "2026-12-21"
+      "end": "2026-12-21",
+      "starts": [
+        "2026-12-19T09:00:00Z",
+        "2026-12-19T19:00:00Z",
+        "2026-12-20T17:00:00Z"
+      ]
     },
     {
       "slug": "imsa-endurance-series",
@@ -15,7 +20,13 @@
       "year": 2027,
       "track": "Watkins Glen International - Cup",
       "start": "2026-12-15",
-      "end": "2026-12-21"
+      "end": "2026-12-21",
+      "starts": [
+        "2026-12-19T02:00:00Z",
+        "2026-12-19T07:00:00Z",
+        "2026-12-19T18:00:00Z",
+        "2026-12-20T14:00:00Z"
+      ]
     },
     {
       "slug": "production-endurance-challenge",
@@ -23,7 +34,12 @@
       "year": 2027,
       "track": "Tsukuba Circuit - 2000 Full",
       "start": "2026-12-15",
-      "end": "2026-12-21"
+      "end": "2026-12-21",
+      "starts": [
+        "2026-12-18T19:00:00Z",
+        "2026-12-19T07:00:00Z",
+        "2026-12-20T18:00:00Z"
+      ]
     },
     {
       "slug": "global-endurance-tour",
@@ -31,7 +47,12 @@
       "year": 2027,
       "track": "Circuit Paul Ricard - Grand Prix",
       "start": "2026-12-22",
-      "end": "2026-12-28"
+      "end": "2026-12-28",
+      "starts": [
+        "2026-12-26T07:00:00Z",
+        "2026-12-26T18:00:00Z",
+        "2026-12-27T14:00:00Z"
+      ]
     },
     {
       "slug": "gt-endurance-series-by-simucube",
@@ -39,7 +60,12 @@
       "year": 2027,
       "track": "Road America - Full Course",
       "start": "2026-12-22",
-      "end": "2026-12-28"
+      "end": "2026-12-28",
+      "starts": [
+        "2026-12-26T09:00:00Z",
+        "2026-12-26T19:00:00Z",
+        "2026-12-27T17:00:00Z"
+      ]
     },
     {
       "slug": "production-endurance-challenge",
@@ -47,7 +73,12 @@
       "year": 2027,
       "track": "Circuit Paul Ricard - East",
       "start": "2026-12-22",
-      "end": "2026-12-28"
+      "end": "2026-12-28",
+      "starts": [
+        "2026-12-25T19:00:00Z",
+        "2026-12-26T07:00:00Z",
+        "2026-12-27T18:00:00Z"
+      ]
     },
     {
       "slug": "gt-endurance-series-by-simucube",
@@ -55,7 +86,12 @@
       "year": 2027,
       "track": "Circuit Paul Ricard - Grand Prix",
       "start": "2026-12-29",
-      "end": "2027-01-04"
+      "end": "2027-01-04",
+      "starts": [
+        "2027-01-02T09:00:00Z",
+        "2027-01-02T19:00:00Z",
+        "2027-01-03T17:00:00Z"
+      ]
     },
     {
       "slug": "imsa-endurance-series",
@@ -63,7 +99,13 @@
       "year": 2027,
       "track": "Mobility Resort Motegi - Grand Prix",
       "start": "2026-12-29",
-      "end": "2027-01-04"
+      "end": "2027-01-04",
+      "starts": [
+        "2027-01-02T02:00:00Z",
+        "2027-01-02T07:00:00Z",
+        "2027-01-02T18:00:00Z",
+        "2027-01-03T14:00:00Z"
+      ]
     },
     {
       "slug": "production-endurance-challenge",
@@ -71,7 +113,12 @@
       "year": 2027,
       "track": "Virginia International Raceway - Full Course",
       "start": "2026-12-29",
-      "end": "2027-01-04"
+      "end": "2027-01-04",
+      "starts": [
+        "2027-01-01T19:00:00Z",
+        "2027-01-02T07:00:00Z",
+        "2027-01-03T18:00:00Z"
+      ]
     },
     {
       "slug": "global-endurance-tour",
@@ -79,7 +126,12 @@
       "year": 2027,
       "track": "Canadian Tire Motorsports Park",
       "start": "2027-01-05",
-      "end": "2027-01-11"
+      "end": "2027-01-11",
+      "starts": [
+        "2027-01-09T07:00:00Z",
+        "2027-01-09T18:00:00Z",
+        "2027-01-10T14:00:00Z"
+      ]
     },
     {
       "slug": "gt-endurance-series-by-simucube",
@@ -87,7 +139,12 @@
       "year": 2027,
       "track": "Watkins Glen International - Boot",
       "start": "2027-01-05",
-      "end": "2027-01-11"
+      "end": "2027-01-11",
+      "starts": [
+        "2027-01-09T09:00:00Z",
+        "2027-01-09T19:00:00Z",
+        "2027-01-10T17:00:00Z"
+      ]
     },
     {
       "slug": "production-endurance-challenge",
@@ -95,7 +152,12 @@
       "year": 2027,
       "track": "Autódromo Hermanos Rodríguez - Grand Prix",
       "start": "2027-01-05",
-      "end": "2027-01-11"
+      "end": "2027-01-11",
+      "starts": [
+        "2027-01-08T19:00:00Z",
+        "2027-01-09T07:00:00Z",
+        "2027-01-10T18:00:00Z"
+      ]
     },
     {
       "slug": "gt-endurance-series-by-simucube",
@@ -103,7 +165,12 @@
       "year": 2027,
       "track": "Nürburgring Grand-Prix-Strecke - Grand Prix",
       "start": "2027-01-12",
-      "end": "2027-01-18"
+      "end": "2027-01-18",
+      "starts": [
+        "2027-01-16T09:00:00Z",
+        "2027-01-16T19:00:00Z",
+        "2027-01-17T17:00:00Z"
+      ]
     },
     {
       "slug": "imsa-endurance-series",
@@ -111,7 +178,13 @@
       "year": 2027,
       "track": "Daytona International Speedway - Road Course",
       "start": "2027-01-12",
-      "end": "2027-01-18"
+      "end": "2027-01-18",
+      "starts": [
+        "2027-01-16T02:00:00Z",
+        "2027-01-16T07:00:00Z",
+        "2027-01-16T18:00:00Z",
+        "2027-01-17T14:00:00Z"
+      ]
     },
     {
       "slug": "production-endurance-challenge",
@@ -119,7 +192,12 @@
       "year": 2027,
       "track": "Autodromo Internazionale del Mugello - Short",
       "start": "2027-01-12",
-      "end": "2027-01-18"
+      "end": "2027-01-18",
+      "starts": [
+        "2027-01-15T19:00:00Z",
+        "2027-01-16T07:00:00Z",
+        "2027-01-17T18:00:00Z"
+      ]
     },
     {
       "slug": "global-endurance-tour",
@@ -127,7 +205,12 @@
       "year": 2027,
       "track": "MotorLand Aragón - Outer",
       "start": "2027-01-19",
-      "end": "2027-01-25"
+      "end": "2027-01-25",
+      "starts": [
+        "2027-01-23T07:00:00Z",
+        "2027-01-23T18:00:00Z",
+        "2027-01-24T14:00:00Z"
+      ]
     },
     {
       "slug": "gt-endurance-series-by-simucube",
@@ -135,7 +218,12 @@
       "year": 2027,
       "track": "Daytona International Speedway - Road Course",
       "start": "2027-01-19",
-      "end": "2027-01-25"
+      "end": "2027-01-25",
+      "starts": [
+        "2027-01-23T09:00:00Z",
+        "2027-01-23T19:00:00Z",
+        "2027-01-24T17:00:00Z"
+      ]
     },
     {
       "slug": "production-endurance-challenge",
@@ -143,7 +231,12 @@
       "year": 2027,
       "track": "[Legacy] Phoenix Raceway - 2008 - Road Course",
       "start": "2027-01-19",
-      "end": "2027-01-25"
+      "end": "2027-01-25",
+      "starts": [
+        "2027-01-22T19:00:00Z",
+        "2027-01-23T07:00:00Z",
+        "2027-01-24T18:00:00Z"
+      ]
     },
     {
       "slug": "gt-endurance-series-by-simucube",
@@ -151,7 +244,12 @@
       "year": 2027,
       "track": "Silverstone Circuit - Grand Prix",
       "start": "2027-01-26",
-      "end": "2027-02-01"
+      "end": "2027-02-01",
+      "starts": [
+        "2027-01-30T09:00:00Z",
+        "2027-01-30T19:00:00Z",
+        "2027-01-31T17:00:00Z"
+      ]
     },
     {
       "slug": "imsa-endurance-series",
@@ -159,7 +257,13 @@
       "year": 2027,
       "track": "Hockenheimring Baden-Württemberg - Grand Prix",
       "start": "2027-01-26",
-      "end": "2027-02-01"
+      "end": "2027-02-01",
+      "starts": [
+        "2027-01-30T02:00:00Z",
+        "2027-01-30T07:00:00Z",
+        "2027-01-30T18:00:00Z",
+        "2027-01-31T14:00:00Z"
+      ]
     },
     {
       "slug": "production-endurance-challenge",
@@ -167,7 +271,12 @@
       "year": 2027,
       "track": "New Hampshire Motor Speedway - Road Course with South Oval",
       "start": "2027-01-26",
-      "end": "2027-02-01"
+      "end": "2027-02-01",
+      "starts": [
+        "2027-01-29T19:00:00Z",
+        "2027-01-30T07:00:00Z",
+        "2027-01-31T18:00:00Z"
+      ]
     },
     {
       "slug": "global-endurance-tour",
@@ -175,7 +284,12 @@
       "year": 2027,
       "track": "Autodromo Internazionale Enzo e Dino Ferrari - Grand Prix",
       "start": "2027-02-02",
-      "end": "2027-02-08"
+      "end": "2027-02-08",
+      "starts": [
+        "2027-02-06T07:00:00Z",
+        "2027-02-06T18:00:00Z",
+        "2027-02-07T14:00:00Z"
+      ]
     },
     {
       "slug": "gt-endurance-series-by-simucube",
@@ -183,7 +297,12 @@
       "year": 2027,
       "track": "Circuit de Spa-Francorchamps - Grand Prix Pits",
       "start": "2027-02-02",
-      "end": "2027-02-08"
+      "end": "2027-02-08",
+      "starts": [
+        "2027-02-06T09:00:00Z",
+        "2027-02-06T19:00:00Z",
+        "2027-02-07T17:00:00Z"
+      ]
     },
     {
       "slug": "production-endurance-challenge",
@@ -191,7 +310,12 @@
       "year": 2027,
       "track": "Okayama International Circuit - Full Course",
       "start": "2027-02-02",
-      "end": "2027-02-08"
+      "end": "2027-02-08",
+      "starts": [
+        "2027-02-05T19:00:00Z",
+        "2027-02-06T07:00:00Z",
+        "2027-02-07T18:00:00Z"
+      ]
     },
     {
       "slug": "gt-endurance-series-by-simucube",
@@ -199,7 +323,12 @@
       "year": 2027,
       "track": "St. Petersburg Grand Prix - Grand Prix",
       "start": "2027-02-09",
-      "end": "2027-02-15"
+      "end": "2027-02-15",
+      "starts": [
+        "2027-02-13T09:00:00Z",
+        "2027-02-13T19:00:00Z",
+        "2027-02-14T17:00:00Z"
+      ]
     },
     {
       "slug": "imsa-endurance-series",
@@ -207,7 +336,13 @@
       "year": 2027,
       "track": "Autodromo Internazionale del Mugello - Grand Prix",
       "start": "2027-02-09",
-      "end": "2027-02-15"
+      "end": "2027-02-15",
+      "starts": [
+        "2027-02-13T02:00:00Z",
+        "2027-02-13T07:00:00Z",
+        "2027-02-13T18:00:00Z",
+        "2027-02-14T14:00:00Z"
+      ]
     },
     {
       "slug": "production-endurance-challenge",
@@ -215,7 +350,12 @@
       "year": 2027,
       "track": "Circuit de Barcelona Catalunya - Historic",
       "start": "2027-02-09",
-      "end": "2027-02-15"
+      "end": "2027-02-15",
+      "starts": [
+        "2027-02-12T19:00:00Z",
+        "2027-02-13T07:00:00Z",
+        "2027-02-14T18:00:00Z"
+      ]
     },
     {
       "slug": "global-endurance-tour",
@@ -223,7 +363,12 @@
       "year": 2027,
       "track": "Autódromo José Carlos Pace - Grand Prix",
       "start": "2027-02-16",
-      "end": "2027-02-22"
+      "end": "2027-02-22",
+      "starts": [
+        "2027-02-20T07:00:00Z",
+        "2027-02-20T18:00:00Z",
+        "2027-02-21T14:00:00Z"
+      ]
     },
     {
       "slug": "gt-endurance-series-by-simucube",
@@ -231,7 +376,12 @@
       "year": 2027,
       "track": "Red Bull Ring - Grand Prix",
       "start": "2027-02-16",
-      "end": "2027-02-22"
+      "end": "2027-02-22",
+      "starts": [
+        "2027-02-20T09:00:00Z",
+        "2027-02-20T19:00:00Z",
+        "2027-02-21T17:00:00Z"
+      ]
     },
     {
       "slug": "production-endurance-challenge",
@@ -239,7 +389,12 @@
       "year": 2027,
       "track": "Road America - Full Course",
       "start": "2027-02-16",
-      "end": "2027-02-22"
+      "end": "2027-02-22",
+      "starts": [
+        "2027-02-19T19:00:00Z",
+        "2027-02-20T07:00:00Z",
+        "2027-02-21T18:00:00Z"
+      ]
     },
     {
       "slug": "gt-endurance-series-by-simucube",
@@ -247,7 +402,12 @@
       "year": 2027,
       "track": "Mount Panorama Circuit",
       "start": "2027-02-23",
-      "end": "2027-03-01"
+      "end": "2027-03-01",
+      "starts": [
+        "2027-02-27T09:00:00Z",
+        "2027-02-27T19:00:00Z",
+        "2027-02-28T17:00:00Z"
+      ]
     },
     {
       "slug": "imsa-endurance-series",
@@ -255,7 +415,13 @@
       "year": 2027,
       "track": "Road America - Full Course",
       "start": "2027-02-23",
-      "end": "2027-03-01"
+      "end": "2027-03-01",
+      "starts": [
+        "2027-02-27T02:00:00Z",
+        "2027-02-27T07:00:00Z",
+        "2027-02-27T18:00:00Z",
+        "2027-02-28T14:00:00Z"
+      ]
     },
     {
       "slug": "production-endurance-challenge",
@@ -263,7 +429,12 @@
       "year": 2027,
       "track": "Charlotte Motor Speedway - Roval 2025",
       "start": "2027-02-23",
-      "end": "2027-03-01"
+      "end": "2027-03-01",
+      "starts": [
+        "2027-02-26T19:00:00Z",
+        "2027-02-27T07:00:00Z",
+        "2027-02-28T18:00:00Z"
+      ]
     },
     {
       "slug": "global-endurance-tour",
@@ -271,7 +442,12 @@
       "year": 2027,
       "track": "Circuit de Spa-Francorchamps - Grand Prix Pits",
       "start": "2027-03-02",
-      "end": "2027-03-08"
+      "end": "2027-03-08",
+      "starts": [
+        "2027-03-06T07:00:00Z",
+        "2027-03-06T18:00:00Z",
+        "2027-03-07T14:00:00Z"
+      ]
     },
     {
       "slug": "gt-endurance-series-by-simucube",
@@ -279,7 +455,12 @@
       "year": 2027,
       "track": "Circuit des 24 Heures du Mans - 24 Heures du Mans",
       "start": "2027-03-02",
-      "end": "2027-03-08"
+      "end": "2027-03-08",
+      "starts": [
+        "2027-03-06T09:00:00Z",
+        "2027-03-06T19:00:00Z",
+        "2027-03-07T17:00:00Z"
+      ]
     },
     {
       "slug": "production-endurance-challenge",
@@ -287,7 +468,12 @@
       "year": 2027,
       "track": "Sebring International Raceway - International",
       "start": "2027-03-02",
-      "end": "2027-03-08"
+      "end": "2027-03-08",
+      "starts": [
+        "2027-03-05T19:00:00Z",
+        "2027-03-06T07:00:00Z",
+        "2027-03-07T18:00:00Z"
+      ]
     }
   ]
 }
