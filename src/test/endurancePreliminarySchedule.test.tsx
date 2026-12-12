@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isPreviewFeed, preliminaryCatalogCards, preliminaryEnduranceWeeks } from "@/features/endurance/calendar/preliminaryEndurance";
-import type { IRacingCatalogEvent } from "@/features/endurance/calendar/iracingCatalogPresentation";
+import { sortCatalogByNextStart, type IRacingCatalogEvent } from "@/features/endurance/calendar/iracingCatalogPresentation";
 
 const date = "2026-12-11";
 const exact = {
@@ -34,6 +34,23 @@ describe("endurance preliminary schedule", () => {
     expect(isPreviewFeed({ ...feed, rows: [...feed.rows, ...feed.rows] })).toBe(false);
     expect(isPreviewFeed({ ...feed, source: "https://example.com" })).toBe(false);
     expect(preliminaryCatalogCards([], "2027-12-20", feed)).toMatchObject([{ year: 2028, slots: [], selectedEventId: null }]);
+  });
+  it("sorts 114 preliminary starts across the year boundary without turning them into official slots", () => {
+    const cards = preliminaryCatalogCards([], date);
+    expect(cards.flatMap(c => c.previewStarts ?? [])).toHaveLength(114);
+    expect(sortCatalogByNextStart(cards, new Date("2026-12-17T12:00Z"))[0].circuit).toMatch(/Tsukuba/);
+    expect(sortCatalogByNextStart(cards, new Date("2026-12-18T19:00Z"))[0].circuit).toMatch(/Watkins/);
+    expect(sortCatalogByNextStart(cards, new Date("2026-12-31T12:00Z"))[0].previewStarts?.[0]).toBe("2027-01-01T19:00:00Z");
+    const feed = { source: "https://members-assets.iracing.com/public/schedulepdf/SeasonSchedule.pdf", rows: [
+      { slug: "production-endurance-challenge", name: "Production Endurance Challenge", year: 2027, track: "Tsukuba Circuit - 2000 Full", start: "2026-12-15", end: "2026-12-21", starts: ["2026-12-18T21:00:00Z"] },
+    ] };
+    expect(isPreviewFeed(feed)).toBe(true);
+    expect(preliminaryCatalogCards([], date, feed)).toHaveLength(36);
+    expect(preliminaryCatalogCards([], date, feed).find(c => c.circuit?.includes("Tsukuba"))?.previewStarts).toEqual(feed.rows[0].starts);
+    feed.rows[0].starts.push("2026-12-18T20:00:00Z");
+    expect(isPreviewFeed(feed)).toBe(false);
+    feed.rows[0].starts = ["2027-01-01T19:00:00Z"];
+    expect(isPreviewFeed(feed)).toBe(false);
   });
   it("builds one date-only card per race and no actionable catalog IDs", () => {
     const cards = preliminaryCatalogCards([], date);

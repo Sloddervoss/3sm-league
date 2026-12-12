@@ -255,6 +255,21 @@ const ActivationPanel = ({ event, slot, onClose }: { event: IRacingCatalogEvent;
   </Panel>;
 };
 
+const previewDate = { nl: "nl-NL", en: "en-GB" };
+const previewFormatters = new Map<string, Intl.DateTimeFormat>();
+function PreviewDates({ event, language }: { event: IRacingCatalogEvent; language: "nl" | "en" }) {
+  if (!event.previewStarts?.length) return <>{catalogDateWindow(event, language)}</>;
+  if (!previewFormatters.has(language)) previewFormatters.set(language, new Intl.DateTimeFormat(previewDate[language], {
+    timeZone: "Europe/Amsterdam", weekday: "short", day: "numeric", month: "short", year: "numeric",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }));
+  const fmt = previewFormatters.get(language)!;
+  return <span className="grid gap-1 tabular-nums">
+    {event.previewStarts.map((start) => <time key={start} dateTime={start}>{fmt.format(new Date(start))}</time>)}
+    <span>{language === "nl" ? "Nederlandse tijd" : "Amsterdam time"}</span>
+  </span>;
+}
+
 const CompactEventCard = ({ event, onOpen, canManage, interestedCount, preview = false }: { event: IRacingCatalogEvent; onOpen: () => void; canManage: boolean; interestedCount: number; preview?: boolean }) => {
   const { language } = useLanguage();
   const c = copy[language];
@@ -275,11 +290,11 @@ const CompactEventCard = ({ event, onOpen, canManage, interestedCount, preview =
     <div className="space-y-3 p-5">
       <div className="flex flex-wrap gap-2">
         <StatusPill>{preview ? (language === "nl" ? "Voorlopig" : "Preliminary") : c.officialSource}</StatusPill>
-        <StatusPill tone={selected ? "orange" : "neutral"}>{selected ? c.selected : event.slots.length ? c.slotsKnown(futureSlots.length) : c.timesFollow}</StatusPill>
+        {!event.previewStarts?.length && <StatusPill tone={selected ? "orange" : "neutral"}>{selected ? c.selected : event.slots.length ? c.slotsKnown(futureSlots.length) : c.timesFollow}</StatusPill>}
       </div>
       <h3 className="font-heading text-xl font-black leading-tight text-white">{event.name}</h3>
       <div className="space-y-1.5 text-xs text-gray-400">
-        <p className="flex gap-2"><CalendarDays className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" />{catalogDateWindow(event, language)}</p>
+        <p className="flex gap-2"><CalendarDays className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" /><PreviewDates event={event} language={language} /></p>
         <p className="flex gap-2"><MapPinned className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" />{event.circuit ?? "Circuit nog niet gepubliceerd"}{event.configuration ? ` · ${event.configuration}` : ""}</p>
         <p className="flex gap-2"><Gauge className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" />{preview ? (language === "nl" ? "Inschrijving nog niet open" : "Registration not open yet") : event.class_ids.join(" · ") || "Klassen nog niet gepubliceerd"}</p>
       </div>
@@ -418,7 +433,12 @@ export const IRacingEventCatalog = () => {
   const [openEventId, setOpenEventId] = useState<string | null>(null);
   const today = catalogTodayAmsterdam(now);
   const { data: previewFeed } = usePreliminaryEnduranceFeed();
-  const previews = useMemo(() => preliminaryCatalogCards(events, today, previewFeed), [events, today, previewFeed]);
+  const rounds = useMemo(() => preliminaryCatalogCards(events, today, previewFeed), [events, today, previewFeed]);
+  const previews = useMemo(() => rounds.flatMap((event) => {
+    if (!event.previewStarts?.length) return [event];
+    const previewStarts = event.previewStarts.filter((iso) => Date.parse(iso) > now.getTime());
+    return previewStarts.length ? [{ ...event, previewStarts }] : [];
+  }), [rounds, now]);
   const previewIds = useMemo(() => new Set(previews.map((event) => event.id)), [previews]);
   const visible = useMemo(() => sortCatalogByNextStart([
     ...events.filter((event) => isRaceableCatalogEvent(event, today, now)), ...previews,
@@ -448,8 +468,8 @@ export const IRacingEventCatalog = () => {
         <StatusPill>{language === "nl" ? "Voorlopig" : "Preliminary"}</StatusPill>
         <h3 className="font-heading text-2xl font-black text-white">{openPreview.name}</h3>
         <EventVisual event={openPreview} className="h-24 w-full max-w-md object-contain object-left" />
-        <p className="text-sm text-gray-300">{catalogDateWindow(openPreview, language)}</p>
-        <p className="text-sm text-gray-300">{language === "nl" ? "Starttijden volgen. Inschrijven is nog niet mogelijk." : "Start times are pending. Registration is not open yet."}</p>
+        <p className="text-sm text-gray-300"><PreviewDates event={openPreview} language={language} /></p>
+        <p className="text-sm text-gray-300">{!openPreview.previewStarts?.length && (language === "nl" ? "Starttijden volgen. " : "Start times pending. ")}{language === "nl" ? "Inschrijven is nog niet mogelijk." : "Registration is not open yet."}</p>
         <a href={openPreview.official_url ?? undefined} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 text-sm text-orange-300">{language === "nl" ? "Bekijk de bron" : "View the source"}<ExternalLink className="h-4 w-4" /></a>
       </div>
     </PreviewModal> : <EventDetailModal event={openEvent} open={Boolean(openEvent)} onClose={close} canManage={canManage} />}

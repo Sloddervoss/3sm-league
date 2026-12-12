@@ -62,6 +62,36 @@ def assess(text, now):
     return ''
 
 
+PREVIEW_REMOTE = (
+    'systemctl show 3sm-iracing-preview.timer -p SubState --value && '
+    'systemctl show 3sm-iracing-preview.service -p Result --value && '
+    'f=/var/www/3sm/downloads/iracing-endurance-preview.json; '
+    'if test -s "$f"; then stat -c %Y "$f"; cat "$f"; else echo 0; fi'
+)
+
+
+def assess_preview(text, now):
+    timer, result, stamp, *body = text.splitlines()
+    if timer not in ('waiting', 'running'):
+        return 'De PDF-timer draait niet.'
+    if result != 'success':
+        return 'PDF-import niet bijgewerkt; controleer de bron. Kaarten gebruiken de laatste beschikbare gegevens.'
+    if not body or now.timestamp() - int(stamp) > 8 * 3600:
+        return 'De PDF-feed ontbreekt of is ouder dan acht uur.'
+    data = json.loads(''.join(body))
+    if not isinstance(data, dict) or data.get('source') != 'https://members-assets.iracing.com/public/schedulepdf/SeasonSchedule.pdf':
+        return 'De PDF-feed heeft een ongeldige bron.'
+    rows = data.get('rows')
+    if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
+        return 'De PDF-feed bevat geen bruikbare rondes.'
+    future = [r for r in rows if str(r.get('end', '')) >= now.date().isoformat()]
+    if not future:
+        return 'De PDF-feed bevat geen komende raceweken.'
+    if any(not r.get('starts') for r in future):
+        return 'Er ontbreken voorlopige tijden in de PDF-feed.'
+    return ''
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--report-only', action='store_true')
@@ -76,6 +106,11 @@ def main():
             issue = assess(data, now)
     except (subprocess.SubprocessError, ValueError):
         issue = 'De importstatus is niet bereikbaar of niet leesbaar.'
+    try:
+        preview = assess_preview(run_remote('3sm-web', PREVIEW_REMOTE), datetime.now(timezone.utc))
+    except (subprocess.SubprocessError, ValueError, TypeError):
+        preview = 'De PDF-controle is niet bereikbaar of niet leesbaar.'
+    issue = '\n'.join(filter(None, (issue, preview)))
     if args.report_only:
         print(issue or 'Import gezond.')
         return

@@ -236,18 +236,24 @@ geen valse melding geeft.
 Voorlopige rondes krijgen gewone kaarten; geen inschrijf-, interesse- of activatieacties.
 De ingebouwde seed is een gecontroleerde kopie van het iRacing-PDF voor 2027 S1:
 36 rondes in vier teamseries. Solo-series zonder `Team racing` tellen niet mee.
-Starttijden (inclusief de gesimuleerde klok in het PDF) worden niet geïmporteerd.
+114 voorlopige tijden uit de GMT-regels in de seriekoppen, gekoppeld aan de werkelijke
+Week-datum. De klok onder het circuit is simulatietijd en wordt genegeerd. Alleen bekende patronen
+met passende weekdag leveren UTC-tijden op; onbekend blijft datum-only met een waarschuwing.
+De app toont Nederlandse tijd en sorteert op de eerstvolgende start. Verlopen tijden vervallen
+ook bij een geopend venster. De voorlopige tijden blijven buiten de officiële slots en database.
 Een actief exact slot in dezelfde serie en week vervangt de voorlopige kaart.
 
 De onafhankelijke previewtaak leest uitsluitend het officiële publieke `SeasonSchedule.pdf`.
-De officiële slotimport en diens bewaking blijven ongewijzigd. De previewtaak publiceert uitsluitend
+De officiële slotimport blijft ongewijzigd. De bestaande kalenderbewaker controleert ook
+PDF-timer, resultaat, ouderdom, bron en ontbrekende tijden. Werk bij uitrol zowel het script op
+3sm-web als de lokale kopie van de kalenderbewaker bij. Test `--report-only` vóór activering. De previewtaak publiceert uitsluitend
 `/var/www/3sm/downloads/iracing-endurance-preview.json`, atomisch en buiten de release-rsync.
 Bij een onleesbaar/oud PDF blijft het bestaande bestand intact en wordt de service rood; de app
 heeft daarnaast de seed tot de betreffende weken verlopen. Het vaste PDF kan tijdens week 13 nog
 niet de komende seizoenspreview bevatten; de forumpublicatie is login-afgeschermd.
 
 Uitrol op 3sm-web na akkoord: plaats het script in `/opt/3sm-iracing-preview/`, maak daar
-`python3 -m venv venv` en installeer daarin `pymupdf==2.2` (geteste versie). Installeer de bijbehorende
+een Python 3.12-omgeving (hergebruik de aanwezige `venv`) en installeer daarin `pymupdf==2.2` (geteste versie). Installeer de bijbehorende
 `.service` en `.timer` uit `scripts/systemd/` in `/etc/systemd/system/`. Bevestig dat de webserver het
 JSON-bestand serveert met HTTP 200 en correcte bytes, en dat de timer actief is. Een lege bronrun
 is geen groene proef: verifieer dat de laatste preview niet wordt overschreven. Voor de initiële

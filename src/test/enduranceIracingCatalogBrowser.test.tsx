@@ -88,9 +88,23 @@ describe("iRacing Endurance catalogus browserflow", () => {
     fireEvent.click(screen.getByRole("button", { name: /Details voor Production Endurance Challenge — Tsukuba/ }));
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent("Inschrijven is nog niet mogelijk");
+    expect(dialog).not.toHaveTextContent("Starttijden volgen");
+    expect(dialog).toHaveTextContent("20:00");
+    expect(dialog.querySelectorAll("time")).toHaveLength(3);
     expect(dialog).not.toHaveTextContent(/Ik heb interesse|Deze gaan we rijden|Open race/);
     expect(setEventInterest).not.toHaveBeenCalled();
     expect(mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("verbergt verstreken starts op de kaart en de hele ronde na de laatste start", () => {
+    vi.setSystemTime(new Date("2026-12-19T07:00:00Z"));
+    renderCatalog();
+    const card = screen.getByRole("button", { name: /Details voor Production Endurance Challenge — Tsukuba/ });
+    expect(card.querySelectorAll("time")).toHaveLength(1);
+    expect(card).toHaveTextContent("19:00");
+    vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(card).not.toBeInTheDocument();
   });
 
   afterEach(() => {

@@ -122,7 +122,7 @@ export const iracingEventInterestSummaryQueryKey = ["endurance", "iracing-event-
 export const iracingManagerInterestOverviewQueryKey = ["endurance", "iracing-manager-interest-overview"] as const;
 
 export function useIRacingEnduranceCatalog() {
-  return useQuery({ queryKey: iracingCatalogQueryKey, queryFn: listIRacingEnduranceCatalog });
+  return useQuery({ queryKey: iracingCatalogQueryKey, queryFn: listIRacingEnduranceCatalog, refetchInterval: 300_000 });
 }
 
 /** Laadt per tijdslot uitsluitend het aggregaat en de keuze van de huidige gebruiker. */

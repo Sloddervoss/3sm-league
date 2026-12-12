@@ -77,6 +77,7 @@ export type IRacingCatalogEvent = {
   source_updated_at: string | null;
   last_seen_at: string;
   active: boolean;
+  previewStarts?: string[]; // Display only; never supplied to activation or interest APIs.
   slots: IRacingCatalogSlot[];
   selectedEventId: string | null;
   selectedSlotId: string | null;
@@ -151,9 +152,13 @@ export const selectedCatalogSlot = (event: IRacingCatalogEvent, now = new Date()
  * eerst gepresenteerd' in de catalogusgrid.
  */
 export const nextCatalogStart = (
-  event: Pick<IRacingCatalogEvent, "slots" | "event_start_date">,
+  event: Pick<IRacingCatalogEvent, "slots" | "event_start_date" | "previewStarts">,
   now: Date = new Date(),
 ): number => {
+  if (event.previewStarts?.length) {
+    const next = event.previewStarts.find((iso) => Date.parse(iso) > now.getTime());
+    return next ? Date.parse(next) : Number.POSITIVE_INFINITY;
+  }
   const startTimes = event.slots
     .map((slot) => slot.session_start_at)
     .filter((iso): iso is string => Boolean(iso))

@@ -2,7 +2,15 @@ import { useQuery } from "@tanstack/react-query";
 import seed from "./preliminary2027S1.json";
 import { catalogTodayAmsterdam, type IRacingCatalogEvent } from "./iracingCatalogPresentation";
 
-type PreviewFeed = typeof seed;
+type Row = Omit<typeof seed.rows[number], "starts"> & { starts?: string[] };
+type PreviewFeed = { source: string; rows: Row[] };
+function validStarts(row: Row) {
+  const times = row.starts;
+  return times === undefined || (Array.isArray(times) && times.length <= 32 && times.every((iso, i) =>
+    typeof iso === "string" && /^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(iso)
+    && Number.isFinite(Date.parse(iso)) && new Date(iso).toISOString() === iso.replace("Z", ".000Z")
+    && iso.slice(0, 10) >= row.start && iso.slice(0, 10) <= row.end && (!i || iso > times[i-1])));
+}
 const datePattern = /^20\d\d-\d\d-\d\d$/;
 export function isPreviewFeed(value: unknown): value is PreviewFeed {
   if (!value || typeof value !== "object") return false;
@@ -13,7 +21,7 @@ export function isPreviewFeed(value: unknown): value is PreviewFeed {
       && typeof r.name === "string" && typeof r.track === "string"
       && Number.isInteger(r.year) && r.year >= 2026 && r.year <= 2099
       && typeof r.start === "string" && typeof r.end === "string" && datePattern.test(r.start) && datePattern.test(r.end)
-      && Date.parse(r.end) - Date.parse(r.start) === 6 * 86_400_000)
+      && Date.parse(r.end) - Date.parse(r.start) === 6 * 86_400_000 && validStarts(r))
     && new Set(rows.map((r) => `${r.slug}:${r.start}`)).size === rows.length;
 }
 
@@ -36,19 +44,15 @@ export function preliminaryEnduranceWeeks(events: readonly IRacingCatalogEvent[]
     for (const slot of event.slots) if (slot.active) days.add(catalogTodayAmsterdam(new Date(slot.session_start_at)));
     covered.set(series, days);
   }
-  // When the official PDF rolls forward, keep still-current rows from the seed until covered by the API.
+  // Replace only matching rounds; a partial PDF must not erase unrelated previews.
   const byRound = new Map(seed.rows.map((row) => [`${row.slug}:${row.start}`, { ...row, source: seed.source }]));
   if (feed) {
-    const earliestBySeries = new Map<string, string>();
     for (const row of feed.rows) {
-      const min = earliestBySeries.get(row.slug);
-      if (!min || row.start < min) earliestBySeries.set(row.slug, row.start);
+      const key = `${row.slug}:${row.start}`;
+      const prior = byRound.get(key);
+      if (row.starts === undefined && prior?.track === row.track) continue;
+      byRound.set(key, { ...row, starts: row.starts ?? [], source: feed.source });
     }
-    for (const [key, row] of byRound) {
-      const min = earliestBySeries.get(row.slug);
-      if (min && row.start >= min) byRound.delete(key);
-    }
-    for (const row of feed.rows) byRound.set(`${row.slug}:${row.start}`, { ...row, source: feed.source });
   }
   return [...byRound.values()].filter((row) => row.end >= today
     && ![...(covered.get(`iracing:${row.year}:${row.slug}`) ?? [])].some((day) => day >= row.start && day <= row.end));
@@ -61,6 +65,6 @@ export function preliminaryCatalogCards(events: readonly IRacingCatalogEvent[], 
     event_start_date: row.start, event_end_date: row.end, duration_minutes: null, class_ids: [], local_class_ids: [],
     local_car_ids: [], cars: [], team_event: true, official_url: row.source, poster_url: null,
     availability_status: "date_only", source_updated_at: null, last_seen_at: row.start, active: true,
-    slots: [], selectedEventId: null, selectedSlotId: null,
+    previewStarts: row.starts, slots: [], selectedEventId: null, selectedSlotId: null,
   }));
 }
