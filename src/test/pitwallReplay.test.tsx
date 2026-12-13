@@ -2,10 +2,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { usePitwallData } from "@/features/endurance/pitwall/usePitwallData";
+import { estimateFuelToFinish } from "@/features/endurance/pitwall/strategy/fuelToFinish";
+import { buildStrategySnapshot } from "@/features/endurance/pitwall/strategy/snapshot";
+import { fetchPitwallData } from "@/features/endurance/repository/pitwallRepository";
 import { frame, epoch, lapTiming } from "./pitwallReplay";
 
 vi.mock("@/features/endurance/repository/pitwallRepository", () => ({
-  fetchPitwallData: () => new Promise<never>(() => {}),
+  fetchPitwallData: vi.fn(() => new Promise<never>(() => {})),
   fetchPersonalFuelLearning: async () => null,
 }));
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -64,5 +67,46 @@ it("retains the newest lap through late deliveries using archived timing (not a 
     });
     expect(result.current.v3?.fuel?.fuelLitres).toBe(40-i);
   }
+  unmount(); client.clear();
+});
+it("separates receipt from capture and checks an exact ten-lap case without a reserve", () => {
+  const item = frame(8, 0, 12000, 29);
+  item.v3_normalized.session.sessionTimeRemainingSeconds = 900;
+  const nowMs = Date.parse(item.telemetry.received_at);
+  const input = buildStrategySnapshot({strategy:null,v3:item.v3_normalized,nowMs,averageLapSeconds:90});
+  expect(input.sampleAgeSeconds).toBe(12);
+  // 900 s / 90 s = 10 laps; 10 × 3 L = 30 L, one litre short. No stop command.
+  expect(estimateFuelToFinish({ remainingSeconds:input.sessionTimeRemainingSeconds,
+    averageLapSeconds:input.averageLapSeconds, fuelPerLap:item.v3_normalized.fuel.fuelPerLapLitres,
+    fuelLitres:input.fuelLitres })).toMatchObject({lapsRemaining:10,litres:30,sufficient:false});
+});
+
+it("does not reveal a pending old actor's response after handoff or logout", async () => {
+  vi.useFakeTimers(); vi.setSystemTime(epoch);
+  const client = new QueryClient({defaultOptions:{queries:{retry:false,staleTime:Infinity}}});
+  const source = frame(99,0,0,29);
+  const old = {...source, team:{...source.team,car_number:"3"}};
+  let release!: (value: typeof old) => void;
+  const pending = new Promise<typeof old>(resolve => { release = resolve; });
+  vi.mocked(fetchPitwallData).mockReturnValueOnce(pending);
+  const {result,rerender,unmount} = renderHook(({actor,team}) => usePitwallData("race",team,actor), {
+    initialProps: {actor:"one",team:"A"},
+    wrapper: ({children}) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  expect(client.isFetching({queryKey:["pitwall","rpc","race","A","one"]})).toBe(1);
+  rerender({actor:"two",team:"B"});
+  await act(async () => { release(old); await vi.advanceTimersByTimeAsync(10); });
+  expect(client.getQueryData(["pitwall","rpc","race","A","one"])).toEqual(old);
+  expect(result.current.v3).toBeNull();
+  const next = frame(1,10,10,60,"B");
+  next.v3_normalized.identity.carId="6";
+  const packet = (f:typeof source) => ({...f,team:{...f.team,car_number:"3"}});
+  await act(async () => {
+    client.setQueryData(["pitwall","rpc","race","B","two"],packet(next));
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  expect(result.current.v3).toMatchObject({transportSessionId:"B",identity:{carId:"6",currentDriverId:"22"}});
+  rerender({actor:"",team:""});
+  expect(result.current.v3).toBeNull();
   unmount(); client.clear();
 });
