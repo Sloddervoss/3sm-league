@@ -120,7 +120,7 @@ export function PitwallPremiumView({
     const iso = detail.telemetry?.received_at;
     if (!iso) return null;
     const t = Date.parse(iso);
-    if (Number.isNaN(t)) return null;
+    if (!live || !Number.isFinite(t) || t > Date.now()) return null;
     const s = Math.max(0, Math.round((Date.now() - t) / 1000));
     if (s < 5) return "nu";
     if (s < 60) return `${s}s geleden`;
@@ -223,7 +223,7 @@ export function PitwallPremiumView({
             medianSeconds={sessionPace?.median ?? null}
           />,
         )}
-        {panel("fuel", <FuelPanel strategy={live ? strategy : null} />)}
+        {panel("fuel", <FuelPanel strategy={live ? strategy : null} advice={strategyAdvice} currentLitres={v3?.fuel?.fuelLitres} />)}
         {panel(
           "tyres",
           <VehicleTelemetryPanel v3={v3} live={live} tyreEstimate={tyreEstimate} tyreModel={tyre.estimate} />,

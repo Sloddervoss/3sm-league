@@ -505,6 +505,12 @@ describe("advise — stopprojectie in de echte motor", () => {
       samples: 10,
     });
 
+  it("weigert de afstand van een latere stop ook binnen één ronde", () => {
+    const result = advise(snapshot({fuelLitres:20.5, lapsToPitBox:5.9, tyreEstimate:tyreVijf()}));
+    expect(result.lapsUntilPit).toBe(5);
+    expect(result.fuelToAddLitres).toBeNull();
+  });
+
   it("geeft 85 L bij de stop van 5 rondes en simuleert de rest", () => {
     const advies = advise(snapshot({ lapsToPitBox: 5, tyreEstimate: tyreVijf() }));
 

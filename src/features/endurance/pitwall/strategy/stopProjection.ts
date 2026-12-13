@@ -484,7 +484,7 @@ export function projectStop(input: StopProjectionInput): StopProjection {
   if (
     isGetal(input.latestStopLaps) &&
     input.latestStopLaps >= 0 &&
-    lapsToBox > input.latestStopLaps + 1 + EPSILON
+    (input.latestStopLaps === 0 ? lapsToBox >= 1 : lapsToBox > input.latestStopLaps + EPSILON)
   ) {
     return leeg(
       "contradictory_distance",

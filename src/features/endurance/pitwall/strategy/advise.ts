@@ -309,7 +309,7 @@ export function advise(snapshot: StrategySnapshot): Advice {
    * bewezen zijn. Ontbreekt er één, dan blijft het pitmoment staan en vervalt
    * alleen het volume — nooit een getal dat bij aankomst niet meer klopt.
    * `latestStopLaps` is het moment dat de motor zelf als laatste haalbare stop
-   * noemt; een opgegeven box die daar meer dan een ronde voorbij ligt, is een
+   * noemt; een opgegeven box die daar voorbij ligt, is een
    * gewijzigde of gemiste stop en wordt geweigerd.
    */
   // The committed stop can be partway through a lap, but a distance from

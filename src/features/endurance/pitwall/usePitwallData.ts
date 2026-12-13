@@ -286,18 +286,7 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
     if (!isLive) return [{ severity: "medium" as const, message: "Geen actuele telemetrie — controleer de verbinding; eerdere waarden kunnen verouderd zijn." }];
     if (!strategy) return list;
 
-    const lapsRemaining = strategy.fuel_laps_remaining;
-
-    if (lapsRemaining != null) {
-      if (lapsRemaining < 1) {
-        list.push({ severity: "high", message: "PIT DEZE RONDE — brandstof kritiek" });
-      } else if (lapsRemaining < 3) {
-        list.push({ severity: "high", message: `PIT OVER ${Math.floor(lapsRemaining)} — brandstof` });
-      } else if (lapsRemaining < 5) {
-        list.push({ severity: "medium", message: `PIT OVER ${Math.floor(lapsRemaining)}` });
-      }
-    }
-
+    // The decision band is the only source of pit timing.
     if (strategy.strategy_status === "low_sample") {
       list.push({ severity: "info", message: "Strategie: weinig data" });
     }

@@ -535,7 +535,11 @@ async function measureCell(browser, route, lang, viewport) {
     if (["get_pitwall_data","pitwall_owner_device_detail_v2","get_simhub_device_details"].includes(name)) {
       if (mode === "failure") return request.fulfill({status:403,headers:{"access-control-allow-origin":"*"},json:{message:"QA denied"}});
       if (mode === "live") stamp = nowIso();
-      return fulfillJson(request, rpcFixture(name, stamp));
+      const data = rpcFixture(name, stamp);
+      if (args.has("transitions") && name === "get_pitwall_data") {
+        data.strategy.fuel_laps_remaining = 1.2;
+      }
+      return fulfillJson(request, data);
     }
     if (route.id === "personal" && new URL(request.request().url()).pathname === "/rest/v1/user_roles") return fulfillJson(request, []);
     return handleRest(request);
@@ -656,6 +660,16 @@ async function measureCell(browser, route, lang, viewport) {
         if (!/GEEN ADVIES/i.test(decision) || /PIT OVER|PIT DEZE RONDE|55[.,]4|voldoende tot/i.test(decision+fuel)) throw Error(label+": stale advice");
       };
       cell.transitions = [];
+      const fuelPanel = page.locator('[data-pitwall-slot="fuel"]').first();
+      cell.liveFuel = await fuelPanel.innerText();
+      if (/Alleen tankinhoud|Onvoldoende data|124[.,]8|Verbruik\s+3[.,]120|Tanken/i.test(cell.liveFuel)) throw Error("Legacy fuel model");
+      if (route.id === "endurance") {
+        const summary = page.locator('[data-pitwall-more] summary');
+        await summary.click();
+        cell.analysis = await page.locator('[data-pitwall-extra]').innerText();
+        await summary.click();
+        if (/PIT DEZE RONDE|PIT OVER|\+72|Banden\s+wisselen/i.test(cell.analysis)) throw Error("Secondary instruction");
+      }
       mode = "failure";
       await record("error", /Verbinding onderbroken/);
       mode = "frozen";
@@ -678,7 +692,9 @@ async function measureCell(browser, route, lang, viewport) {
         await dashboard.getByText(/Advies in opbouw/i).first().waitFor({state:"visible",timeout:5000});
         const current = await dashboard.innerText();
         if (!/LIVE/.test(current) || !/QA Tweede rijder/i.test(current) || /Vincent QA|55[.,]4/i.test(current)) throw Error("Wrong second team or low sample status");
-        cell.handoff = {pending:pending.slice(0,350),current:current.slice(0,350)};
+        const fuel = await fuelPanel.innerText();
+        if (/17[.,]7|124[.,]8|3[.,]120/.test(fuel) || !/31[.,]0L/.test(fuel)) throw Error("Stale team fuel");
+        cell.handoff = {pending:pending.slice(0,350),current:current.slice(0,350),fuel};
         await select("3SM QA Team");
         await usable.waitFor({state:"visible",timeout:5000});
       }

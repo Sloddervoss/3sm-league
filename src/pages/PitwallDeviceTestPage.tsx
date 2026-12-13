@@ -537,7 +537,7 @@ export default function PitwallDeviceTestPage() {
                           fastestSeconds={sessionPace?.fastest ?? null}
                           medianSeconds={sessionPace?.median ?? null}
                         />,
-                        <FuelPanel key="fuel" strategy={strategy} />,
+                        <FuelPanel key="fuel" strategy={live ? strategy : null} advice={effectiveAdvice} currentLitres={v3?.fuel?.fuelLitres} />,
                         <VehicleTelemetryPanel key="tyres" v3={v3} live={live} tyreEstimate={tyreEstimate} tyreModel={tyreModel} />,
                       ]}
                       extra={
