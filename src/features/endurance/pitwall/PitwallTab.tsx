@@ -24,8 +24,7 @@ import { AlertZone } from "./AlertZone";
 import { RaceTimeline } from "./RaceTimeline";
 import { StrategyForecast } from "./StrategyForecast";
 import { StandingsWidget } from "./StandingsWidget";
-import { mergeFuelToFinish, pitwallContextNotice } from "./pitwallHelpers";
-import { median } from "./strategy/fuelModel";
+import { pitwallContextNotice } from "./pitwallHelpers";
 import { VehicleTelemetryPanel } from "./VehicleTelemetryPanel";
 import { LiveTrackPanel } from "./LiveTrackPanel";
 import { RaceTelemetryStrip } from "./RaceTelemetryStrip";
@@ -108,19 +107,11 @@ export const PitwallTab = ({ event }: Props) => {
      (pitwallContextNotice) zodat server en UI hetzelfde verhaal vertellen. */
   const contextNotice = isDemo ? null : pitwallContextNotice(real.context);
 
-  const strategyBase = isDemo ? demo.strategy : real.strategy;
+  const strategy = isDemo ? demo.strategy : real.strategy;
   const events = isDemo ? demo.events : real.events;
   const lapTimes = events
     .map((event) => event.lap_time_from_deltas_s ?? Number(event.payload?.lastLapTimeSeconds))
     .filter((n) => Number.isFinite(n) && n > 0) as number[];
-
-  // De server laat brandstof-tot-finish leeg bij een tijdrace; hier rekenen we
-  // hem uit de resterende sessietijd. Een bestaande serverwaarde wint altijd.
-  const strategy = isDemo
-    ? strategyBase
-    : mergeFuelToFinish(strategyBase, real.v3 ?? null, {
-        averageLapSeconds: median(lapTimes.filter((n) => n < 600)),
-      });
 
   const pitLaps = new Set(
     events.filter((event) => event.event_type === 'pit_entry').map((event) => event.completed_laps),

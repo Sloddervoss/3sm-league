@@ -177,7 +177,7 @@ describe("buildStrategySnapshot — tijdrace", () => {
     );
     expect(advice.fuelToFinish!.reasonCode).toBe("ok");
     // Rondetijd is de mediaan van de gemeten rondes (90,2 s), niet de laatste.
-    expect(advice.fuelToFinish!.litres).toBeCloseTo((3600 / 90.2) * advice.fuel.perLap!, 2);
+    expect(advice.fuelToFinish!.litres).toBeCloseTo(Math.ceil(3600 / 90.2) * advice.fuel.perLap!, 2);
   });
 });
 

@@ -230,7 +230,7 @@ export function advise(snapshot: StrategySnapshot): Advice {
   const tyreLaps = tyreLapsRaw == null ? null : Math.max(0, Math.floor(tyreLapsRaw));
 
   const brandstofTotFinish = estimateFuelToFinish({
-    lapsRemaining: finish.exactLaps,
+    lapsRemaining: finish.laps,
     remainingSeconds: null,
     averageLapSeconds: referenceLapSeconds(snapshot),
     fuelPerLap: perLap,

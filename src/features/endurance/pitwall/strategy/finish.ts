@@ -70,7 +70,7 @@ export interface FinishHorizon {
   phase: FinishPhase;
   /** Rondes tot de finish voor band, venster en UI (naar boven afgerond). */
   laps: number | null;
-  /** Onafgeronde afstand in rondes; hiermee rekent de motor de liters uit. */
+  /** Onafgeronde afstand ter toelichting; brandstof wordt op hele rondes begroot. */
   exactLaps: number | null;
   /** Verdedigbaar bereik: low = vroegst mogelijke finish, high = laatste. */
   range: LapRange | null;
@@ -112,7 +112,8 @@ const rond = (waarde: number): number => Math.round(waarde * 100) / 100;
 const rondesLabel = (laps: number): string => `${laps} ${laps === 1 ? "ronde" : "rondes"}`;
 
 const isFinishVlag = (state: string | null | undefined): boolean => {
-  const genormaliseerd = (state ?? "").trim().toLowerCase();
+  if (typeof state !== "string") return false;
+  const genormaliseerd = state.trim().toLowerCase();
   return (
     genormaliseerd === "checkered" ||
     genormaliseerd === "cooldown" ||
@@ -135,11 +136,11 @@ export function resolveFinishHorizon(input: FinishHorizonInput): FinishHorizon {
   const reserveLaps = isGetal(input.reserveLaps) && input.reserveLaps >= 0 ? input.reserveLaps : 0.5;
   const fuelPerLap = positief(input.fuelPerLap) ? input.fuelPerLap : null;
   const fuelLitres = nietNegatief(input.fuelLitres) ? input.fuelLitres : null;
-  const pct = fractie(input.lapDistancePct);
+  const pct = input.lapDistancePct === 1 ? null : fractie(input.lapDistancePct);
   const leaderPct = fractie(input.leaderLapDistancePct);
-  const clock = nietNegatief(input.sessionTimeRemainingSeconds) ? input.sessionTimeRemainingSeconds : null;
-  const afstandStand = nietNegatief(input.sessionLapsRemaining) ? input.sessionLapsRemaining : null;
-  const gepland = positief(input.plannedLaps) ? input.plannedLaps : null;
+  const clock = nietNegatief(input.sessionTimeRemainingSeconds) && input.sessionTimeRemainingSeconds < 604800 ? input.sessionTimeRemainingSeconds : null;
+  const afstandStand = positief(input.sessionLapsRemaining) && Number.isSafeInteger(input.sessionLapsRemaining) && input.sessionLapsRemaining < 32767 ? input.sessionLapsRemaining : null;
+  const gepland = positief(input.plannedLaps) && Number.isSafeInteger(input.plannedLaps) && input.plannedLaps < 32767 ? input.plannedLaps : null;
   const gereden = nietNegatief(input.lapsCompleted) ? input.lapsCompleted : null;
   const leiderRondes = nietNegatief(input.leaderLapsCompleted) ? input.leaderLapsCompleted : null;
   const rondetijd = positief(input.averageLapSeconds) ? input.averageLapSeconds : null;
@@ -166,8 +167,8 @@ export function resolveFinishHorizon(input: FinishHorizonInput): FinishHorizon {
 
     const exact = Math.max(0, kandidaat.exactLaps);
     const laps = exact <= 0 ? 0 : Math.ceil(exact - EPSILON);
-    const nodig = fuelPerLap == null ? null : rond(exact * fuelPerLap);
-    const nodigMetReserve = fuelPerLap == null ? null : rond((exact + reserveLaps) * fuelPerLap);
+    const nodig = fuelPerLap == null ? null : rond(laps * fuelPerLap);
+    const nodigMetReserve = fuelPerLap == null ? null : kandidaat.finished ? 0 : rond((laps + reserveLaps) * fuelPerLap);
     const capaciteit = input.stintCapacityLaps;
 
     return {
@@ -212,24 +213,8 @@ export function resolveFinishHorizon(input: FinishHorizonInput): FinishHorizon {
     );
   }
 
-  // 2. De leider heeft de raceafstand voltooid: ook dan is de race voorbij,
-  //    ook voor een auto die een ronde achterligt.
-  if (afstandStand === 0) {
-    return bouw(
-      {
-        basis: "distance",
-        phase: "finished",
-        exactLaps: 0,
-        range: { low: 0, high: 0 },
-        reasonCode: "finished",
-        reason: "De raceafstand is voltooid; de race is voorbij.",
-        finished: true,
-      },
-      "none",
-      { reasonCode: "finished", reason: "De raceafstand is voltooid; de race is voorbij." },
-    );
-  }
-
+  // Een losse nul kan ook een ontbrekende limiet betekenen. Alleen de
+  // eigen voltooide afstand of een finishstatus bewijst de finish.
   /**
    * De afstandskandidaat. De connectorwaarde (`sessionLapsRemaining`) is
    * leider-gebaseerd en telt hele rondes; die gaat voor. Zonder dat veld
@@ -257,7 +242,7 @@ export function resolveFinishHorizon(input: FinishHorizonInput): FinishHorizon {
 
     // De eigen auto heeft de raceafstand voltooid: dat is de finish, ook
     // zonder aparte sessiestatus.
-    if (eigenAfstand <= EPSILON && (leiderRondes == null || gereden >= leiderRondes)) {
+    if (gereden >= gepland) {
       return {
         basis: "distance",
         phase: "finished",
@@ -271,18 +256,10 @@ export function resolveFinishHorizon(input: FinishHorizonInput): FinishHorizon {
 
     if (leiderRondes != null) {
       const leiderAfstand = Math.max(0, gepland - leiderRondes - (leaderPct ?? 0));
-      // De leider is klaar: de race eindigt voor iedereen, ook voor een auto
-      // die nog een ronde moest.
+      // Een achterligger moet zelf de lijn nog passeren.
       if (leiderAfstand <= EPSILON) {
-        return {
-          basis: "distance",
-          phase: "finished",
-          exactLaps: 0,
-          range: { low: 0, high: 0 },
-          reasonCode: "finished",
-          reason: "De leider heeft de raceafstand voltooid; de race is voorbij.",
-          finished: true,
-        };
+        return {basis:"distance", phase:"last_lap", exactLaps:1-(pct ?? 0),
+          range:{low:0,high:1}, reasonCode:"last_lap", reason:"De leider is binnen; de eigen finish is nog niet bevestigd."};
       }
       const opKop = gereden >= leiderRondes;
       return {
@@ -322,17 +299,6 @@ export function resolveFinishHorizon(input: FinishHorizonInput): FinishHorizon {
     if (clock == null) return null;
 
     if (clock === 0) {
-      if (pct != null && pct >= 1 - EPSILON) {
-        return {
-          basis: "clock",
-          phase: "finished",
-          exactLaps: 0,
-          range: { low: 0, high: 0 },
-          reasonCode: "finished",
-          reason: "De auto is over de finishlijn; de race is voorbij.",
-          finished: true,
-        };
-      }
       const rest = pct == null ? 1 : Math.max(0, 1 - pct);
       return {
         basis: "clock",

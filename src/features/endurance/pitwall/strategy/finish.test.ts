@@ -60,7 +60,7 @@ describe("resolveFinishHorizon — tijdrace", () => {
     expect(uitkomst.finished).toBe(false);
     expect(uitkomst.exactLaps).toBeCloseTo(0.75, 6);
     expect(uitkomst.laps).toBe(1);
-    expect(uitkomst.fuelLitres).toBeCloseTo(2.25, 2);
+    expect(uitkomst.fuelLitres).toBe(3);
     expect(uitkomst.reasonCode).toBe("last_lap");
   });
 
@@ -266,4 +266,11 @@ describe("resolveFinishHorizon — brandstof, reserve en stops", () => {
     expect(uitkomst.fuelLitres).toBe(90);
     expect(uitkomst.sufficient).toBe(false);
   });
+});
+it("requires proof beyond a zero counter, lap edge or leader crossing",()=>{
+ expect(horizon({sessionLapsRemaining:0,sessionTimeRemainingSeconds:90,averageLapSeconds:90}).finished).toBe(false);
+ expect(horizon({sessionLapsRemaining:0}).laps).toBeNull();
+ expect(horizon({sessionTimeRemainingSeconds:0,lapDistancePct:1}).phase).toBe("last_lap");
+ expect(horizon({plannedLaps:40,lapsCompleted:38,leaderLapsCompleted:40}).laps).toBe(1);
+ expect(horizon({sessionTimeRemainingSeconds:604800,sessionLapsRemaining:32767,averageLapSeconds:90}).laps).toBeNull();
 });
