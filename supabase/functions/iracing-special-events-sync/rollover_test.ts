@@ -1,4 +1,4 @@
-import { quarters, teamEditions, editions, planSeason } from "./rollover.ts";
+import { checkedRoster, supportedMap, quarters, teamEditions, editions, planSeason } from "./rollover.ts";
 declare const Deno: {test(name:string,fn:()=>void|Promise<void>):void};
 const check=(x:boolean)=>{if(!x)throw Error("assertion");};
 Deno.test("December, nieuwjaar, week 13/14 en kwartaalwisseling",()=>{
@@ -21,4 +21,18 @@ Deno.test("UTC instants on both sides of Amsterdam DST; malformed snapshots reje
  for(const bad of [[],[w,w],[{...w,season_id:3}],[{...w,race_time_descriptors:[]}],[{...w,race_time_descriptors:[{repeating:true}]}]]){
   let failed=false;try{await planSeason(seed,bad);}catch{failed=true;} check(failed);
  }
+});
+Deno.test('quarter coverage through 2036 including leap years',()=>{
+ for(let year=2026;year<=2036;year++)for(let month=0;month<12;month++){
+  const list=quarters(new Date(Date.UTC(year,month+1,0)));
+  const n=year*4+Math.floor(month/3);
+  check(list.length===3 && list.every((q,i)=>q.year*4+q.quarter-1===n+i-1));
+ }
+});
+Deno.test('an unknown car, absent season, partial records or wrong series cannot enable a roster',()=>{
+ const groups=[{car_class_id:7,name:'GT3',cars_in_class:[{car_id:220}]}];
+ const cars=[{car_id:220,car_name:'Lamborghini Temerario GT3'}];
+ const map=supportedMap(237,{});
+ check(checkedRoster([7],groups,cars,map,['GT3']).cars.length===1);
+ for (const result of [checkedRoster(undefined,groups,cars,map,['GT3']), checkedRoster([7,9],groups,cars,map,['GT3']),checkedRoster([7],groups,[],map,['GT3']),checkedRoster([7],groups,cars,supportedMap(584,{}),['PROD']),checkedRoster([7],null,null,map,['GT3'])]) check(!result.cars.length);
 });
