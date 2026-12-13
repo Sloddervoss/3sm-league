@@ -114,7 +114,68 @@ export interface PitWindow {
   saveRequired: boolean;
   /** Aantal rondes dat je dan zou moeten sparen. */
   lapsToSave: number;
+  /**
+   * Rondes van de laatste stop tot de finish; 0 als er geen stop meer nodig is.
+   * Optioneel zodat bestaande fixtures zonder dit veld blijven compileren; de
+   * motor vult hem altijd.
+   */
+  finalStintLaps?: number;
 }
+
+/**
+ * De vijf brandstofhoeveelheden rond één genoemde stop, plus het totaaltekort.
+ *
+ * Ze staan bewust apart: "er past nu 70 L bij" is een ander getal dan "er moet
+ * bij deze stop 85 L bij". Wie die twee door elkaar haalt, geeft de rijder een
+ * opdracht die bij aankomst niet meer klopt.
+ */
+export interface StopProjection {
+  /** Bewezen afstand tot de pitbox, in rondes; mag een deelronde zijn. */
+  lapsToBox: number | null;
+  /** Resterende afstand van de box tot het doel (finish of volgende stop). */
+  lapsBoxToTarget: number | null;
+  /** Verwacht brandstofniveau bij aankomst in de box. */
+  arrivalLitres: number | null;
+  /** Ruimte in de tank op dit moment: toegestaan maximum − huidig niveau. */
+  roomNowLitres: number | null;
+  /** Ruimte bij aankomst: toegestaan maximum − verwacht niveau bij aankomst. */
+  roomAtArrivalLitres: number | null;
+  /** Liters die vanaf de box tot het doel nodig zijn, inclusief één keer reserve. */
+  neededFromBoxLitres: number | null;
+  /** Nodig bij deze stop vóór afronding op de bewezen instelstap. */
+  neededLitres: number | null;
+  /**
+   * Werkelijk toe te voegen bij deze Stop. Null als een bewijsbron ontbreekt:
+   * zonder maximum, afstand of instelstap geen schijnzekere liters.
+   */
+  fuelToAddLitres: number | null;
+  /** Verwacht niveau na service: aankomst + toevoegen. */
+  targetAfterServiceLitres: number | null;
+  /** Wat deze stop niet kan dekken; 0 als het doel wel past. */
+  uncoveredLitres: number | null;
+  /**
+   * Minimaal tekort tot de finish als elke resterende stop tot het maximum
+   * vult. Nul betekent "geen bewezen tekort", niet "finish gegarandeerd".
+   */
+  totalShortfallLitres: number | null;
+  /** Is de box met de huidige tank haalbaar? Null als dat niet te bepalen is. */
+  boxReachable: boolean | null;
+  /** Is de toevoeging op de bewezen instelstap afgerond? */
+  roundedToStep: boolean;
+  reasonCode: StopProjectionReason;
+  /** Eén zin die de UI letterlijk kan tonen als het volume onbekend is. */
+  reason: string;
+}
+
+export type StopProjectionReason =
+  | "ok"
+  | "unknown_fuel"
+  | "unknown_consumption"
+  | "unknown_distance"
+  | "unknown_target"
+  | "unknown_limit"
+  | "unknown_fill_step"
+  | "box_unreachable";
 
 export interface TyreEvaluation {
   /** Helling van brandstofgecorrigeerde rondetijd tegen bandleeftijd, s/ronde. */
@@ -190,6 +251,20 @@ export interface StrategySnapshot {
   fuelPerLapPrior: number | null;
   /** Leeftijd van de laatste telemetrie in seconden. */
   sampleAgeSeconds: number;
+  /**
+   * Bewezen afstand tot de pitbox voor de stop die het advies noemt, in rondes
+   * inclusief het nog te rijden deel van de huidige ronde. Null als die afstand
+   * niet bewezen is: dan blijft het pitmoment staan maar vervalt het volume.
+   */
+  lapsToPitBox?: number | null;
+  /**
+   * Toegestaan maximum per tankbeurt in liters (sessielimiet). Niet hetzelfde
+   * als de fysieke tankinhoud: de connector levert alleen die laatste, en een
+   * sessie kan minder toestaan. Ontbreekt dit, dan geen tankopdracht.
+   */
+  sessionFuelLimitLitres?: number | null;
+  /** Bewezen instelstap van de tank in liters; null als die niet bewezen is. */
+  fuelFillStepLitres?: number | null;
   /** Basismeting van het pitverlies, bijvoorbeeld uit eerdere stops. */
   pitLaneSeconds: number | null;
   /**
@@ -256,7 +331,7 @@ export interface Advice {
   decision: Decision;
   /** Rondes tot de stop; 0 bij PIT_THIS_LAP, null als onbekend. */
   lapsUntilPit: number | null;
-  /** Liters die bij die stop bij moeten. */
+  /** Liters die bij die stop bij moeten; alleen het volume voor de genoemde stop. */
   fuelToAddLitres: number | null;
   confidence: Confidence;
   reasonCode: string;
@@ -275,6 +350,11 @@ export interface Advice {
    * `reasonCode` waarom.
    */
   fuelToFinish?: FuelToFinishEstimate | null;
+  /**
+   * De stopprojectie voor de genoemde stop. Null bij "blijven buiten" of als er
+   * geen stop is; nooit een leeg object dat als meting leest.
+   */
+  stopProjection?: StopProjection | null;
   /**
    * Het bandenadvies. Altijd gevuld, ook als er niets te adviseren valt — dan
    * staat er een reden in plaats van een getal.

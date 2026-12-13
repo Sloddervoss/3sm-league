@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Disc3, Fuel, TriangleAlert, Wrench } from "lucide-react";
 import type { Advice, RepairState } from "./strategy/types";
+import { formatLitres } from "./strategy/stopProjection";
 import type { TyreAdvice } from "./strategy/tyreWear";
 import { TyreAdviceLine } from "./TyreAdviceLine";
 import { TyreFuelCompare } from "./TyreFuelCompare";
@@ -94,6 +95,9 @@ export function DecisionBand({ advice }: { advice: Advice }) {
   // De pitbox-fase komt uit de motor en is alleen gevuld zolang de auto binnen
   // staat; buiten de stop is er geen strook en geen reparatievraag.
   const inBox = advice.inBox ?? null;
+  // De stopprojectie hoort bij de stop die dit advies noemt. Ze is null bij
+  // "blijven buiten" en bij een leeg advies; nooit een half gevuld object.
+  const projectie = advice.decision === "STAY_OUT" ? null : advice.stopProjection ?? null;
 
   const rand = rustig
     ? "border-white/10 bg-white/[0.03]"
@@ -124,6 +128,50 @@ export function DecisionBand({ advice }: { advice: Advice }) {
           {decisionLabel(advice)}
         </p>
         <p className="mt-1 max-w-2xl text-sm leading-5 text-gray-400">{advice.reason}</p>
+
+        {/* De stopprojectie: alleen het volume voor de genoemde stop. De andere
+            vier grootheden staan als data-attribuut klaar en niet als tweede
+            opdracht in beeld; "ruimte nu" is geen tankadvies. */}
+        {projectie && (
+          <div
+            className="mt-2 space-y-0.5 font-mono text-[12px] tabular-nums text-gray-300"
+            data-pitwall-stop-projection={projectie.reasonCode}
+            data-pitwall-arrival={projectie.arrivalLitres == null ? "unknown" : projectie.arrivalLitres}
+            data-pitwall-room-now={projectie.roomNowLitres == null ? "unknown" : projectie.roomNowLitres}
+            data-pitwall-room-arrival={
+              projectie.roomAtArrivalLitres == null ? "unknown" : projectie.roomAtArrivalLitres
+            }
+            data-pitwall-stop-target={
+              projectie.targetAfterServiceLitres == null ? "unknown" : projectie.targetAfterServiceLitres
+            }
+            data-pitwall-stop-add={
+              projectie.fuelToAddLitres == null ? "unknown" : projectie.fuelToAddLitres
+            }
+            data-pitwall-stop-shortfall={
+              projectie.uncoveredLitres == null ? "unknown" : projectie.uncoveredLitres
+            }
+          >
+            {projectie.arrivalLitres != null && (
+              <p data-pitwall-stop-arrival>
+                verwacht bij aankomst{" "}
+                <span className="font-bold text-gray-100">
+                  {formatLitres(projectie.arrivalLitres)} L
+                </span>
+                {projectie.roomAtArrivalLitres != null && (
+                  <> · ruimte {formatLitres(projectie.roomAtArrivalLitres)} L</>
+                )}
+                {projectie.targetAfterServiceLitres != null && (
+                  <> · doel na service {formatLitres(projectie.targetAfterServiceLitres)} L</>
+                )}
+              </p>
+            )}
+            {projectie.fuelToAddLitres == null && (
+              <p className="text-amber-300/90" data-pitwall-stop-unknown>
+                {projectie.reason}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Reparatiestrook: één regel over wat er in de box moet gebeuren. Geen
             paneel en geen tabel — dezelfde strook als de bandenrij eronder. */}
@@ -200,8 +248,8 @@ export function DecisionBand({ advice }: { advice: Advice }) {
         <div className="flex shrink-0 items-stretch gap-2">
           <Stat
             icon={<Fuel className="h-4 w-4" />}
-            label="tanken"
-            waarde={advice.fuelToAddLitres == null ? "—" : `${Math.round(advice.fuelToAddLitres)} L`}
+            label="bijtanken"
+            waarde={advice.fuelToAddLitres == null ? "—" : `${formatLitres(advice.fuelToAddLitres)} L`}
             onbekend={advice.fuelToAddLitres == null}
           />
           <div className="flex min-w-[104px] flex-col justify-center rounded-xl border border-white/5 bg-black/20 px-3 py-2">

@@ -1,12 +1,12 @@
 import { estimateFuelToFinish } from "./fuelToFinish";
 import {
   estimateFuelPerLap,
-  fuelToAddForFinish,
   lapsOnFuel as computeLapsOnFuel,
 } from "./fuelModel";
 import { computePitLoss } from "./pitLoss";
 import { pitBoxRepair } from "./pitService";
-import { computePitWindow } from "./pitWindow";
+import { computePitWindow, stintCapacityLaps } from "./pitWindow";
+import { projectStop } from "./stopProjection";
 import { clientTyreEstimate, type TyreEstimate } from "./tyreGrade";
 import { adviseTyreChange, type TyreAdvice } from "./tyreWear";
 import type {
@@ -153,6 +153,7 @@ export function withoutLiveTelemetry(advice: Advice, reason = "Geen actuele tele
     tyres: null,
     tyreEstimate: null,
     inBox: null,
+    stopProjection: null,
   };
 }
 
@@ -254,6 +255,7 @@ export function advise(snapshot: StrategySnapshot): Advice {
     tyreFuel: null,
     tyreEstimate,
     inBox,
+    stopProjection: null,
   });
 
   if (snapshot.sampleAgeSeconds > MAX_SAMPLE_AGE_SECONDS) {
@@ -276,10 +278,13 @@ export function advise(snapshot: StrategySnapshot): Advice {
     return leeg("no_consumption", "Nog geen betrouwbaar verbruik per ronde gemeten.");
   }
 
-  const stintCapaciteit =
-    snapshot.tankCapacityLitres != null && perLap > 0
-      ? Math.floor(snapshot.tankCapacityLitres / perLap)
-      : null;
+  // De stintlengte deelt dezelfde deling als de stopprojectie. Voor de planning
+  // mag de fysieke tank als bovengrens gelden; voor een tankopdracht geldt dat
+  // niet en is alleen het toegestane maximum genoeg.
+  const stintCapaciteit = stintCapacityLaps(
+    snapshot.sessionFuelLimitLitres ?? snapshot.tankCapacityLitres,
+    perLap,
+  );
 
   const window = computePitWindow({
     lapsToFinish: resterend,
@@ -288,24 +293,46 @@ export function advise(snapshot: StrategySnapshot): Advice {
     lapsCompleted: snapshot.lapsCompleted,
   });
 
-  const tanken =
-    resterend != null
-      ? fuelToAddForFinish(resterend, perLap, snapshot.fuelLitres, snapshot.tankCapacityLitres, reserve)
-      : snapshot.tankCapacityLitres != null
-        ? Math.max(0, snapshot.tankCapacityLitres - snapshot.fuelLitres)
-        : null;
+  /**
+   * De stopprojectie voor de stop die dit advies noemt.
+   *
+   * De afstand tot de box, het toegestane maximum en de instelstap moeten
+   * bewezen zijn. Ontbreekt er één, dan blijft het pitmoment staan en vervalt
+   * alleen het volume — nooit een getal dat bij aankomst niet meer klopt.
+   */
+  const lapsToBox = snapshot.lapsToPitBox ?? null;
+  const lapsBoxToTarget =
+    resterend != null && lapsToBox != null ? Math.max(0, resterend - lapsToBox) : null;
+  const stopProjection = projectStop({
+    fuelLitres: snapshot.fuelLitres,
+    fuelPerLap: perLap,
+    lapsToBox,
+    lapsBoxToTarget,
+    allowedMaxLitres: snapshot.sessionFuelLimitLitres ?? null,
+    reserveLaps: reserve,
+    fillStepLitres: snapshot.fuelFillStepLitres ?? null,
+    lapsToFinish: resterend,
+    remainingFillStops: window?.stopsRequired ?? null,
+  });
 
   // Alleen een bewezen servicevrije basis mag hier binnen. De servermediaan
   // (`snapshot.pitLaneSeconds`) is bruto: daar zit service al in. Hem hier
   // optellen bij de langzaamste service zou de service dubbel tellen en een
   // te hoog "verlies" geven. Zonder servicevrije basis blijft het model
   // expliciet onbekend; de bruto meting staat apart als benchmark.
-  const pitLoss = computePitLoss({
-    pitLaneSeconds: snapshot.serviceFreePitLaneSeconds ?? null,
-    fuelLitres: tanken,
-    secondsPerLitre: snapshot.secondsPerLitre,
-    tyreSeconds: snapshot.tyreSeconds,
-  });
+  //
+  // Zonder bewezen tankvolume is ook de brandstofdienst onbekend. Een totaal
+  // dat alleen de bandentijd meeneemt, zou de stop te kort voorstellen; dan
+  // liever geen verlies dan een ondergrens die als meting leest.
+  const pitLoss =
+    stopProjection.fuelToAddLitres == null
+      ? null
+      : computePitLoss({
+          pitLaneSeconds: snapshot.serviceFreePitLaneSeconds ?? null,
+          fuelLitres: stopProjection.fuelToAddLitres,
+          secondsPerLitre: snapshot.secondsPerLitre,
+          tyreSeconds: snapshot.tyreSeconds,
+        });
 
   // Een serverzijdig gemeten prior is bruikbaar, maar niet "hoog": het is geen
   // eigen meting van deze stint.
@@ -319,9 +346,10 @@ export function advise(snapshot: StrategySnapshot): Advice {
     lapsOnFuel: voorraad,
     lapsToFinish: resterend,
     confidence,
-    fuelToAddLitres: tanken,
+    fuelToAddLitres: stopProjection.fuelToAddLitres,
     fuelToFinish: brandstofTotFinish,
     inBox,
+    stopProjection,
   } as const;
 
   if (voorraad == null) {
@@ -372,6 +400,8 @@ export function advise(snapshot: StrategySnapshot): Advice {
       tyreEstimate,
       decision: "STAY_OUT",
       lapsUntilPit: null,
+      fuelToAddLitres: 0,
+      stopProjection: null,
       reasonCode: "fuel_to_finish",
       reason: `Deze tank haalt de finish (${resterend} rondes te gaan, ${voorraad} in de tank).`,
     };

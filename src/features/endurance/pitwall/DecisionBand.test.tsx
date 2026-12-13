@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { DecisionBand } from "./DecisionBand";
-import type { Advice, TyreFuelComparison } from "./strategy/types";
+import type { Advice, StopProjection, TyreFuelComparison } from "./strategy/types";
 import type { TyreAdvice } from "./strategy/tyreWear";
 import type { TyreEstimate } from "./strategy/tyreGrade";
 
@@ -66,6 +66,30 @@ const advice = (overrides: Partial<Advice> = {}): Advice => ({
   ...overrides,
 });
 
+/**
+ * De vijf brandstofgrootheden rond één stop. Het verplichte proefgeval uit het
+ * plan: 30 L nu, 5 rondes tot de box, 100 L toegestaan → 15 L bij aankomst en
+ * 85 L bijtanken, niet de 70 L die "ruimte nu" zou opleveren.
+ */
+const projection = (overrides: Partial<StopProjection> = {}): StopProjection => ({
+  lapsToBox: 5,
+  lapsBoxToTarget: 55,
+  arrivalLitres: 15,
+  roomNowLitres: 70,
+  roomAtArrivalLitres: 85,
+  neededFromBoxLitres: 166.5,
+  neededLitres: 151.5,
+  fuelToAddLitres: 85,
+  targetAfterServiceLitres: 100,
+  uncoveredLitres: 66.5,
+  totalShortfallLitres: 0,
+  boxReachable: true,
+  roundedToStep: false,
+  reasonCode: "ok",
+  reason: "Verwacht 15 L bij aankomst; 85 L bijtanken tot 100 L.",
+  ...overrides,
+});
+
 describe("DecisionBand", () => {
   it("toont het advies als één regel met de deadline", () => {
     render(<DecisionBand advice={advice()} />);
@@ -117,7 +141,7 @@ describe("DecisionBand", () => {
     expect(screen.getByText("GEEN ADVIES")).toBeInTheDocument();
     expect(screen.getByText(/12 s oud/)).toBeInTheDocument();
     // Geen lege vakjes bij een lege meting: de reden is dan de hele boodschap.
-    expect(screen.queryByText("tanken")).not.toBeInTheDocument();
+    expect(screen.queryByText("bijtanken")).not.toBeInTheDocument();
     expect(screen.queryByText("zekerheid tank")).not.toBeInTheDocument();
   });
 
@@ -208,6 +232,137 @@ describe("DecisionBand", () => {
       "tank is de grens; banden onbekend",
     );
     expect(screen.queryByText("banden ok")).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * De stopprojectie in de band.
+ *
+ * De band toont één volume: dat van de genoemde stop. "Ruimte nu", "nodig" en
+ * het totaaltekort staan apart in de motor en mogen niet als tweede opdracht
+ * lezen. Zonder bewijs blijft het pitmoment staan en zegt de band waarom de
+ * liters ontbreken.
+ */
+describe("DecisionBand — stopprojectie", () => {
+  it("toont 85 L voor de stop en niet de 70 L ruimte van nu", () => {
+    const { container } = render(
+      <DecisionBand advice={advice({ fuelToAddLitres: 85, stopProjection: projection() })} />,
+    );
+
+    expect(screen.getByText("PIT OVER 5 RONDES")).toBeInTheDocument();
+    expect(screen.getByText("bijtanken")).toBeInTheDocument();
+    expect(screen.getByText("85 L")).toBeInTheDocument();
+
+    const blok = container.querySelector("[data-pitwall-stop-projection='ok']");
+    expect(blok?.getAttribute("data-pitwall-stop-add")).toBe("85");
+    expect(blok?.getAttribute("data-pitwall-room-now")).toBe("70");
+    expect(blok?.textContent).toContain("verwacht bij aankomst 15 L");
+    expect(blok?.textContent).toContain("ruimte 85 L");
+    expect(blok?.textContent).toContain("doel na service 100 L");
+
+    // Het tekort en de ruimte van nu zijn geen tweede tankopdracht.
+    expect(container.textContent).not.toContain("151,5");
+    expect(container.textContent).not.toContain("66,5");
+    expect(container.textContent).not.toContain("70 L");
+  });
+
+  it("houdt het pitmoment als het toegestane maximum onbekend is", () => {
+    const { container } = render(
+      <DecisionBand
+        advice={advice({
+          fuelToAddLitres: null,
+          stopProjection: projection({
+            roomNowLitres: null,
+            roomAtArrivalLitres: null,
+            neededLitres: 151.5,
+            fuelToAddLitres: null,
+            targetAfterServiceLitres: null,
+            uncoveredLitres: null,
+            totalShortfallLitres: null,
+            reasonCode: "unknown_limit",
+            reason: "Tankvolume onbekend: het toegestane maximum voor deze sessie ontbreekt.",
+          }),
+        })}
+      />,
+    );
+
+    expect(screen.getByText("PIT OVER 5 RONDES")).toBeInTheDocument();
+    expect(screen.queryByText("GEEN ADVIES")).not.toBeInTheDocument();
+    expect(screen.getByText("—")).toBeInTheDocument();
+    expect(screen.getByText(/toegestane maximum/)).toBeInTheDocument();
+    expect(container.querySelector("[data-pitwall-stop-unknown]")).not.toBeNull();
+    // De aankomst is wél bekend; alleen de opdracht ontbreekt.
+    expect(container.querySelector("[data-pitwall-stop-arrival]")?.textContent).toContain("15 L");
+  });
+
+  it("zegt waarom de liters ontbreken als de afstand tot de box onbekend is", () => {
+    const { container } = render(
+      <DecisionBand
+        advice={advice({
+          fuelToAddLitres: null,
+          stopProjection: projection({
+            lapsToBox: null,
+            arrivalLitres: null,
+            roomAtArrivalLitres: null,
+            neededFromBoxLitres: null,
+            neededLitres: null,
+            fuelToAddLitres: null,
+            targetAfterServiceLitres: null,
+            uncoveredLitres: null,
+            totalShortfallLitres: null,
+            boxReachable: null,
+            reasonCode: "unknown_distance",
+            reason: "Tankvolume onbekend: de afstand tot de pitbox is niet bewezen.",
+          }),
+        })}
+      />,
+    );
+
+    expect(screen.getByText("PIT OVER 5 RONDES")).toBeInTheDocument();
+    expect(screen.getByText(/afstand tot de pitbox/)).toBeInTheDocument();
+    expect(container.querySelector("[data-pitwall-stop-arrival]")).toBeNull();
+    expect(container.querySelector("[data-pitwall-stop-projection='unknown_distance']")).not.toBeNull();
+  });
+
+  it("toont de afgeronde tankstap en niet de onafgeronde behoefte", () => {
+    const { container } = render(
+      <DecisionBand
+        advice={advice({
+          fuelToAddLitres: 11,
+          stopProjection: projection({
+            neededLitres: 10.5,
+            fuelToAddLitres: 11,
+            targetAfterServiceLitres: 26,
+            uncoveredLitres: 0,
+            roundedToStep: true,
+            reason: "Verwacht 15 L bij aankomst; 11 L bijtanken tot 26 L. Afgerond op 1 L.",
+          }),
+        })}
+      />,
+    );
+
+    expect(screen.getByText("11 L")).toBeInTheDocument();
+    expect(container.textContent).not.toContain("10,5 L");
+    expect(container.querySelector("[data-pitwall-stop-projection='ok']")?.getAttribute(
+      "data-pitwall-stop-target",
+    )).toBe("26");
+  });
+
+  it("toont geen stopprojectie bij blijven buiten", () => {
+    const { container } = render(
+      <DecisionBand
+        advice={advice({
+          decision: "STAY_OUT",
+          lapsUntilPit: null,
+          fuelToAddLitres: 0,
+          stopProjection: projection(),
+        })}
+      />,
+    );
+
+    expect(screen.getByText("BLIJF BUITEN")).toBeInTheDocument();
+    expect(container.querySelector("[data-pitwall-stop-projection]")).toBeNull();
+    expect(container.textContent).not.toContain("bij aankomst");
   });
 });
 
