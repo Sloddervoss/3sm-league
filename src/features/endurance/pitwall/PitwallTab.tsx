@@ -352,7 +352,7 @@ export const PitwallTab = ({ event }: Props) => {
 
         <div className="min-w-0 space-y-3 2xl:col-start-1 2xl:row-start-1">
           <PitwallDashboard key={sourceKey}
-            kpi={<RaceTelemetryStrip contextKey={sourceKey} plannedLaps={event.plannedLaps} plannedDurationMinutes={event.plannedDurationMinutes} v3={isDemo ? null : real.v3 ?? null} live={isLive} />}
+            kpi={<RaceTelemetryStrip contextKey={isLive || real.telemetryState?.status === "delayed" ? sourceKey : undefined} plannedLaps={event.plannedLaps} plannedDurationMinutes={event.plannedDurationMinutes} v3={isDemo ? null : real.v3 ?? null} live={isLive} />}
             decision={strategy ? <DecisionBand advice={isLive ? advice : withoutLiveTelemetry(advice)} /> : undefined}
             notice={
               <PitStopAnchor
