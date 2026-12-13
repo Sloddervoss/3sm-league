@@ -178,7 +178,7 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
       </div>}
       <p className={`mt-1 text-[11px] ${isLowSample ? "text-amber-300/90" : "text-slate-500"}`} data-pitwall-fuel-basis="true">
         {isInsufficient
-          ? "Nog geen betrouwbaar verbruik of bereik."
+          ? advice ? "Alleen tankinhoud; nog geen betrouwbaar verbruik of bereik." : "Alleen tankinhoud; verbruik en bereik vereisen een gebonden race."
           : advice?.fuel.source === "prior" ? "Voorlopige schatting · geen eigen meetreeks"
           : `Meetbasis: ${samples} geldige samples${isLowSample ? " — weinig data" : ""}`}
       </p>
