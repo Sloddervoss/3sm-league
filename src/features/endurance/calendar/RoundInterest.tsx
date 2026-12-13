@@ -23,14 +23,16 @@ export function InterestPanel({ round, interest }: Props) {
   const slots = round.options.filter(o => Date.parse(o.at) > Date.now());
   const peak = Math.max(0, ...slots.map(t => t.count));
   const drivers = round.drivers;
+  const waiting = Boolean(round.expectedMonth && !slots.length);
   const unknown = nl ? "Geen voorkeur" : "No preference";
   return <section className="space-y-4 rounded-2xl bg-black/30 p-4 ring-1 ring-white/10 sm:p-5">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <h4 className="flex items-center gap-2 font-heading text-lg font-black text-white"><Users className="h-5 w-5 text-orange-400" />{nl ? "Wie kan wanneer?" : "Who can race when?"}</h4>
+      <h4 className="flex items-center gap-2 font-heading text-lg font-black text-white"><Users className="h-5 w-5 text-orange-400" />{waiting ? (nl ? "Interesse" : "Interest") : nl ? "Wie kan wanneer?" : "Who can race when?"}</h4>
       <RoundHeart round={round} interest={interest} />
     </div>
-    <p className="text-sm text-gray-300">{nl ? "Kies alle starts die je passen, of geef alleen interesse aan. Je bent nog niet ingeschreven." : "Pick every start that works, or just show interest. This is not a registration."}</p>
+    <p className="text-sm text-gray-300">{waiting ? (nl ? "Bewaar deze race in Mijn races. Je kunt later je starttijd kiezen. Je bent nog niet ingeschreven." : "Save this race in My races. Choose a start later. This does not register you.") : nl ? "Kies alle starts die je passen, of geef alleen interesse aan. Je bent nog niet ingeschreven." : "Pick every start that works, or just show interest. This is not a registration."}</p>
     {round.changed && <p role="status" className="rounded-xl bg-amber-400/10 p-3 text-sm text-amber-200">{nl ? "Het schema of de klassen zijn gewijzigd. Controleer je keuzes en bevestig opnieuw." : "Times or classes changed. Check and confirm your choices again."}</p>}
+    {!waiting && <>
     <div className="space-y-2">
       {slots.map(t => {
         const best = peak > 0 && t.count === peak;
@@ -49,6 +51,7 @@ export function InterestPanel({ round, interest }: Props) {
       <span>{nl ? "Nederlandse tijd" : "Amsterdam time"}</span>
       {round.mine && <span role="status" className="text-emerald-300">{nl ? (times.length ? `${times.length} gekozen` : "Interesse · tijden nog open") : (times.length ? `${times.length} selected` : "Interested · times undecided")}</span>}
     </div>
+    </>}
     {round.mine && round.classes.length > 0 && <label className="block text-sm font-bold text-white">{nl ? "Klassevoorkeur (optioneel)" : "Preferred class (optional)"}
       <select value={round.choice ?? ""} disabled={interest.pending} onChange={e => interest.save({ round, interested: true, choice: e.target.value || null })}
         className="mt-2 block h-11 w-full rounded-xl bg-[#181a20] px-3 text-base ring-1 ring-white/15 focus:outline-orange-400">
