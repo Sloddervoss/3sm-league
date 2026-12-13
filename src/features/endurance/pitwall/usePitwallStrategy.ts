@@ -13,6 +13,7 @@ import type { TyreEstimate } from "./strategy/tyreGrade";
  * gooien, en dan klopt de leeftijd van de meting niet meer.
  */
 export interface PitwallStrategyInput {
+  sourceKey?: string;
   strategy: PitwallStrategyRow | null;
   v3: V3Normalized | null;
   plannedLaps?: number | null;
@@ -50,7 +51,7 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
   const recorder = useRef<{ key: string; samples: TyreSample[] }>({ key: "", samples: [] });
 
   return useMemo(() => {
-    const samples = tyreSamples ?? recordLiveTyreSample(recorder.current, v3);
+    const samples = tyreSamples ?? recordLiveTyreSample(recorder.current, v3, input.sourceKey);
 
     return advise(
       buildStrategySnapshot({
@@ -81,6 +82,7 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
     tyreEstimate,
     nowMs,
     learnedFuelUpper,
+    input.sourceKey,
   ]);
 }
 
@@ -94,8 +96,9 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
 function recordLiveTyreSample(
   state: { key: string; samples: TyreSample[] },
   v3: V3Normalized | null,
+  sourceKey?: string,
 ): TyreSample[] {
-  const key = v3?.transportSessionId ?? "";
+  const key = JSON.stringify([sourceKey,v3?.transportSessionId,v3?.identity?.carId,v3?.identity?.trackId,v3?.identity?.currentDriverId]);
   if (key !== state.key) {
     state.key = key;
     state.samples = [];

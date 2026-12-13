@@ -96,7 +96,8 @@ it("does not reveal a pending old actor's response after handoff or logout", asy
   expect(client.isFetching({queryKey:["pitwall","rpc","race","A","one"]})).toBe(1);
   rerender({actor:"two",team:"B"});
   await act(async () => { release(old); await vi.advanceTimersByTimeAsync(10); });
-  expect(client.getQueryData(["pitwall","rpc","race","A","one"])).toEqual(old);
+  expect(await pending).toEqual(old);
+  expect(client.getQueryData(["pitwall","rpc","race","A","one"])).toBeUndefined();
   expect(result.current.v3).toBeNull();
   const next = frame(1,10,10,60,"B");
   next.v3_normalized.identity.carId="6";

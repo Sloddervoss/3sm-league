@@ -189,8 +189,9 @@ export const PitwallTab = ({ event }: Props) => {
    * nog als resterend meldt; is één van beide onbekend, dan blijft het null en
    * rekent de motor met de sessieklok. */
   const advice = usePitwallStrategy({
+    sourceKey: isDemo ? `demo:${demoScenario}` : real.sourceKey,
     strategy,
-    v3: isDemo ? null : real.v3 ?? null,
+    v3: isDemo || !isLive ? null : real.v3 ?? null,
     tyreEstimate: isDemo ? null : real.tyreEstimate,
     learnedFuelUpper: isDemo ? null : real.learnedFuelUpper,
     plannedLaps:
@@ -208,13 +209,10 @@ export const PitwallTab = ({ event }: Props) => {
   ) ?? null;
   const ownBestLap = (isDemo ? null : real.v3?.timing?.bestLapTimeSeconds) ?? pace?.bestLapSeconds ?? null;
 
-  const connectionState = !isLive
-    ? strategy?.strategy_status === "stale_telemetry" || real.context?.status === "stale_telemetry"
-      ? "stale"
-      : "offline"
-    : strategy?.strategy_status === "low_sample"
-      ? "stale"
-      : "live";
+  const connectionState = isLive ? "live" : real.telemetryState?.status === "delayed" || real.context?.status === "stale_telemetry" ? "stale" : "offline";
+  const statusNote = isLive ? (strategy?.strategy_status === "low_sample" ? "Advies in opbouw" : undefined)
+    : isDemo ? "Planning blijft beschikbaar" : real.telemetryState?.message;
+  const sourceKey = isDemo ? `demo:${demoScenario}` : real.sourceKey;
 
   return (
     /* data-pitwall + data-pitwall-focus for CSS targeting */
@@ -229,9 +227,9 @@ export const PitwallTab = ({ event }: Props) => {
         eyebrow="3SM · Endurance"
         title={event.name}
         state={connectionState}
-        stateLabel={connectionState === "live" ? "LIVE" : connectionState === "stale" ? "ONLINE — geen telemetrie" : "OFFLINE"}
+        stateLabel={connectionState === "live" ? "LIVE" : connectionState === "stale" ? "GEEN ACTUELE TELEMETRIE" : "OFFLINE"}
         stateDetail={connectionState === "live" ? "1s polling" : real.context?.telemetry_received_at ? `laatste telemetrie ${new Date(real.context.telemetry_received_at).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}` : "nog geen telemetrie"}
-        note={!isLive ? "Planning blijft beschikbaar" : undefined}
+        note={statusNote}
         items={[
           ...(teamName ? [{ label: "Team", value: teamName }] : []),
           ...(ownDriver ? [{ label: "Rijder", value: ownDriver, tone: "accent" as const }] : []),
@@ -353,8 +351,8 @@ export const PitwallTab = ({ event }: Props) => {
         )}
 
         <div className="min-w-0 space-y-3 2xl:col-start-1 2xl:row-start-1">
-          <PitwallDashboard
-            kpi={<RaceTelemetryStrip plannedLaps={event.plannedLaps} plannedDurationMinutes={event.plannedDurationMinutes} v3={isDemo ? null : real.v3 ?? null} live={isLive} />}
+          <PitwallDashboard key={sourceKey}
+            kpi={<RaceTelemetryStrip contextKey={sourceKey} plannedLaps={event.plannedLaps} plannedDurationMinutes={event.plannedDurationMinutes} v3={isDemo ? null : real.v3 ?? null} live={isLive} />}
             decision={strategy ? <DecisionBand advice={isLive ? advice : withoutLiveTelemetry(advice)} /> : undefined}
             notice={
               <PitStopAnchor
@@ -366,7 +364,7 @@ export const PitwallTab = ({ event }: Props) => {
             track={
               <>
                 <LiveTrackPanel
-                  v3={isDemo ? null : real.v3 ?? null}
+                  v3={isDemo || !isLive ? null : real.v3 ?? null}
                   live={isLive}
                   fallbackTrack={[event.circuit, event.configuration].filter(Boolean).join(" - ")}
                 />
@@ -376,14 +374,14 @@ export const PitwallTab = ({ event }: Props) => {
                   driverName={ownDriver}
                   carName={ownCar}
                   teamName={teamName}
-                  lastLapSeconds={ownLastLap}
+                  lastLapSeconds={isLive ? ownLastLap : null}
                   bestLapSeconds={ownBestLap}
-                  gapToLeaderSeconds={position?.gapToLeaderSeconds ?? null}
+                  gapToLeaderSeconds={isLive ? position?.gapToLeaderSeconds ?? null : null}
                 />
               </>
             }
             timing={
-              <StandingsWidget v3={isDemo ? null : real.v3}
+              <StandingsWidget contextKey={sourceKey} v3={isDemo || !isLive ? null : real.v3}
                 plannedStints={plannedStints.map(s => ({ ...s, driver_id: isDemo ? s.driver_id : displayName(s.driver_id) }))}
                 events={events}
                 live={isLive}
@@ -405,18 +403,18 @@ export const PitwallTab = ({ event }: Props) => {
                       currentStint={currentStint}
                       driverName={driverName}
                     />,
-                    <FuelPanel key="fuel" strategy={strategy} window={isLive ? advice.window : null} fuelSamples={isDemo ? [] : real.fuelSamples} tankCapacityLitres={isDemo ? null : real.v3?.fuel?.fuelCapacityLitres ?? null} plannedStints={[...(currentStint ? [currentStint] : []), ...nextStints].map(s => ({ ...s, driver_id: isDemo ? s.driver_id : displayName(s.driver_id) }))} />,
+                    <FuelPanel key="fuel" strategy={isLive ? strategy : null} window={isLive ? advice.window : null} fuelSamples={isDemo ? [] : real.fuelSamples} tankCapacityLitres={isDemo ? null : real.v3?.fuel?.fuelCapacityLitres ?? null} plannedStints={[...(currentStint ? [currentStint] : []), ...nextStints].map(s => ({ ...s, driver_id: isDemo ? s.driver_id : displayName(s.driver_id) }))} />,
                     <VehicleTelemetryPanel
                       key={`tyres:${event.id}:${selectedTeamId}`}
-                      v3={isDemo ? null : real.v3 ?? null}
+                      v3={isDemo || !isLive ? null : real.v3 ?? null}
                       live={isLive}
-                      tyreEstimate={isDemo ? null : real.tyreEstimate}
+                      tyreEstimate={isDemo || !isLive ? null : real.tyreEstimate}
                     />,
                   ]
                 : []
             }
             extra={
-              strategy ? (
+              strategy && isLive ? (
                 <>
                   {/* Aanvullende strategie: ongewijzigde componenten, nieuwe plek. */}
                   <div className="grid gap-3 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">

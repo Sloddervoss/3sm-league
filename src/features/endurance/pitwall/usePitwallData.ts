@@ -1,3 +1,4 @@
+import { useTelemetryState } from "./telemetryState";
 import { useState, useMemo, useRef, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { fetchPitwallData, fetchPersonalFuelLearning } from "../repository/pitwallRepository";
@@ -133,6 +134,8 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
     queryKey: ["pitwall", "rpc", eventId, selectedTeamId, actorId],
     enabled: Boolean(eventId) && Boolean(selectedTeamId),
     refetchInterval: 1_000,
+    retry: false,
+    gcTime: 0,
     queryFn: async () => await fetchPitwallData(eventId, selectedTeamId!) as PitwallRpcResponse,
   });
 
@@ -143,8 +146,9 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
    * terugzetten. Een contextwissel (ander team/event) start een nieuwe reeks.
    */
   const orderedRpc = useRef<{ context: string; data: PitwallRpcResponse } | null>(null);
-  const rpcContext = `${eventId}:${selectedTeamId ?? ""}`;
-  const rawRpcData = rpcQuery.data;
+  const rpcContext = JSON.stringify([actorId,eventId,selectedTeamId]);
+  const mismatch = Boolean(rpcQuery.data?.team?.id && rpcQuery.data.team.id !== selectedTeamId);
+  const rawRpcData = mismatch ? undefined : rpcQuery.data;
   if (orderedRpc.current && orderedRpc.current.context !== rpcContext) orderedRpc.current = null;
   if (rawRpcData) {
     const previous = orderedRpc.current?.data ?? null;
@@ -177,9 +181,17 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
       });
     }
   }
-  const rpcData = orderedRpc.current?.data ?? null;
+  const candidate = orderedRpc.current?.data ?? null;
+  const wrongSource = mismatch || Boolean(candidate?.team?.id && candidate.team.id !== selectedTeamId);
+  const rpcData = wrongSource ? null : candidate;
   const receivedAt = rpcData?.telemetry?.received_at;
-  const isLive = !rpcQuery.error && typeof receivedAt === "string" && now - Date.parse(receivedAt) < 10_000;
+  const telemetryState = useTelemetryState({scope:rpcContext,received:receivedAt,
+    captured:rpcData?.v3_normalized?.capturedAt ?? rpcData?.telemetry?.captured_at,
+    failed:Boolean(rpcQuery.error),wrongSource: wrongSource || Boolean(rpcData?.context && (
+      rpcData.context.status !== "live" || (rpcData.context.view && rpcData.context.view !== "live") ||
+      (rpcData.context.race_run_id && rpcData.context.telemetry_run_id !== rpcData.context.race_run_id)
+    ))});
+  const isLive = telemetryState.canAdvise;
   const loading = rpcQuery.isLoading;
   const error = rpcQuery.error;
 
@@ -189,9 +201,12 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
   const teams = rpcData ? extractTeams(rpcData) : [];
   const v3 = rpcData?.v3_normalized ?? null;
   // Optional learning must never delay or fail the existing telemetry query.
+  const sourceKey = JSON.stringify([rpcContext,rpcData?.context?.race_run_id,rpcData?.telemetry?.device_id,
+    rpcData?.telemetry?.session_id,v3?.transportSessionId,v3?.identity?.trackId,
+    v3?.identity?.trackConfig,v3?.identity?.carId,rpcData?.team?.car_id,v3?.identity?.currentDriverId]);
   const learningEnabled = Boolean(eventId && selectedTeamId && actorId && isLive);
   const learningQuery = useQuery({
-    queryKey: ["pitwall", "personal-fuel", eventId, selectedTeamId, actorId],
+    queryKey: ["pitwall", "personal-fuel", eventId, selectedTeamId, actorId, sourceKey],
     enabled: learningEnabled,
     queryFn: () => fetchPersonalFuelLearning(eventId, selectedTeamId!),
     refetchInterval: 5_000,
@@ -230,7 +245,7 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
  *  get_pitwall_data.opponent_trends comes from the server-side sampled history.
  *  Client-side OpponentHistory is retained DEV-only for diagnostics (never the
  *  production authority). Two competing live trend sources are avoided. */
-  const historyRef = useRef<OpponentHistory | null>(null);
+  const history = useMemo(() => import.meta.env.DEV && sourceKey ? new OpponentHistory() : null, [sourceKey]);
   const trends: Record<string, number | null> = useMemo(() => {
     // Production: consume server-derived trends when present.
     const server = rpcData?.opponent_trends;
@@ -240,17 +255,16 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
       return map;
     }
     // DEV-only: browser-local sampled history as a diagnostics fallback.
-    if (import.meta.env.DEV) {
-      if (!historyRef.current) historyRef.current = new OpponentHistory();
+    if (history && isLive) {
       const now = Date.now() / 1000;
-      historyRef.current.record(opponents, now);
+      history.record(opponents, now);
       const map: Record<string, number | null> = {};
-      for (const o of opponents) if (o.id) map[o.id] = historyRef.current.trendFor(o.id);
+      for (const o of opponents) if (o.id) map[o.id] = history.trendFor(o.id);
       return map;
     }
     // Production without server trends yet => no trend (null).
     return {};
-  }, [rpcData, opponents]);
+  }, [rpcData, opponents, history, isLive]);
 
   /* Derive alert conditions from strategy data */
   const alerts = useMemo(() => {
@@ -281,6 +295,7 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
   }, [strategy, isLive]);
 
   return {
+    telemetryState, sourceKey,
     now: new Date(now).toISOString(),
     strategy,
     events,
