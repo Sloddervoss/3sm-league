@@ -510,7 +510,15 @@ async function measureCell(browser, route, lang, viewport) {
   page.on("console", (message) => {
     if (message.type() === "error") consoleErrors.push(message.text());
   });
+  let mode = "live";
+  let stamp = nowIso();
   await page.route("**/rest/v1/**", request => {
+    const name = new URL(request.request().url()).pathname.split("/").pop();
+    if (["get_pitwall_data","pitwall_owner_device_detail_v2","get_simhub_device_details"].includes(name)) {
+      if (mode === "failure") return request.fulfill({status:403,headers:{"access-control-allow-origin":"*"},json:{message:"QA denied"}});
+      if (mode === "live") stamp = nowIso();
+      return fulfillJson(request, rpcFixture(name, stamp));
+    }
     if (route.id === "personal" && new URL(request.request().url()).pathname === "/rest/v1/user_roles") return fulfillJson(request, []);
     return handleRest(request);
   });
@@ -620,10 +628,33 @@ async function measureCell(browser, route, lang, viewport) {
     cell.screenshots.normal = path.join(OUT, `${route.id}-${lang}-${viewport.id}-normal.png`);
     await page.screenshot({ path: cell.screenshots.normal, fullPage: false });
 
+    if (args.has("transitions")) {
+      const band = page.locator("[data-pitwall-decision-band]").first();
+      const record = async (label, text) => {
+        await page.getByText(text).first().waitFor({state:"visible",timeout:14000});
+        const decision = await band.innerText();
+        const fuel = await page.locator('[data-pitwall-slot="fuel"]').first().innerText();
+        cell.transitions.push({label,decision,fuel});
+        if (!/GEEN ADVIES/i.test(decision) || /PIT OVER|PIT DEZE RONDE|55[.,]4|voldoende tot/i.test(decision+fuel)) throw Error(label+": stale advice");
+      };
+      cell.transitions = [];
+      mode = "failure";
+      await record("error", /Verbinding onderbroken/);
+      mode = "frozen";
+      await record("same capture", /Wachten op een nieuwe meting/);
+      mode = "live";
+      await usable.waitFor({state:"visible",timeout:5000});
+      mode = "frozen";
+      await record("delayed", /Telemetrie vertraagd/);
+      await record("stale", /Geen actuele telemetrie — geen advies/);
+      mode = "live";
+      await usable.waitFor({state:"visible",timeout:5000});
+      cell.recovered = true;
+    }
     if (route.focusKind === "unsupported") {
       cell.focusUnsupported = true; // focusActive = premium && focusOn
       cell.errors = {failed, consoleErrors};
-      cell.ok = normal.markerVisible && normal.panels > 0 && normal.decisionBandPresent &&
+      cell.ok = normal.markerVisible && normal.panels > 0 && normal.decisionBandPresent && Boolean(normal.decisionText) &&
         !normal.blockedMessage && cell.requests.dataEndpoints.includes("rpc/get_simhub_device_details");
       return cell;
     }
