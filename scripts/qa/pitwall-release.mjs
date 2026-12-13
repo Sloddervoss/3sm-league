@@ -557,7 +557,7 @@ async function measureCell(browser, route, lang, viewport) {
         markerVisible: Boolean(root && root.getBoundingClientRect().height > 0),
         markerInViewport: inViewport(root),
         decisionInViewport: inViewport(decision),
-        panels: document.querySelectorAll("[data-ptp-panel]").length,
+        panels: document.querySelectorAll("[data-ptp-panel], [data-pitwall-row=panels] > *").length,
         decisionText: (decision?.innerText ?? "").replace(/\s+/g, " ").trim().slice(0, 400),
         decisionRect: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
         decisionClipped: Boolean(decision && decision.scrollWidth > decision.clientWidth + 2),
@@ -643,7 +643,14 @@ async function measureCell(browser, route, lang, viewport) {
     await page.screenshot({ path: cell.screenshots.focus, fullPage: false });
 
     cell.errors = { failed, consoleErrors };
-    cell.ok = cell.layout.normal.markerVisible && focus.markerVisible;
+    const endpoints = {
+      personal: ["pitwall_owner_device_detail_v2"],
+      admin: ["get_simhub_device_details"],
+      endurance: ["get_pitwall_teams", "get_pitwall_data"],
+    };
+    cell.ok = !cell.blocker && focus.focusAttrPresent && normal.panels > 0 &&
+      [normal, focus].every(view => view.markerVisible && view.decisionRect?.height > 0 && view.decisionText) &&
+      endpoints[route.id].every(name => cell.requests.dataEndpoints.includes(`rpc/${name}`));
   } catch (error) {
     cell.errors.push(`meting mislukt: ${error instanceof Error ? error.message : String(error)}`);
     cell.requests = {
