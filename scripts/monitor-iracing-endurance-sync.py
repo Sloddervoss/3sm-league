@@ -3,6 +3,7 @@
 import argparse
 import json
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 import shlex
 import subprocess
@@ -53,6 +54,8 @@ def assess(text, now):
     if now - ended > timedelta(hours=15):
         return 'Geen afgeronde import in de afgelopen 15 uur.'
     signals = [str(x) for field in ('errors', 'warnings') for x in (run.get(field) or []) if isinstance(x, str)]
+    if not any(s.startswith('roster_pending:') for s in signals):
+        signals.extend('roster_pending: ' + item for item in run.get('coverage',[]) if isinstance(item,str) and item.endswith(':roster_pending'))
     actionable = [s for s in signals if s.startswith('season_mapping:') or not s.startswith('geen bevestigd aankomend event')]
     if (result != 'success' or run.get('status') != 'success' or actionable):
         detail = '\n'.join(f'- {s[:750]}' for s in actionable[:3])
@@ -79,7 +82,7 @@ def assess_preview(text, now):
     if not body or now.timestamp() - int(stamp) > 8 * 3600:
         return 'De PDF-feed ontbreekt of is ouder dan acht uur.'
     data = json.loads(''.join(body))
-    if not isinstance(data, dict) or data.get('source') != 'https://members-assets.iracing.com/public/schedulepdf/SeasonSchedule.pdf':
+    if not isinstance(data, dict) or data.get('source') not in ('https://members-assets.iracing.com/public/schedulepdf/SeasonSchedule.pdf', 'https://archive.org/download/2027s-1/2027s1.pdf'):
         return 'De PDF-feed heeft een ongeldige bron.'
     rows = data.get('rows')
     if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
@@ -89,20 +92,40 @@ def assess_preview(text, now):
         return 'De PDF-feed bevat geen komende raceweken.'
     if any(not r.get('starts') for r in future):
         return 'Er ontbreken voorlopige tijden in de PDF-feed.'
+    if data.get('fallback'):
+        return 'PDF-reserve actief: gecontroleerd schema 2027 S1. Primaire PDF nog niet bruikbaar.'
     return ''
 
+
+def drafts(rows, year):
+    # Review queue only. Never copy a date, driver, slot or authorization to another year.
+    candidates = {}
+    for slug, title, edition, month in sorted(rows, key=lambda x:x[2]):
+        if edition < year and 1 <= month <= 12:
+            candidates[slug] = dict(slug=slug, title=title, month=month, basis=edition, target=year, status='review')
+    for slug, _, edition, _ in rows:
+        if edition == year:
+            candidates.pop(slug, None)
+    return sorted(candidates.values(), key=lambda r:(r['month'],r['slug']))
 
 
 # Independent read-back: check actual upcoming rows rather than trusting handler counters.
 HEALTH_SQL = """begin read only; set local statement_timeout='5s';
 with live as (
- select e.id,e.team_event,e.last_seen_at,e.iracing_season_id,count(s.id) as starts
+ select e.id,e.team_event,e.last_seen_at,e.iracing_season_id,e.source_key,
+ (cardinality(e.local_car_ids)=0 or cardinality(e.local_class_ids)=0 or jsonb_array_length(e.cars)<>cardinality(e.local_car_ids)) as pending,
+ count(s.id) as starts
  from public.endurance_iracing_events e left join public.endurance_iracing_event_slots s
  on s.catalog_event_id=e.id and s.active and s.session_start_at>now()
  where e.active and e.availability_status='exact_slots' and e.event_end_date>=current_date
  group by e.id
 )
 select json_build_object('events',count(*) filter(where starts>0),'slots',coalesce(sum(starts),0),
+ 'annual',(select json_agg(json_build_array(slug,track,season_year,extract(month from expected_month)::int)) from public.endurance_interest_rounds where expected_month is not null),
+ 'missing_series',(select json_agg(distinct iracing_season_id) from live where starts>0 and iracing_season_id is not null and source_key like '%:season%:week%' and not exists(select from public.endurance_iracing_sync_runs r where r.finished_at is not null and live.last_seen_at between r.started_at and r.finished_at and r.id=(select id from public.endurance_iracing_sync_runs where finished_at is not null order by started_at desc limit 1))),
+ 'rosters',(select json_object_agg(iracing_season_id,n) from (select iracing_season_id,count(*) n from live where starts>0 and pending and iracing_season_id is not null group by 1) g),
+ 'problems',(select json_agg(source_key) from (select source_key from live where (starts=0 and exists(select from public.endurance_iracing_events e where e.id=live.id and e.event_start_date>current_date)) or exists(select from public.endurance_iracing_event_slots s where s.catalog_event_id=live.id and s.active and s.session_start_at>now() and coalesce(s.session_duration_minutes,s.race_duration_minutes,0)<=0) limit 8) x),
+ 'changed',(select json_agg(round_key) from (select r.round_key from public.endurance_interest_rounds r join public.endurance_round_links l using(round_key) where r.expected_month is null and l.event_id is not null and (array(select t from unnest(r.starts) t where t>now() order by t) is distinct from array(select t from unnest(l.times) t where t>now() order by t)) limit 8) x),
  'stale',count(*) filter(where starts>0 and last_seen_at<now()-interval '16 hours'),
  'solo',count(*) filter(where starts>0 and not team_event),
  'duplicates',(select count(*) from (select e.iracing_series_id,s.session_start_at from public.endurance_iracing_events e
@@ -113,10 +136,24 @@ select json_build_object('events',count(*) filter(where starts>0),'slots',coales
  and not exists(select from public.endurance_iracing_events e where not e.active and starts_with(e.source_key,'iracing:'||r.season_year||':'||r.slug||':') and e.event_start_date between r.week_start and r.week_start+6))) from live; rollback;"""
 
 
-def audit_catalog():
+def audit_catalog(report_only=True):
     out = run_remote('3sm-docker', 'docker exec supabase-db psql -XAtq -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -c ' + shlex.quote(HEALTH_SQL))
     info = json.loads(out.strip())
-    if not info['events'] or not info['slots'] or any(info[k] for k in ('stale', 'solo', 'duplicates', 'unlinked')):
+    now = datetime.now(ZoneInfo('Europe/Amsterdam'))
+    rows = info.pop('annual') or []
+    year = now.year + 1
+    if not drafts(rows,year):
+        year += 1
+    queue = drafts(rows,year)
+    if not report_only and queue:
+        path = Path.home()/'.hermes'/'state'/f'endurance-review-{year}.json'
+        path.parent.mkdir(parents=True,exist_ok=True)
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(queue,ensure_ascii=False,indent=2))
+        tmp.replace(path)
+    if not rows or (year==now.year+1 and now.month>=10 and queue):
+        info['review_required'] = year
+    if info.get('review_required') or info['missing_series'] or info['rosters'] or info['problems'] or info['changed'] or not info['events'] or not info['slots'] or any(info[k] for k in ('stale', 'solo', 'duplicates', 'unlinked')):
         return 'Controle officiële catalogus: ' + json.dumps(info, sort_keys=True)
     return ''
 
@@ -139,8 +176,8 @@ def main():
     except (subprocess.SubprocessError, ValueError, TypeError):
         preview = 'De PDF-controle is niet bereikbaar of niet leesbaar.'
     try:
-        audit = audit_catalog()
-    except (subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        audit = audit_catalog(args.report_only)
+    except (subprocess.SubprocessError, ValueError, KeyError, TypeError, OSError):
         audit = 'Databasecontrole van races en startmomenten mislukt.'
     issue = '\n'.join(filter(None, (issue, audit, preview)))
     if args.report_only:
