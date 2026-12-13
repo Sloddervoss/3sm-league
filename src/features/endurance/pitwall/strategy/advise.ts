@@ -312,7 +312,11 @@ export function advise(snapshot: StrategySnapshot): Advice {
    * noemt; een opgegeven box die daar meer dan een ronde voorbij ligt, is een
    * gewijzigde of gemiste stop en wordt geweigerd.
    */
-  const lapsToBox = snapshot.lapsToPitBox ?? null;
+  // The committed stop can be partway through a lap, but a distance from
+  // an earlier stop must not be used for a later decision.
+  const distance = snapshot.lapsToPitBox;
+  const lapsToBox = distance != null && binding.laps != null && distance <= binding.laps - 1
+    ? null : distance ?? null;
   const lapsBoxToTarget =
     resterend != null && lapsToBox != null ? Math.max(0, resterend - lapsToBox) : null;
   const stopProjection = projectStop({
@@ -326,7 +330,8 @@ export function advise(snapshot: StrategySnapshot): Advice {
     lapsToFinish: resterend,
     remainingFillStops:
       window?.stopsRequired != null ? Math.max(1, window.stopsRequired) : null,
-    inBox: snapshot.onPitRoad === true,
+    // onPitRoad covers the whole lane. No independent stall confirmation yet.
+    inBox: false,
     latestStopLaps: binding.laps,
   });
 

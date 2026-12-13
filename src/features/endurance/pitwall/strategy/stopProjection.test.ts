@@ -434,6 +434,17 @@ describe("advise — stopprojectie in de echte motor", () => {
     ...overrides,
   });
 
+  it("weigert een oude boxafstand als de genoemde stop later ligt", () => {
+    const result = advise(snapshot({lapsToPitBox:2}));
+    expect(result.lapsUntilPit).toBe(8);
+    expect(result.fuelToAddLitres).toBeNull();
+  });
+
+  it("pitstraat bewijst niet dat de auto de box al heeft bereikt", () => {
+    const result = advise(snapshot({onPitRoad:true, fuelLitres:0, lapsToPitBox:0}));
+    expect(result.fuelToAddLitres).toBeNull();
+  });
+
   it("gebruikt de projectie voor het volume bij de genoemde stop", () => {
     const advies = advise(snapshot());
 
