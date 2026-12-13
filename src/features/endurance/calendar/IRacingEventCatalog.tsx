@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { InterestPanel, RoundHeart } from "./RoundInterest";
+import { matchRound, useRoundInterest, type Interest, type Round } from "../repository/roundInterest";
 import { useNavigate } from "react-router-dom";
 import { ChevronDown, Search, CalendarDays, Car, CheckCircle2, Clock3, ExternalLink, Flag, Gauge, Heart, MapPinned, ShieldCheck, Users } from "lucide-react";
 import type { EnduranceEventRow } from "../repository/eventsRepository";
@@ -281,7 +283,7 @@ const CompactEventCard = ({ event, onOpen, canManage, interestedCount, preview =
     aria-haspopup="dialog"
     aria-label={c.detailsAria(event.name)}
     onClick={onOpen}
-    className="group flex min-w-0 flex-col overflow-hidden rounded-[1.75rem] bg-[#111318] text-left shadow-2xl shadow-black/30 ring-1 ring-white/[0.07] transition hover:-translate-y-0.5 hover:ring-orange-400/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
+    className="group flex h-full w-full min-w-0 flex-col overflow-hidden rounded-[1.75rem] bg-[#111318] text-left shadow-2xl shadow-black/30 ring-1 ring-white/[0.07] transition hover:-translate-y-0.5 hover:ring-orange-400/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
   >
     <div className="relative aspect-video w-full overflow-hidden border-b border-white/[0.07] bg-[radial-gradient(circle_at_center,_#24104d_0%,_#0a0711_62%,_#050506_100%)] p-4 sm:p-6">
       <EventVisual event={event} className="h-full w-full object-contain opacity-100 transition duration-300 group-hover:scale-[1.02]" />
@@ -305,7 +307,8 @@ const CompactEventCard = ({ event, onOpen, canManage, interestedCount, preview =
   </button>;
 };
 
-const EventDetailModal = ({ event, open, onClose, canManage }: {
+const EventDetailModal = ({ event, open, onClose, canManage, round, interest }: {
+  round?: Round; interest: Interest;
   event: IRacingCatalogEvent | null;
   open: boolean;
   onClose: () => void;
@@ -359,6 +362,7 @@ const EventDetailModal = ({ event, open, onClose, canManage }: {
     <div className="space-y-5 p-6 sm:p-8">
       {selected && <p className="flex items-center gap-2 text-xs text-emerald-300"><CheckCircle2 className="h-4 w-4" />{c.onlySelectedSlot}</p>}
 
+      {round && <InterestPanel round={round} interest={interest} />}
       <section aria-labelledby={`classes-${event.id}`}>
         <h4 id={`classes-${event.id}`} className="mb-2 font-heading text-base font-black text-white">{c.classesCars}</h4>
         <div className="flex flex-wrap gap-2">
@@ -382,8 +386,9 @@ const EventDetailModal = ({ event, open, onClose, canManage }: {
         </div>
         {visibleSlots.length ? <div className="space-y-3">
           {visibleSlots.map((slot) => {
-            const interest = interestRows.find((row) => row.catalog_slot_id === slot.id);
-            const interestedNames = interestMembers
+            const slotInterest = interestRows.find((row) => row.catalog_slot_id === slot.id);
+            const option = round?.options.find(t => Date.parse(t.at) === Date.parse(slot.session_start_at));
+            const interestedNames = round?.drivers ? round.drivers.filter(d => d.times.some(t => Date.parse(t) === Date.parse(slot.session_start_at))).map(d => d.name) : interestMembers
               .filter((member) => member.catalog_slot_id === slot.id)
               .map((member) => member.iracing_name ?? member.display_name ?? c.unknownDriver);
             return <SlotTimeline
@@ -392,9 +397,9 @@ const EventDetailModal = ({ event, open, onClose, canManage }: {
               slot={slot}
               selected={slot.id === event.selectedSlotId}
               canManage={canManage}
-              isAuthenticated={Boolean(user)}
-              interestedCount={interest?.interested_count ?? 0}
-              isCurrentUserInterested={interest?.is_current_user_interested ?? false}
+              isAuthenticated={Boolean(user) && !option}
+              interestedCount={option?.count ?? slotInterest?.interested_count ?? 0}
+              isCurrentUserInterested={option?.picked ?? slotInterest?.is_current_user_interested ?? false}
               interestedNames={interestedNames}
               interestPending={setInterest.isPending && setInterest.variables?.catalogSlotId === slot.id}
               onToggleInterest={toggleInterest}
@@ -420,7 +425,8 @@ const EventDetailModal = ({ event, open, onClose, canManage }: {
 };
 
 type RaceLink = Pick<EnduranceEventRow, "id" | "status" | "registration_deadline">;
-export const IRacingEventCatalog = ({ races = [] }: { races?: readonly RaceLink[] }) => {
+export const IRacingEventCatalog = ({ races = [], mineOnly = false }: { races?: readonly RaceLink[]; mineOnly?: boolean }) => {
+  const interest = useRoundInterest();
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(false);
   const { language } = useLanguage();
@@ -445,15 +451,18 @@ export const IRacingEventCatalog = ({ races = [] }: { races?: readonly RaceLink[
     return previewStarts.length ? [{ ...event, previewStarts }] : [];
   }), [rounds, now]);
   const previewIds = useMemo(() => new Set(previews.map((event) => event.id)), [previews]);
-  const visible = useMemo(() => sortCatalogByNextStart([
+  const all = useMemo(() => sortCatalogByNextStart([
     ...events.filter((event) => isRaceableCatalogEvent(event, today, now)), ...previews,
   ], now), [events, now, today, previews]);
 
+  const visible = mineOnly ? all.filter(event => matchRound(interest.rounds, event)?.mine) : all;
+  if (mineOnly && !visible.length && !isError && !interest.unavailable) return null;
   if (isLoading) return <Panel><p role="status" className="text-sm text-gray-400">{c.loading}</p></Panel>;
-  if (!visible.length && !isError) return null;
+  if (!visible.length && !isError && !interest.unavailable) return null;
 
   const openEvent = openEventId ? visible.find((event) => event.id === openEventId) ?? null : null;
   const openPreview = openEvent && previewIds.has(openEvent.id) ? openEvent : null;
+  const currentRound = openEvent ? matchRound(interest.rounds, openEvent) : undefined;
   const close = () => setOpenEventId(null);
   const nl = language === "nl";
   const normalize = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
@@ -475,24 +484,41 @@ export const IRacingEventCatalog = ({ races = [] }: { races?: readonly RaceLink[
   }
   const grid = (items: IRacingCatalogEvent[]) => (
     <div className="grid gap-5 md:grid-cols-2 2xl:grid-cols-3">
-      {items.map((event) => <CompactEventCard
-        key={event.id}
+      {items.map((event) => {
+        const round = matchRound(interest.rounds, event);
+        return <div key={event.id} className="relative min-w-0">
+        <CompactEventCard
         registrationOpen={open.includes(event)}
         event={event}
         onOpen={() => setOpenEventId(event.id)}
-        canManage={canManage && !previewIds.has(event.id)}
+        canManage={canManage && !round && !previewIds.has(event.id)}
         preview={previewIds.has(event.id)}
         interestedCount={managerInterest.find((row) => row.catalog_event_id === event.id)?.interested_count ?? 0}
-      />)}
+      />
+        {round && <div className="absolute right-3 top-3"><RoundHeart round={round} interest={interest} /></div>}
+        </div>;
+      })}
     </div>
   );
   const section = (title: string, items: IRacingCatalogEvent[]) => items.length ? <div className="space-y-4">
     <h3 className="font-heading text-xl font-black text-white">{title} <span className="ml-2 text-orange-400">{items.length}</span></h3>
     {grid(items)}
   </div> : null;
+  const alerts = visible.filter(event => {
+    const r = matchRound(interest.rounds, event);
+    return r?.mine && (r.changed || open.includes(event));
+  });
   return <section aria-labelledby="official-endurance-title" className="space-y-5">
-    <div><p className="text-xs font-black uppercase tracking-[0.22em] text-orange-400">{c.calendarEyebrow}</p><h2 id="official-endurance-title" className="mt-2 font-heading text-3xl font-black text-white">Endurance & Special Events</h2><p className="mt-2 max-w-3xl text-sm leading-relaxed text-gray-400">{c.intro}</p></div>
+    <div><p className="text-xs font-black uppercase tracking-[0.22em] text-orange-400">{c.calendarEyebrow}</p><h2 id="official-endurance-title" className="mt-2 font-heading text-3xl font-black text-white">{mineOnly ? (nl ? "Mijn interesse" : "My interests") : "Endurance & Special Events"}</h2><p className="mt-2 max-w-3xl text-sm leading-relaxed text-gray-400">{nl ? "Tik op het hartje om een race te bewaren. Kies in de details wanneer je kunt rijden. Interesse is geen inschrijving." : "Tap the heart to save a race. Choose your availability in the details. Interest is not registration."}</p></div>
+    {interest.unavailable && <p role="alert" className="text-sm text-orange-300">{nl ? "Interesse tijdelijk niet beschikbaar." : "Interest temporarily unavailable."}</p>}
+    {interest.failed && !openEvent && <p role="alert" className="text-red-300">{nl ? "Niet opgeslagen. Controleer je keuzes en probeer opnieuw." : "Not saved. Please check and retry."}</p>}
+    {alerts.map(event => <div role="status" key={event.id} className="rounded-2xl bg-orange-500/10 ring-1 ring-orange-400/30">
+      <button type="button" className="w-full p-4 text-left text-sm font-bold text-orange-200" onClick={() => setOpenEventId(event.id)}>
+        {open.includes(event) ? (nl ? "Inschrijving geopend" : "Registration open") : (nl ? "Controleer je beschikbaarheid" : "Review availability")} · {event.name} →
+      </button>
+    </div>)}
     {isError && <Panel><p role="alert" className="text-sm text-red-300">Officiële kalender kon niet worden geladen: {(error as Error).message}</p></Panel>}
+    {mineOnly ? grid(visible) : <>
     <div className="relative max-w-lg">
       <Search aria-hidden className="pointer-events-none absolute left-4 top-3.5 h-4 w-4 text-orange-400" />
       <input type="search" value={query} onChange={(e) => setQuery(e.target.value)}
@@ -520,15 +546,16 @@ export const IRacingEventCatalog = ({ races = [] }: { races?: readonly RaceLink[
         <div id="calendar-later" hidden={!expanded}>{expanded && grid(later)}</div>
       </div>}
     </>}
+    </>}
     {openPreview ? <PreviewModal open onClose={close} ariaLabel={`${openPreview.name} details`} maxWidth="720px">
       <div className="space-y-4 p-6 sm:p-8">
         <StatusPill>{language === "nl" ? "Voorlopig" : "Preliminary"}</StatusPill>
         <h3 className="font-heading text-2xl font-black text-white">{openPreview.name}</h3>
         <EventVisual event={openPreview} className="h-24 w-full max-w-md object-contain object-left" />
-        <p className="text-sm text-gray-300"><PreviewDates event={openPreview} language={language} /></p>
+        {currentRound ? <InterestPanel round={currentRound} interest={interest} /> : <p className="text-sm text-gray-300"><PreviewDates event={openPreview} language={language} /></p>}
         <p className="text-sm text-gray-300">{!openPreview.previewStarts?.length && (language === "nl" ? "Starttijden volgen. " : "Start times pending. ")}{language === "nl" ? "Inschrijven is nog niet mogelijk." : "Registration is not open yet."}</p>
         <a href={openPreview.official_url ?? undefined} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 text-sm text-orange-300">{language === "nl" ? "Bekijk de bron" : "View the source"}<ExternalLink className="h-4 w-4" /></a>
       </div>
-    </PreviewModal> : <EventDetailModal event={openEvent} open={Boolean(openEvent)} onClose={close} canManage={canManage} />}
+    </PreviewModal> : <EventDetailModal round={currentRound} interest={interest} event={openEvent} open={Boolean(openEvent)} onClose={close} canManage={canManage} />}
   </section>;
 };

@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IRacingEventCatalog } from "@/features/endurance/calendar/IRacingEventCatalog";
 import { LanguageProvider } from "@/i18n/LanguageContext";
 
+const early = vi.hoisted(() => ({ rounds: [] as import("@/features/endurance/repository/roundInterest").Round[], save: vi.fn() }));
+vi.mock("@/features/endurance/repository/roundInterest", async importOriginal => ({
+  ...await importOriginal<typeof import("@/features/endurance/repository/roundInterest")>(), useRoundInterest: () => early,
+}));
 const mutateAsync = vi.fn(async () => "local-event-portimao");
 const setSlotInterest = vi.fn();
 const setEventInterest = vi.fn();
@@ -70,6 +74,7 @@ const renderCatalog = (language: "nl" | "en" = "nl", races: React.ComponentProps
 
 describe("iRacing Endurance catalogus browserflow", () => {
   beforeEach(() => {
+    early.rounds = []; early.save.mockClear();
     selection.eventId = null; selection.slotId = null; slotYear.current = "2099";
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-13T12:00:00Z"));
@@ -79,6 +84,25 @@ describe("iRacing Endurance catalogus browserflow", () => {
     mutateAsync.mockClear(); setSlotInterest.mockClear(); setEventInterest.mockClear();
     localClassIds.current = ["GTP", "LMP2", "GT3"]; localStorage.clear();
     authRoles.isSuperAdmin = false; authRoles.isEnduranceManager = true;
+  });
+
+  it("bewaart interesse apart van inschrijving en laat meerdere starts kiezen", () => {
+    vi.setSystemTime(new Date("2026-12-11T12:00:00Z"));
+    const at = "2026-12-18T19:00:00Z", next = "2026-12-19T07:00:00Z";
+    early.rounds = [{ key: "production-endurance-challenge:2026-12-15", track: "Tsukuba Circuit - 2000 Full", event: null,
+      options: [{ at, count: 2, picked: true }, { at: next, count: 1, picked: false }, { at: "2026-12-20T18:00:00Z", count: 0, picked: false }],
+      classes: ["GR86"], total: 3, choice: null, mine: true, changed: false, drivers: null }];
+    renderCatalog();
+    const heart = screen.getByRole("button", { name: /Interesse intrekken · Tsukuba/ });
+    expect(heart.parentElement?.closest("button")).toBeNull();
+    fireEvent.click(heart);
+    expect(early.save).toHaveBeenCalledWith(expect.objectContaining({ interested: false }));
+    fireEvent.click(screen.getByRole("button", { name: /Details voor Production Endurance Challenge — Tsukuba/ }));
+    fireEvent.click(screen.getByRole("button", { name: /08:00/ }));
+    expect(early.save).toHaveBeenCalledWith(expect.objectContaining({ times: [at, next], interested: true }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Meeste animo");
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/Coureurs & klassen|Deze gaan we rijden/);
+    expect(mutateAsync).not.toHaveBeenCalled();
   });
 
   it("toont voorlopige races als afzonderlijke kaarten in hetzelfde overzicht, ook voor managers zonder inschrijfacties", () => {

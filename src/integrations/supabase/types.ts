@@ -2293,6 +2293,11 @@ export type Database = {
         }
         Returns: string
       }
+      endurance_round_interest: { Args: never; Returns: Json[] }
+      endurance_save_round_interest: {
+        Args: { p_key: string; p_event: string | null; p_interested: boolean; p_times: string[]; p_class: string | null }
+        Returns: undefined
+      }
       endurance_iracing_interest_summary: {
         Args: never
         Returns: {
