@@ -35,6 +35,16 @@ const basisSnapshot = (overrides: Partial<StrategySnapshot> = {}): StrategySnaps
 });
 
 describe("fuelModel", () => {
+  it("gebruikt geen halve meetreeks en accepteert geen ongeldige startwaarde", () => {
+    expect(estimateFuelPerLap([1,1],3)).toMatchObject({perLap:3,source:"prior",samples:0});
+    expect(estimateFuelPerLap([1,1],NaN).perLap).toBeNull();
+    expect(estimateFuelPerLap([],99).perLap).toBeNull();
+  });
+  it("maakt een meetreeks nooit optimistischer met een geleerde waarde",()=>{
+    const source=basisSnapshot({fuelPerLapSamples:[3,3,3,9.9]});
+    expect(advise({...source,learnedFuelUpper:2}).fuel).toMatchObject({basis:"measured",perLap:3,samples:3,rejected:1});
+    expect(advise({...source,learnedFuelUpper:3.3}).fuel).toMatchObject({basis:"learned",perLap:3.3});
+  });
   it("rekent de mediaan van oneven en even reeksen", () => {
     expect(median([3, 1, 2])).toBe(2);
     expect(median([4, 1, 3, 2])).toBe(2.5);

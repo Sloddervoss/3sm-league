@@ -22,7 +22,6 @@ export interface PitwallStrategyInput {
   pitLaneSeconds?: number | null;
   secondsPerLitre?: number | null;
   tyreSeconds?: number | null;
-  fuelPerLapSamples?: number[];
   learnedFuelUpper?: number | null;
   /** Bandenslijtage per ronde uit de server, als die er al is. */
   tyreSamples?: TyreSample[];
@@ -40,7 +39,6 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
     pitLaneSeconds,
     secondsPerLitre,
     tyreSeconds,
-    fuelPerLapSamples,
     tyreSamples,
     tyreEstimate,
     nowMs,
@@ -69,7 +67,6 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
         pitLaneSeconds,
         secondsPerLitre,
         tyreSeconds,
-        fuelPerLapSamples,
         tyreSamples: samples,
         tyreEstimate: tyreEstimate ?? null,
         learnedFuelUpper,
@@ -83,7 +80,6 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
     pitLaneSeconds,
     secondsPerLitre,
     tyreSeconds,
-    fuelPerLapSamples,
     tyreSamples,
     tyreEstimate,
     nowMs,

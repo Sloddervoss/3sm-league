@@ -76,14 +76,14 @@ export function estimateFuelPerLap(
   const basisMediaan = median(basis)!;
   const basisSigma = madSigma(basis) ?? 0;
 
-  if (basis.length < MIN_SAMPLES_MEASURED && prior == null) {
-    // Te weinig data en geen startpunt: wel een getal, maar zonder vertrouwen.
+  if (basis.length < MIN_SAMPLES_MEASURED) {
+    // Een paar losse rondes mogen een bruikbare bron niet verdringen.
     return {
-      perLap: basisMediaan,
-      sigma: basisSigma,
-      samples: basis.length,
-      rejected: samples.length - basis.length,
-      source: "measured",
+      perLap: prior,
+      sigma: null,
+      samples: 0,
+      rejected: samples.length,
+      source: prior == null ? "none" : "prior",
     };
   }
 
