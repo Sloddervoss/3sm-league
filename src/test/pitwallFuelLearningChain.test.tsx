@@ -53,7 +53,8 @@ describe("normal endurance pitwall learning chain",()=>{
   const view=mount();
   expect(await screen.findByText("Sector 2/3")).toBeInTheDocument();
   expect(view.container.querySelector('[data-sector-clock="2"]')).toHaveTextContent("14.7 s");
-  mocks.fetch.mockImplementation(async()=>({...withClock(), telemetry:{received_at:new Date(Date.now()-60000).toISOString()}}));
+  mocks.fetch.mockImplementation(async()=>{const old=new Date(Date.now()-60000).toISOString();
+  return {...withClock(), telemetry:{received_at:old}, v3_normalized:{...withClock().v3_normalized, capturedAt:old}};});
   await client.invalidateQueries({queryKey:["pitwall","rpc"]});
   await waitFor(()=>expect(screen.queryByText("Sector 2/3")).not.toBeInTheDocument());
  });
