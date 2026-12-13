@@ -9,7 +9,7 @@ import { useLanguage } from "@/i18n/useLanguage";
 import { amsToUTC } from "@/lib/dateHelpers";
 import PreviewModal from "@/components/preview/PreviewModal";
 import { Field, inputClass, Panel, PrimaryButton, SecondaryButton, StatusPill } from "../shared/ui";
-import { preliminaryCatalogCards, usePreliminaryEnduranceFeed } from "./preliminaryEndurance";
+import { provisionalCars, preliminaryCatalogCards, usePreliminaryEnduranceFeed } from "./preliminaryEndurance";
 import { InviteePicker } from "./InviteePicker";
 import {
   expectedMonthLabel,
@@ -362,6 +362,7 @@ const EventDetailModal = ({ event, open, onClose, canManage, round, interest }: 
   const c = copy[language];
   const { user } = useAuth();
   const [activating, setActivating] = useState<IRacingCatalogSlot | null>(null);
+  const planning = provisionalCars(event, usePreliminaryEnduranceFeed().data);
   const activationRef = useRef<HTMLDivElement | null>(null);
   // Zodra een manager een tijdslot kiest, scroll de modal naar het bevestigings-
   // paneel zodat het direct zichtbaar is (zelfs met veel tijdsloten).
@@ -407,7 +408,7 @@ const EventDetailModal = ({ event, open, onClose, canManage, round, interest }: 
 
       {round && <InterestPanel round={round} interest={interest} />}
       <section aria-labelledby={`classes-${event.id}`}>
-        <h4 id={`classes-${event.id}`} className="mb-2 font-heading text-base font-black text-white">{c.classesCars}</h4>
+        <h4 id={`classes-${event.id}`} className="mb-2 font-heading text-base font-black text-white">{planning.length ? (language === "nl" ? "Voorlopige auto's · seizoensschema" : "Provisional cars · season schedule") : c.classesCars}</h4>
         <div className="flex flex-wrap gap-2">
           {event.class_ids.length ? event.class_ids.map((cls) => <StatusPill key={cls} tone="blue">{cls}</StatusPill>) : <StatusPill>{c.classesPending}</StatusPill>}
         </div>
@@ -419,7 +420,8 @@ const EventDetailModal = ({ event, open, onClose, canManage, round, interest }: 
             </li>
           ))}
         </ul>}
-        {event.cars.length === 0 && <p className="mt-3 text-xs text-gray-500">{c.carsPending}</p>}
+        {planning.length > 0 && <p className="mt-3 text-sm text-gray-300">{planning.join(" · ")}</p>}
+        {event.cars.length === 0 && !planning.length && <p className="mt-3 text-xs text-gray-500">{c.carsPending}</p>}
       </section>
 
       <section aria-labelledby={`slots-${event.id}`}>

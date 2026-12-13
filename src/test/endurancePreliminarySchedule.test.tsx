@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPreviewFeed, preliminaryCatalogCards, preliminaryEnduranceWeeks } from "@/features/endurance/calendar/preliminaryEndurance";
+import { provisionalCars, isPreviewFeed, preliminaryCatalogCards, preliminaryEnduranceWeeks } from "@/features/endurance/calendar/preliminaryEndurance";
 import { sortCatalogByNextStart, type IRacingCatalogEvent } from "@/features/endurance/calendar/iracingCatalogPresentation";
 
 const date = "2026-12-11";
@@ -57,4 +57,14 @@ describe("endurance preliminary schedule", () => {
     expect(new Set(cards.map(({ id }) => id)).size).toBe(36);
     expect(cards.every((card) => card.id.startsWith("preview:") && card.availability_status === "date_only" && !card.slots.length && !card.selectedEventId)).toBe(true);
   });
+});
+it('never uses a PDF as activation input or for another circuit',()=>{
+ const event={...exact,circuit:'Circuit Paul Ricard',cars:[]};
+ const rows=preliminaryEnduranceWeeks([],date).map(r=>({...r,cars:['Example']}));
+ const feed={source:'https://archive.org/download/2027s-1/2027s1.pdf',rows};
+ expect(isPreviewFeed(feed)).toBe(true);
+ expect(provisionalCars(event,feed)).toEqual(['Example']);
+ expect(provisionalCars({...event,circuit:'Daytona'},feed)).toEqual([]);
+ expect(provisionalCars({...event,source_key:event.source_key.replace('2027','2028')},feed)).toEqual([]);
+ expect(event.cars).toEqual([]);
 });
