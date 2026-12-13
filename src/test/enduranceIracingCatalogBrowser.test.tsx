@@ -63,9 +63,9 @@ vi.mock("@/features/endurance/calendar/preliminaryEndurance", async (original) =
   usePreliminaryEnduranceFeed: () => ({}),
 }));
 
-const renderCatalog = (language: "nl" | "en" = "nl") => {
+const renderCatalog = (language: "nl" | "en" = "nl", races: React.ComponentProps<typeof IRacingEventCatalog>["races"] = []) => {
   localStorage.setItem("3sm-language", language);
-  return render(<LanguageProvider><MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><IRacingEventCatalog /></MemoryRouter></LanguageProvider>);
+  return render(<LanguageProvider><MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><IRacingEventCatalog races={races} /></MemoryRouter></LanguageProvider>);
 };
 
 describe("iRacing Endurance catalogus browserflow", () => {
@@ -84,7 +84,12 @@ describe("iRacing Endurance catalogus browserflow", () => {
   it("toont voorlopige races als afzonderlijke kaarten in hetzelfde overzicht, ook voor managers zonder inschrijfacties", () => {
     vi.setSystemTime(new Date("2026-12-11T12:00:00Z"));
     renderCatalog();
+    const later = screen.getByRole("button", { name: /Later dit seizoen/ });
+    expect(later).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getAllByText("Voorlopig")).toHaveLength(9);
+    fireEvent.click(later);
     expect(screen.getAllByText("Voorlopig")).toHaveLength(36);
+    fireEvent.click(later);
     fireEvent.click(screen.getByRole("button", { name: /Details voor Production Endurance Challenge — Tsukuba/ }));
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent("Inschrijven is nog niet mogelijk");
@@ -105,6 +110,28 @@ describe("iRacing Endurance catalogus browserflow", () => {
     vi.setSystemTime(new Date("2026-12-20T18:00:00Z"));
     act(() => { vi.advanceTimersByTime(1000); });
     expect(card).not.toBeInTheDocument();
+  });
+
+  it("zoekt ook in de ingeklapte weken en herstelt het overzicht na wissen", () => {
+    vi.setSystemTime(new Date("2026-12-13T12:00:00Z"));
+    renderCatalog();
+    const search = screen.getByRole("searchbox");
+    const spa = /Details voor Global Endurance Tour — Circuit de Spa/;
+    expect(screen.queryByRole("button", { name: spa })).toBeNull();
+    fireEvent.change(search, { target: { value: "SPA-Francorchamps" } });
+    expect(screen.getByRole("button", { name: spa })).toBeVisible();
+    fireEvent.change(search, { target: { value: "geen-match-hier" } });
+    fireEvent.click(screen.getByRole("button", { name: "Wis zoekopdracht" }));
+    expect(screen.getByRole("button", { name: /Later dit seizoen/ })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("toont een gekozen race alleen als open tot de aanmelddeadline", () => {
+    selection.eventId = "race"; selection.slotId = "slot-1"; slotYear.current = "2026";
+    renderCatalog("nl", [{ id: "race", status: "registration_open", registration_deadline: "2026-08-13T12:00:01Z" }]);
+    expect(screen.getByText("Bekijk inschrijving →")).toBeVisible();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(screen.queryByText("Bekijk inschrijving →")).toBeNull();
+    expect(screen.getByRole("heading", { name: /Gekozen door 3SM/ })).toBeVisible();
   });
 
   afterEach(() => {
