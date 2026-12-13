@@ -1,3 +1,4 @@
+import { deviceLapTimes } from "./devicePitwallAdapters";
 import { describe, expect, it } from "vitest";
 import type { V3Normalized } from "./pitwallHelpers";
 import { recordLiveTyreSample } from "./usePitwallStrategy";
@@ -52,4 +53,19 @@ describe("bandenreeks-retentie", () => {
     recordLiveTyreSample(state, half, key);
     expect(state.samples.map((s) => s.lap)).toEqual([1]);
   });
+});
+describe("device strategy timing boundaries",()=>{
+ const frame={transportSessionId:"s",timing:{completedLaps:4}};
+ const lap=(lap:number,seconds:number)=>({lap,seconds,driver:"driver"});
+ const data={device:{id:"d"},v3_normalized:frame,lap_samples:[lap(1,89),lap(2,90),lap(3,91),lap(4,363),lap(5,100)]};
+ it("requires matching transport and device",()=>{
+   expect(deviceLapTimes(data,"other",frame)).toEqual([]);
+   expect(deviceLapTimes(data,"d",{...frame,transportSessionId:"other"})).toEqual([]);
+   expect(deviceLapTimes({...data,v3_normalized:undefined},"d",frame)).toEqual([]);
+ });
+ it("rejects lone, conflicting and future passages",()=>{
+   expect(deviceLapTimes(data,"d",frame)).toEqual([89,90,91]);
+   expect(deviceLapTimes({...data,lap_samples:[lap(4,363),lap(4,363)]},"d",frame)).toEqual([]);
+   expect(deviceLapTimes({...data,lap_samples:[lap(2,90),lap(2,363),lap(3,91)]},"d",frame)).toEqual([]);
+ });
 });

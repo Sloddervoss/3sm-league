@@ -15,6 +15,7 @@ import {
   devicePace,
   deviceRaceClock,
   deviceStrategyRow,
+  deviceLapTimes,
   deviceTrackLabel,
 } from "@/features/endurance/pitwall/devicePitwallAdapters";
 import { DecisionBand } from "@/features/endurance/pitwall/DecisionBand";
@@ -242,6 +243,8 @@ export default function PitwallDeviceTestPage() {
       return { ...(data as object), learningFuel: learning.error ? null : learning.data } as {
         learningFuel?: unknown;
         drivers?: { name: string }[];
+        device?: { id?: string };
+        v3_normalized?: { transportSessionId?: string | null };
         lap_samples?: { lap: number; seconds: number | null; driver: string | null }[];
         pace?: { fastest: number | null; median: number | null; count: number };
       };
@@ -292,8 +295,10 @@ export default function PitwallDeviceTestPage() {
 
   const strategy = useMemo(() => deviceStrategyRow(live ? v3 : null), [v3, live]);
   const learnedFuel = resolveFuelLearning(sandboxQuery.error ? null : sandboxQuery.data?.learningFuel, live ? v3 : null, Date.now());
-  const strategyAdvice = usePitwallStrategy({ strategy, v3: live ? v3 : null,
-    sourceKey: contextKey, nowMs: Date.now(), learnedFuelUpper: learnedFuel?.upper });
+  const referenceTimes = useMemo(() => deviceLapTimes(sandboxQuery.error ? null : sandboxQuery.data, deviceId, live ? v3 : null),
+    [sandboxQuery.error, sandboxQuery.data, deviceId, live, v3]);
+  const strategyAdvice = usePitwallStrategy({ strategy, v3: live ? v3 : null, lapTimeSamples: referenceTimes,
+    sourceKey: contextKey, nowMs: Date.now(), learnedFuelUpper: learnedFuel?.upper, learnedFuelVersion: learnedFuel?.modelVersion });
   // Een verversde strategierij is geen nieuw telemetrieframe. Zonder live feed
   // mag de band geen oude stop of tankinhoud blijven voorstellen.
   const effectiveAdvice = live ? strategyAdvice : withoutLiveTelemetry(strategyAdvice);

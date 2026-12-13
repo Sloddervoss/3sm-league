@@ -278,6 +278,8 @@ const eventRow = {
 };
 
 const sandbox = {
+  device: { id: DEVICE_ID },
+  v3_normalized: { transportSessionId: "qa-session-1" },
   drivers: [{ name: "Vincent QA" }],
   lap_samples: Array.from({ length: 20 }, (_, index) => ({
     lap: index + 1,

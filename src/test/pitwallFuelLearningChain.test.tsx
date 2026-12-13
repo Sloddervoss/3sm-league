@@ -24,7 +24,7 @@ function response() {
   v3_normalized:{capturedAt:new Date(now).toISOString(),transportSessionId:"simhub-current",identity:{currentDriverId:"12345",carId:"1321",trackId:42,trackConfig:"Endurance"},fuel:{fuelLitres:50,fuelPerLapLitres:3,fuelCapacityLitres:100},timing:{completedLaps:5},session:{sessionTimeRemainingSeconds:3600}} };
 }
 function envelope() {const now=Date.now(); return {knownModelVersions:["fuel-known-v1"],scope:{driver:"12345",car:"1321",track:42,layout:"Endurance"},transportSessionId:"simhub-current",contribution:{schemaVersion:1,target:"fuel",state:"active",unit:"L/lap",corner:null,modelVersion:"fuel-known-v1",featureVersion:"previous-complete-lap-v1",policyVersion:"personal-fuel-v1",trainedThrough:new Date(now-60000).toISOString(),sourceObservedAt:new Date(now-1000).toISOString(),sourceFrameSequence:null,estimate:3.2,lower:3.1,upper:3.3,independentSessions:20,independentSets:null,contextMatch:true,decisive:true,reasonCodes:[]}};}
-function mount() {client=new QueryClient({defaultOptions:{queries:{retry:false}}});return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/endurance/races/race"]}><PitwallTab event={{id:"race",name:"Race"} as EnduranceEvent}/></MemoryRouter></QueryClientProvider>);}
+function mount(plannedLaps?:number) {client=new QueryClient({defaultOptions:{queries:{retry:false}}});return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/endurance/races/race"]}><PitwallTab event={{id:"race",name:"Race",plannedLaps} as EnduranceEvent}/></MemoryRouter></QueryClientProvider>);}
 afterEach(()=>{cleanup();client?.clear();});
 beforeEach(()=>{mocks.fetch.mockReset().mockImplementation(async()=>response());mocks.learning.mockReset().mockResolvedValue(null);});
 describe("normal endurance pitwall learning chain",()=>{
@@ -137,6 +137,19 @@ it("never reuses an excluded in-lap when no representative lap remains",async()=
   return {...r,timeline:[{event_type:"lap_completed",completed_laps:5,in_pit_lane:true,lap_time_from_deltas_s:363}],
    v3_normalized:{...v,timing:{completedLaps:5,lastLapTimeSeconds:363}}};
  });
+ mount();await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-per-lap","3"));
+ expect(band()).not.toHaveTextContent("BLIJF BUITEN");
+ expect(panel()).not.toHaveTextContent("Tot finish excl. reserve");
+});
+it.each([0,null])("respects a completed event limit with remaining=%s",async remaining=>{
+ mocks.fetch.mockImplementation(async()=>{const r=response();return {...r,v3_normalized:{...r.v3_normalized,
+   timing:{completedLaps:40},session:{sessionLapsRemaining:remaining}}};});
+ mount(40);await waitFor(()=>expect(band()).toHaveTextContent(/raceafstand is voltooid/i));
+ expect(band()).not.toHaveTextContent(/PIT OVER|BLIJF BUITEN/);
+});
+it.each([6,0,null])("rejects an unusable lap event %s instead of using a slow last lap",async lap=>{
+ mocks.fetch.mockImplementation(async()=>{const r=response();return {...r,timeline:[{event_type:"lap_completed",completed_laps:lap,lap_time_from_deltas_s:90}],
+   v3_normalized:{...r.v3_normalized,timing:{completedLaps:5,lastLapTimeSeconds:363}}};});
  mount();await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-per-lap","3"));
  expect(band()).not.toHaveTextContent("BLIJF BUITEN");
  expect(panel()).not.toHaveTextContent("Tot finish excl. reserve");

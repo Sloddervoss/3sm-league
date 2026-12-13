@@ -25,6 +25,7 @@ import type { V3Normalized } from "@/features/endurance/pitwall/pitwallHelpers";
 import {
   devicePace,
   deviceStrategyRow,
+  deviceLapTimes,
   deviceTrackLabel,
 } from "@/features/endurance/pitwall/devicePitwallAdapters";
 import { PitwallPremiumView } from "@/features/endurance/pitwall/test-premium/PitwallPremiumView";
@@ -314,6 +315,8 @@ export default function PersonalPitwallPage() {
       if (error) throw error;
       return data as {
         drivers?: { name: string }[];
+        device?: { id?: string };
+        v3_normalized?: { transportSessionId?: string | null };
         lap_samples?: { lap: number; seconds: number | null; driver: string | null }[];
         pace?: { fastest: number | null; median: number | null; count: number };
       };
@@ -357,7 +360,9 @@ export default function PersonalPitwallPage() {
   });
   const tyreEstimate: TyreEstimate | null = useMemo(() => naarTyreEstimate(tyre.estimate), [tyre.estimate]);
   const strategy = useMemo(() => deviceStrategyRow(live ? v3 : null), [v3, live]);
-  const strategyAdvice = usePitwallStrategy({ strategy, v3: live ? v3 : null,
+  const referenceTimes = useMemo(() => deviceLapTimes(sandboxQuery.error ? null : sandboxQuery.data, deviceId, live ? v3 : null),
+    [sandboxQuery.error, sandboxQuery.data, deviceId, live, v3]);
+  const strategyAdvice = usePitwallStrategy({ strategy, v3: live ? v3 : null, lapTimeSamples: referenceTimes,
     sourceKey: contextKey, nowMs: Date.now(), learnedFuelUpper: null });
   const effectiveAdvice = live ? strategyAdvice : withoutLiveTelemetry(strategyAdvice);
   const standings = useMemo(() => deriveStandings(live ? v3 : null, 40), [v3,live]);

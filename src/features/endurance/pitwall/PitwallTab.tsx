@@ -197,7 +197,10 @@ export const PitwallTab = ({ event }: Props) => {
     tyreEstimate: isDemo ? null : real.tyreEstimate,
     learnedFuelVersion: isDemo ? null : real.learnedFuelVersion,
     learnedFuelUpper: isDemo ? null : real.learnedFuelUpper,
-    lapTimeSamples: isLive && !isDemo && (timedLaps.size || pitLaps.has(completed ?? null)) ? referenceTimes : undefined,
+    plannedLaps: isDemo ? null : event.plannedLaps,
+    plannedDurationMinutes: isDemo ? null : event.plannedDurationMinutes,
+    lapTimeSamples: isLive && !isDemo && (events.some(e => e.event_type === "lap_completed") || pitLaps.has(completed ?? null))
+      ? referenceTimes : undefined,
   });
 
   const teamName = teams.find((t) => t.id === selectedTeamId)?.name ?? null;
