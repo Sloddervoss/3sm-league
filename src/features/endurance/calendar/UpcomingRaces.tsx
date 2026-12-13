@@ -25,15 +25,18 @@ export const UpcomingRaces = ({ onSelect }: { onSelect: (event: EnduranceEvent) 
   const { data: registrations = [] } = useAllEnduranceRegistrations();
   const events: EnduranceEvent[] = isError ? [] : enduranceEventRowsToAppModels(dbEvents)
     .filter((event) => event.status !== "completed" && event.source !== "iracing_catalog")
-    .sort((a, b) => a.startAt.localeCompare(b.startAt));
+    .sort((a, b) => Number(b.status === "registration_open") - Number(a.status === "registration_open")
+      || a.startAt.localeCompare(b.startAt));
+  if (!isLoading && !isError && !events.length) return null;
+  if (isError) return <Panel><p role="alert">{language === "nl" ? "3SM-races laden mislukt." : "Could not load 3SM races."}</p></Panel>;
   return (
     <div>
       <SectionHeading
         eyebrow="3SM-races"
-        title={language === "en" ? "Manual and activated races" : "Handmatige en geactiveerde races"}
+        title={language === "en" ? "Team races" : "Teamraces"}
         description={language === "en"
-          ? "This section lists manual 3SM races and official events after a manager selects a time slot."
-          : "Hier staan handmatige 3SM-races en officiële evenementen nadat een manager een tijdslot heeft gekozen."}
+          ? "Open a race to register or view your team."
+          : "Open een race om je aan te melden of je team te bekijken."}
       />
       <div className="grid gap-5 xl:grid-cols-2">
         {events.map((event) => {
@@ -54,14 +57,14 @@ export const UpcomingRaces = ({ onSelect }: { onSelect: (event: EnduranceEvent) 
                   <div className="rounded-xl bg-black/20 p-3"><Users className="mb-2 h-4 w-4 text-orange-400" /><span className="block text-xs text-gray-500">Interesse</span><strong className="text-gray-200">{interested} coureurs</strong></div>
                 </div>
                 <div className="mb-5 text-xs text-gray-400"><span className="text-gray-500">Startslots:</span> {event.slots.map((slot) => slot.label).join(", ") || "—"} · <span className="text-gray-500">Deadline:</span> {event.registrationDeadline ? formatAmsterdam(event.registrationDeadline) : "—"}</div>
-                <PrimaryButton onClick={() => onSelect(event)}>{myReg ? "Open raceomgeving" : "Open / aanmelden"}<ChevronRight className="h-4 w-4" /></PrimaryButton>
+                <PrimaryButton onClick={() => onSelect(event)}>{!myReg && event.status === "registration_open" && (!event.registrationDeadline || Date.parse(event.registrationDeadline) > Date.now()) ? "Bekijk inschrijving" : "Open raceomgeving"}<ChevronRight className="h-4 w-4" /></PrimaryButton>
               </div>
             </Panel>
           );
         })}
       </div>
       {isLoading && <Panel><p className="text-sm text-gray-400">Laden…</p></Panel>}
-      {!isLoading && events.length === 0 && !isError && <Panel><p className="text-sm text-gray-400">Er zijn geen aankomende races in de databank.</p></Panel>}
+
     </div>
   );
 };

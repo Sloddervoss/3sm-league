@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { CalendarDays, Car, CheckCircle2, Clock3, ExternalLink, Flag, Gauge, Heart, MapPinned, ShieldCheck, Users } from "lucide-react";
+import { ChevronDown, Search, CalendarDays, Car, CheckCircle2, Clock3, ExternalLink, Flag, Gauge, Heart, MapPinned, ShieldCheck, Users } from "lucide-react";
+import type { EnduranceEventRow } from "../repository/eventsRepository";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/i18n/useLanguage";
 import { amsToUTC } from "@/lib/dateHelpers";
@@ -41,7 +42,7 @@ const copy = {
     allSlots: "Alle tijdsloten", slotsKnown: (n: number) => `${n} tijdslot${n === 1 ? "" : "en"}`,
     officialSlots: (n: number) => `${n} officiële tijdslot${n === 1 ? "" : "en"}`,
     noSlotSelection: "3SM kan dit officiële event pas selecteren zodra een tijdslot bekend is.",
-    intro: "Eén evenement, alle officiële tijdsloten. Inschrijven verschijnt pas wanneer een Endurance Manager één tijdslot namens 3SM heeft gekozen.",
+    intro: "Bij ‘Inschrijving open’ kun je je aanmelden. Voorlopige races zijn alleen om te plannen.",
     preliminary: "Ik heb interesse in dit event", removePreliminary: "Interesse in dit event intrekken",
     preliminaryHelp: "Nog geen tijden bekend? Laat alvast weten dat je dit event later zou willen rijden.",
     managerInterest: (n: number) => `${n} geïnteresseerde ${n === 1 ? "coureur" : "coureurs"}`,
@@ -55,7 +56,7 @@ const copy = {
     classesCars: "Officiële klassen & auto's", classesPending: "Klassen nog niet gepubliceerd",
     carsPending: "Officiële deelnemende auto's nog niet gepubliceerd door iRacing.", unknownDriver: "Onbekende coureur",
     exactTimesPending: "Exacte starttijden nog niet gepubliceerd door iRacing.", loading: "Officiële iRacing Endurance-kalender laden…",
-    calendarEyebrow: "Officiële iRacing-kalender", onlySelectedSlot: "Alleen het gemarkeerde slot is gekoppeld aan de inschrijving.",
+    calendarEyebrow: "iRacing-kalender", onlySelectedSlot: "Alleen het gemarkeerde slot is gekoppeld aan de inschrijving.",
   },
   en: {
     officialSlot: "Official time slot", selectedSlot: "3SM races this time slot", canSlot: "I can make this time slot",
@@ -64,7 +65,7 @@ const copy = {
     allSlots: "All time slots", slotsKnown: (n: number) => `${n} time slot${n === 1 ? "" : "s"}`,
     officialSlots: (n: number) => `${n} official time slot${n === 1 ? "" : "s"}`,
     noSlotSelection: "3SM can select this official event once a time slot is known.",
-    intro: "One event, all official time slots. Registration appears after an Endurance Manager selects one time slot for 3SM.",
+    intro: "Preliminary times help you plan. You can sign up once 3SM opens registration.",
     preliminary: "I am interested in this event", removePreliminary: "Remove my interest in this event",
     preliminaryHelp: "No times published yet? Let us know now that you may want to race this event later.",
     managerInterest: (n: number) => `${n} interested ${n === 1 ? "driver" : "drivers"}`,
@@ -78,7 +79,7 @@ const copy = {
     classesCars: "Official classes & cars", classesPending: "Classes not yet published",
     carsPending: "Official participating cars not yet published by iRacing.", unknownDriver: "Unknown driver",
     exactTimesPending: "Exact start times not yet published by iRacing.", loading: "Loading official iRacing Endurance calendar…",
-    calendarEyebrow: "Official iRacing calendar", onlySelectedSlot: "Only the highlighted time slot is linked to registration.",
+    calendarEyebrow: "iRacing calendar", onlySelectedSlot: "Only the highlighted time slot is linked to registration.",
   },
 } as const;
 
@@ -270,7 +271,7 @@ function PreviewDates({ event, language }: { event: IRacingCatalogEvent; languag
   </span>;
 }
 
-const CompactEventCard = ({ event, onOpen, canManage, interestedCount, preview = false }: { event: IRacingCatalogEvent; onOpen: () => void; canManage: boolean; interestedCount: number; preview?: boolean }) => {
+const CompactEventCard = ({ event, onOpen, canManage, interestedCount, preview = false, registrationOpen = false }: { event: IRacingCatalogEvent; onOpen: () => void; canManage: boolean; interestedCount: number; preview?: boolean; registrationOpen?: boolean }) => {
   const { language } = useLanguage();
   const c = copy[language];
   const selected = selectedCatalogSlot(event);
@@ -280,25 +281,26 @@ const CompactEventCard = ({ event, onOpen, canManage, interestedCount, preview =
     aria-haspopup="dialog"
     aria-label={c.detailsAria(event.name)}
     onClick={onOpen}
-    className="group overflow-hidden rounded-[1.75rem] bg-[#111318] text-left shadow-2xl shadow-black/30 ring-1 ring-white/[0.07] transition hover:-translate-y-0.5 hover:ring-orange-400/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
+    className="group flex min-w-0 flex-col overflow-hidden rounded-[1.75rem] bg-[#111318] text-left shadow-2xl shadow-black/30 ring-1 ring-white/[0.07] transition hover:-translate-y-0.5 hover:ring-orange-400/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
   >
-    <div className="relative aspect-video overflow-hidden border-b border-white/[0.07] bg-[radial-gradient(circle_at_center,_#24104d_0%,_#0a0711_62%,_#050506_100%)] p-4 sm:p-6">
+    <div className="relative aspect-video w-full overflow-hidden border-b border-white/[0.07] bg-[radial-gradient(circle_at_center,_#24104d_0%,_#0a0711_62%,_#050506_100%)] p-4 sm:p-6">
       <EventVisual event={event} className="h-full w-full object-contain opacity-100 transition duration-300 group-hover:scale-[1.02]" />
       {selected && <span className="absolute left-3 top-3"><StatusPill tone="orange">{c.selectedBy3sm}</StatusPill></span>}
       {canManage && <span aria-label={c.managerInterest(interestedCount)} title={c.managerInterest(interestedCount)} className="absolute right-3 top-3 inline-flex min-h-9 items-center gap-1.5 rounded-full bg-black/75 px-3 text-sm font-black text-white shadow-lg ring-1 ring-white/15 backdrop-blur"><Users className="h-4 w-4 text-orange-400" /><span>{interestedCount}</span></span>}
     </div>
-    <div className="space-y-3 p-5">
+    <div className="flex w-full flex-1 flex-col gap-3 p-5">
       <div className="flex flex-wrap gap-2">
+        {registrationOpen && <StatusPill tone="green">{language === "nl" ? "Inschrijving open" : "Registration open"}</StatusPill>}
         <StatusPill>{preview ? (language === "nl" ? "Voorlopig" : "Preliminary") : c.officialSource}</StatusPill>
         {!event.previewStarts?.length && <StatusPill tone={selected ? "orange" : "neutral"}>{selected ? c.selected : event.slots.length ? c.slotsKnown(futureSlots.length) : c.timesFollow}</StatusPill>}
       </div>
-      <h3 className="font-heading text-xl font-black leading-tight text-white">{event.name}</h3>
+      <h3 className="font-heading text-xl font-black leading-tight text-white">{preview ? event.name.split(" — ")[0] : event.name}</h3>
       <div className="space-y-1.5 text-xs text-gray-400">
-        <p className="flex gap-2"><CalendarDays className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" /><PreviewDates event={event} language={language} /></p>
         <p className="flex gap-2"><MapPinned className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" />{event.circuit ?? "Circuit nog niet gepubliceerd"}{event.configuration ? ` · ${event.configuration}` : ""}</p>
-        <p className="flex gap-2"><Gauge className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" />{preview ? (language === "nl" ? "Inschrijving nog niet open" : "Registration not open yet") : event.class_ids.join(" · ") || "Klassen nog niet gepubliceerd"}</p>
+        <p className="flex gap-2 pt-1 text-sm text-gray-200"><CalendarDays className="mt-0.5 h-4 w-4 shrink-0 text-orange-400" /><PreviewDates event={event} language={language} /></p>
+        {!preview && <p className="flex gap-2"><Gauge className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" />{event.class_ids.join(" · ") || "Klassen nog niet gepubliceerd"}</p>}
       </div>
-      <p className="pt-1 text-xs font-bold text-orange-300 group-hover:text-orange-200">{preview ? (language === "nl" ? "Bekijk details →" : "View details →") : c.cardDetails}</p>
+      <p className="mt-auto pt-1 text-sm font-bold text-orange-300 group-hover:text-orange-200">{registrationOpen ? (language === "nl" ? "Bekijk inschrijving →" : "View registration →") : preview ? (language === "nl" ? "Bekijk details →" : "View details →") : c.cardDetails}</p>
     </div>
   </button>;
 };
@@ -417,7 +419,10 @@ const EventDetailModal = ({ event, open, onClose, canManage }: {
   </PreviewModal>;
 };
 
-export const IRacingEventCatalog = () => {
+type RaceLink = Pick<EnduranceEventRow, "id" | "status" | "registration_deadline">;
+export const IRacingEventCatalog = ({ races = [] }: { races?: readonly RaceLink[] }) => {
+  const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState(false);
   const { language } = useLanguage();
   const c = copy[language];
   const { isSuperAdmin, isEnduranceManager } = useAuth();
@@ -450,12 +455,29 @@ export const IRacingEventCatalog = () => {
   const openEvent = openEventId ? visible.find((event) => event.id === openEventId) ?? null : null;
   const openPreview = openEvent && previewIds.has(openEvent.id) ? openEvent : null;
   const close = () => setOpenEventId(null);
-  return <section aria-labelledby="official-endurance-title" className="space-y-5">
-    <div><p className="text-xs font-black uppercase tracking-[0.22em] text-orange-400">{c.calendarEyebrow}</p><h2 id="official-endurance-title" className="mt-2 font-heading text-3xl font-black text-white">Endurance & Special Events</h2><p className="mt-2 max-w-3xl text-sm leading-relaxed text-gray-400">{c.intro}</p></div>
-    {isError && <Panel><p role="alert" className="text-sm text-red-300">Officiële kalender kon niet worden geladen: {(error as Error).message}</p></Panel>}
+  const nl = language === "nl";
+  const normalize = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+  const term = normalize(query);
+  const matches = term ? visible.filter(event => normalize([event.name, event.circuit, event.configuration].join(" ")).includes(term)) : [];
+  const cutoff = new Date(Date.parse(today) + 28 * 86_400_000).toISOString().slice(0, 10);
+  const open: IRacingCatalogEvent[] = [], selected: IRacingCatalogEvent[] = [];
+  const soon: IRacingCatalogEvent[] = [], later: IRacingCatalogEvent[] = [];
+  for (const event of visible) {
+    if (selectedCatalogSlot(event, now)) {
+      const race = races.find(r => r.id === event.selectedEventId);
+      if (race?.status === "registration_open" && (!race.registration_deadline || Date.parse(race.registration_deadline) > now.getTime())) open.push(event);
+      else selected.push(event);
+      continue;
+    }
+    const day = event.previewStarts?.[0] ? catalogTodayAmsterdam(new Date(event.previewStarts[0])) : event.event_start_date;
+    if (day && day >= cutoff) later.push(event);
+    else soon.push(event);
+  }
+  const grid = (items: IRacingCatalogEvent[]) => (
     <div className="grid gap-5 md:grid-cols-2 2xl:grid-cols-3">
-      {visible.map((event) => <CompactEventCard
+      {items.map((event) => <CompactEventCard
         key={event.id}
+        registrationOpen={open.includes(event)}
         event={event}
         onOpen={() => setOpenEventId(event.id)}
         canManage={canManage && !previewIds.has(event.id)}
@@ -463,6 +485,41 @@ export const IRacingEventCatalog = () => {
         interestedCount={managerInterest.find((row) => row.catalog_event_id === event.id)?.interested_count ?? 0}
       />)}
     </div>
+  );
+  const section = (title: string, items: IRacingCatalogEvent[]) => items.length ? <div className="space-y-4">
+    <h3 className="font-heading text-xl font-black text-white">{title} <span className="ml-2 text-orange-400">{items.length}</span></h3>
+    {grid(items)}
+  </div> : null;
+  return <section aria-labelledby="official-endurance-title" className="space-y-5">
+    <div><p className="text-xs font-black uppercase tracking-[0.22em] text-orange-400">{c.calendarEyebrow}</p><h2 id="official-endurance-title" className="mt-2 font-heading text-3xl font-black text-white">Endurance & Special Events</h2><p className="mt-2 max-w-3xl text-sm leading-relaxed text-gray-400">{c.intro}</p></div>
+    {isError && <Panel><p role="alert" className="text-sm text-red-300">Officiële kalender kon niet worden geladen: {(error as Error).message}</p></Panel>}
+    <div className="relative max-w-lg">
+      <Search aria-hidden className="pointer-events-none absolute left-4 top-3.5 h-4 w-4 text-orange-400" />
+      <input type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+        aria-label={nl ? "Zoek in het hele seizoen" : "Search the entire season"}
+        placeholder={nl ? "Zoek op circuit of serie…" : "Search track or series…"}
+        className="h-11 w-full rounded-xl bg-black/30 pl-11 pr-4 text-base text-white ring-1 ring-white/15 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-orange-400" />
+    </div>
+    {term ? <>
+      <div role="status" className="text-sm text-gray-300">{nl ? "Hele seizoen" : "Entire season"} · {matches.length} {nl ? "gevonden" : "found"}</div>
+      {!matches.length && <button type="button" className="font-bold text-orange-300" onClick={() => setQuery("")}>{nl ? "Wis zoekopdracht" : "Clear search"}</button>}
+      {grid(matches)}
+    </> : <>
+      {section(nl ? "Inschrijving open" : "Registration open", open)}
+      {section(nl ? "Gekozen door 3SM" : "Selected by 3SM", selected)}
+      {section(nl ? "Komende vier weken" : "Next four weeks", soon)}
+      {later.length > 0 && !soon.length && !open.length && !selected.length && <p className="text-sm text-gray-300">
+        {nl ? "Geen races in de komende vier weken. Bekijk hieronder de rest van het seizoen." : "No races in the next four weeks. Explore the rest of the season below."}
+      </p>}
+      {later.length > 0 && <div className="space-y-4">
+        <button type="button" aria-expanded={expanded} aria-controls="calendar-later" onClick={() => setExpanded(!expanded)}
+          className="flex w-full items-center justify-between gap-3 rounded-2xl bg-white/5 px-5 py-4 text-left font-heading text-lg font-black text-white ring-1 ring-white/10 hover:ring-orange-400/50 focus-visible:outline-orange-400">
+          <span>{nl ? "Later dit seizoen" : "Later this season"} <span className="ml-2 text-orange-400">{later.length}</span></span>
+          <ChevronDown aria-hidden className={`h-5 w-5 shrink-0 text-orange-400 transition-transform ${expanded ? "rotate-180" : ""}`} />
+        </button>
+        <div id="calendar-later" hidden={!expanded}>{expanded && grid(later)}</div>
+      </div>}
+    </>}
     {openPreview ? <PreviewModal open onClose={close} ariaLabel={`${openPreview.name} details`} maxWidth="720px">
       <div className="space-y-4 p-6 sm:p-8">
         <StatusPill>{language === "nl" ? "Voorlopig" : "Preliminary"}</StatusPill>
