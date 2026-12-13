@@ -26,6 +26,24 @@ export interface PitWindowInput {
   lapsCompleted: number;
 }
 
+/**
+ * Rondes die een volle tank meegaat.
+ *
+ * Dit is dezelfde deling die het venster en de stopprojectie gebruiken, zodat
+ * "hoe lang mag een stint zijn" niet op twee plekken anders wordt afgerond. De
+ * capaciteit mag de fysieke tank zijn: dat is een bewezen bovengrens voor de
+ * stintlengte, ook als de sessie minder toestaat. Voor een tankopdracht geldt
+ * die gelijkstelling niet; daar is het toegestane maximum de grens.
+ */
+export function stintCapacityLaps(
+  capacityLitres: number | null | undefined,
+  fuelPerLap: number | null | undefined,
+): number | null {
+  if (capacityLitres == null || !Number.isFinite(capacityLitres) || capacityLitres <= 0) return null;
+  if (fuelPerLap == null || !Number.isFinite(fuelPerLap) || fuelPerLap <= 0) return null;
+  return Math.floor(capacityLitres / fuelPerLap);
+}
+
 export function computePitWindow(input: PitWindowInput): PitWindow | null {
   const { lapsToFinish, lapsOnFuel, stintCapacityLaps, lapsCompleted } = input;
 

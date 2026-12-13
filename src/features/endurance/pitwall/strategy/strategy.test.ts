@@ -499,7 +499,14 @@ describe("rotation", () => {
 
 describe("gross pit visit is a benchmark, not the model transit", () => {
   it("does not add service to the gross server median", () => {
-    const advice = advise(basisSnapshot({ pitLaneSeconds: 62.4, tyreSeconds: 30, secondsPerLitre: 1 }));
+    const advice = advise(basisSnapshot({
+      pitLaneSeconds: 62.4,
+      tyreSeconds: 30,
+      secondsPerLitre: 1,
+      lapsToPitBox: 11,
+      sessionFuelLimitLitres: 100,
+      fuelFillStepLitres: 1,
+    }));
     expect(advice.pitLoss?.pitLane).toBeNull();
     expect(advice.pitLoss?.total).toBeNull();
   });
@@ -510,6 +517,9 @@ describe("gross pit visit is a benchmark, not the model transit", () => {
       serviceFreePitLaneSeconds: 40,
       tyreSeconds: 30,
       secondsPerLitre: 1,
+      lapsToPitBox: 11,
+      sessionFuelLimitLitres: 100,
+      fuelFillStepLitres: 1,
     }));
     expect(advice.pitLoss?.pitLane).toBe(40);
     const service = Math.max(advice.pitLoss?.fuel ?? 0, advice.pitLoss?.tyre ?? 0);

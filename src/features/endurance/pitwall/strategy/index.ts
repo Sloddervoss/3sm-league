@@ -5,6 +5,7 @@ export * from "./pitLoss";
 export * from "./pitService";
 export * from "./pitStops";
 export * from "./pitWindow";
+export * from "./stopProjection";
 export * from "./tyreModel";
 export * from "./rotation";
 export * from "./rotationSummary";
