@@ -114,14 +114,18 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
     Number.isFinite(input.averageLapSeconds) &&
     input.averageLapSeconds > 0
       ? input.averageLapSeconds
-      : averageLapSecondsFromLaps(input.lapTimeSamples ?? []);
+      : averageLapSecondsFromLaps(input.lapTimeSamples, v3?.timing?.bestLapTimeSeconds);
+
+  const lastLap = firstNumber(v3?.timing?.lastLapTimeSeconds);
+  const bestLap = firstNumber(v3?.timing?.bestLapTimeSeconds);
+  const slowLastLap = bestLap != null && bestLap > 0 && lastLap != null && lastLap > bestLap * 1.25;
 
   return {
     raceClockSeconds: firstNumber(v3?.session?.sessionTimeSeconds) ?? 0,
     lapsCompleted,
-    // An explicitly empty series means the last passage was excluded (e.g. pit).
-    currentLapSeconds: input.lapTimeSamples?.length === 0 || v3?.track?.onPitRoad === true
-      ? null : firstNumber(v3?.timing?.lastLapTimeSeconds) ?? null,
+    // Rejected evidence must not return through the last-lap fallback.
+    currentLapSeconds: slowLastLap || (input.lapTimeSamples != null && gemiddeldeRonde == null) || v3?.track?.onPitRoad === true
+      ? null : lastLap ?? null,
     // De klok die de connector zelf meestuurt is de enige bron die ook bij een
     // tijdrace zonder geplande duur bestaat.
     sessionTimeRemainingSeconds:

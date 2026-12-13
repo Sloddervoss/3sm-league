@@ -1,3 +1,4 @@
+import { representativeLapTimes } from "./strategy/fuelToFinish";
 /* Device-scope Pitwall adapters — DEV/staff "Pitwall Test" page.
  *
  * Maps a SimHub device's scoped telemetry (simhub_telemetry_latest.v3_normalized,
@@ -115,9 +116,5 @@ export function deviceLapTimes(data: {
     laps.set(row.lap, valid && (prior === undefined || prior === seconds) ? seconds : null);
   }
   const values = [...laps].sort(([a],[b]) => b-a).slice(0,20).flatMap(([,s]) => s == null ? [] : [s]);
-  // One lap, or two incompatible laps, cannot identify an in-lap.
-  const sorted = values.sort((a,b)=>a-b);
-  const centre = sorted[Math.floor((sorted.length-1)/2)];
-  const typical = sorted.filter(s => s >= centre * .8 && s <= centre * 1.25);
-  return typical.length >= 2 ? typical : [];
+  return representativeLapTimes(values, live?.timing?.bestLapTimeSeconds);
 }

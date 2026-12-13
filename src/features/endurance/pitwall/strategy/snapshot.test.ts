@@ -268,3 +268,9 @@ describe("fuelPerLapFromSamples", () => {
     expect(fuelPerLapFromSamples(undefined)).toEqual([]);
   });
 });
+it("does not revive a slow last lap when a session best contradicts it",()=>{
+ const snapshot=buildStrategySnapshot({strategy:null,v3:{...v3,timing:{lastLapTimeSeconds:364,bestLapTimeSeconds:89},
+   session:{sessionTimeRemainingSeconds:3600},fuel:{fuelLitres:50,fuelPerLapLitres:3}},nowMs:Date.parse(v3.capturedAt!)});
+ expect(advise(snapshot).lapsToFinish).toBeNull();
+ expect(advise(snapshot).decision).not.toBe("STAY_OUT");
+});

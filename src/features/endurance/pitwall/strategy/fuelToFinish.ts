@@ -49,25 +49,24 @@ const afronden = (waarde: number): number => Math.round(waarde * 100) / 100;
 const voldoende = (fuelLitres: number | null | undefined, litres: number): boolean | null =>
   typeof fuelLitres === "number" && Number.isFinite(fuelLitres) ? fuelLitres + 1e-9 >= litres : null;
 
-/**
- * Gemiddelde rondetijd uit gemeten rondetijden.
- *
- * Mediaan in plaats van gemiddelde: één pit- of uitloopronde van 363 s mag het
- * beeld niet bepalen. Rondes zonder bruikbare tijd tellen niet mee.
- */
+/** Filter before taking a median. A majority of pit laps must not define
+ * the reference. A session best is an exclusion bound, never a second lap. */
+export function representativeLapTimes(
+  lapSeconds: ReadonlyArray<number | null | undefined> | null | undefined,
+  sessionBest?: number | null,
+): number[] {
+  const sorted = (lapSeconds ?? []).filter(positief).sort((a,b) => a-b);
+  if (sorted.length < 2) return [];
+  const fastest = positief(sessionBest) ? Math.min(sorted[0], sessionBest) : sorted[0];
+  const consistent = sorted.filter(s => s <= fastest * 1.25);
+  return consistent.length >= 2 ? consistent : [];
+}
+
 export function averageLapSecondsFromLaps(
   lapSeconds: ReadonlyArray<number | null | undefined> | null | undefined,
+  sessionBest?: number | null,
 ): number | null {
-  if (!lapSeconds) return null;
-  const bruikbaar = lapSeconds.filter(positief);
-  if (bruikbaar.length === 0) return null;
-
-  // Relatief weren, niet absoluut: een in-lap van 363 s komt door een grens van
-  // 600 s heen en trekt de mediaan dan naar 399 s. De server gebruikt dezelfde
-  // regel (1,25 × de snelste ronde).
-  const snelste = Math.min(...bruikbaar);
-  const representatief = bruikbaar.filter((s) => s <= snelste * 1.25);
-  return median(representatief.length >= 2 ? representatief : bruikbaar);
+  return median(representativeLapTimes(lapSeconds, sessionBest));
 }
 
 export function estimateFuelToFinish(input: FuelToFinishInput): FuelToFinishEstimate {

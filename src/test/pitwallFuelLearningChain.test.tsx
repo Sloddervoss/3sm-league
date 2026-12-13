@@ -154,3 +154,10 @@ it.each([6,0,null])("rejects an unusable lap event %s instead of using a slow la
  expect(band()).not.toHaveTextContent("BLIJF BUITEN");
  expect(panel()).not.toHaveTextContent("Tot finish excl. reserve");
 });
+it("cannot clear a timed team finish on a majority of slow laps",async()=>{
+ mocks.fetch.mockImplementation(async()=>{const r=response();return {...r,timeline:[89,363,364].map((seconds,i)=>({event_type:"lap_completed",completed_laps:i+2,lap_time_from_deltas_s:seconds})),
+   v3_normalized:{...r.v3_normalized,timing:{completedLaps:4,lastLapTimeSeconds:364}}};});
+ mount();await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-per-lap","3"));
+ expect(band()).not.toHaveTextContent("BLIJF BUITEN");
+ expect(panel()).not.toHaveTextContent("Tot finish excl. reserve");
+});
