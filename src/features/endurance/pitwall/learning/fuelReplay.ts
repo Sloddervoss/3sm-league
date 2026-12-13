@@ -4,7 +4,7 @@ import {FUEL_FORECAST_LAP_OFFSET,qualifyFuelRevision,labelFuelForecast,
  type VisibleFuelRevision, type QualifiedFuelObservation, type ProspectiveFuelForecast} from "./fuelEvidence";
 
 /** Pinned identity of the pre-phase-2 engine (the c170943e advise() fuel path). Never caller-supplied. */
-export const OLD_ENGINE_VERSION = "c170943e";
+export const OLD_ENGINE_VERSION = "c170943eba5859e243c85997b0a3bf55b28725be";
 export const REPLAY_CANDIDATE_VERSION = "qualified-series-v2";
 
 const MIN_SERIES = 3;
@@ -31,8 +31,12 @@ export interface FuelReplayCase {
   context: string;
   /** Serialized [sessionUniqueId, sessionNumber], as fuelEvidence builds it. */
   session: string;
-  /** Optional conservative upper that the old engine had pinned at the cutoff. */
-  learnedUpper?: number;
+  /** Archived input to the normal team reader, not a result or a worker-derived prior. */
+  frame?: {
+    context:string; session:string; sourceLap:number; knownAt:number;
+    race_fuel_per_lap_litres?:number|null; fuel_per_lap_litres?:number|null;
+    fuelPerLapLitres?:number|null; learnedUpper?:number;
+  };
 }
 
 export type FuelReplayRefusal =
@@ -54,7 +58,7 @@ export interface IssuedFuelReplay {
   /** Phase 2 value: only the proven, contiguous, single-case series. */
   candidate: number;
   /** Frozen old-engine input, kept for audit. */
-  baselineInput: ReadonlyArray<number>;
+  baselineInput: Readonly<NonNullable<FuelReplayCase["frame"]>>;
   typical: number;
   revisions: ReadonlyArray<string>;
 }
@@ -135,23 +139,20 @@ function validCase(c: FuelReplayCase | null | undefined): c is FuelReplayCase {
   return !!c && finite(c.asOf) && Number.isSafeInteger(c.sourceLap) && c.sourceLap >= MIN_SERIES
     && uuid(c.id) && clean(c.owner) && clean(c.device) && Number.isSafeInteger(c.policyVersion)
     && c.policyVersion >= 1 && clean(c.context) && clean(c.session)
-    && (c.learnedUpper === undefined || plausible(c.learnedUpper));
+    ;
 }
 
-/**
- * Old engine at c170943e on the same case. Its real sample pool is team-wide,
- * so a driver handover still contributes earlier laps. The prior rule is the
- * c170943e one: a plausible connector value, otherwise a recent team value.
- * The revision envelope carries neither, and inventing one would be a free
- * baseline; with at least three proven samples the estimator uses measurement
- * anyway. `learnedUpper` mirrors advise()'s conservative max, nothing else.
- */
-function oldEngineValue(samples: number[], learnedUpper?: number): number | null {
-  const estimate = estimateFuelPerLap(samples, null);
-  let value: number | null = estimate.source === "measured" && plausible(estimate.perLap)
-    ? estimate.perLap : null;
-  if (learnedUpper !== undefined) value = Math.max(value ?? 0, learnedUpper);
-  return plausible(value) ? value : null;
+/** c170943e PitwallTab passed no raw lap series. Its snapshot first selected
+ * the race prior, then team, then connector. Never reconstruct this input
+ * from later worker observations, even if they look equivalent. */
+function oldEngineValue(c: FuelReplayCase): number | null {
+  const f=c.frame;
+  if (!f || f.context!==c.context || f.session!==c.session || f.sourceLap!==c.sourceLap ||
+    !finite(f.knownAt) || f.knownAt>c.asOf || (f.learnedUpper!==undefined && !plausible(f.learnedUpper))) return null;
+  const prior=[f.race_fuel_per_lap_litres,f.fuel_per_lap_litres,f.fuelPerLapLitres].find(finite);
+  if (prior!==undefined && !plausible(prior)) return null;
+  const value=estimateFuelPerLap([],prior ?? null).perLap;
+  return f.learnedUpper===undefined ? value : Math.max(value ?? 0,f.learnedUpper);
 }
 
 export function freezeFuelReplay(rows: ReadonlyArray<VisibleFuelRevision>, issue: FuelReplayCase): FuelReplayFreeze {
@@ -208,22 +209,8 @@ export function freezeFuelReplay(rows: ReadonlyArray<VisibleFuelRevision>, issue
   if (candidateEstimate.source !== "measured" || !plausible(candidateEstimate.perLap)
     || candidateEstimate.samples < MIN_SERIES) return refusedCase(key, "insufficient-series");
 
-  // Baseline: the old engine's own selection on the same case. It pools the
-  // team's laps regardless of driver/session and, like the old adapter, drops a
-  // lap number that was delivered with contradictory measurements.
-  const baselineLaps = new Map<number, QualifiedFuelObservation | null>();
-  for (const q of measured) {
-    if (baselineLaps.has(q.lap)) {
-      const prior = baselineLaps.get(q.lap);
-      if (prior && !sameMeasurement(prior, q)) baselineLaps.set(q.lap, null);
-      continue;
-    }
-    baselineLaps.set(q.lap, q);
-  }
-  const baselineSamples = [...baselineLaps.values()].filter((q): q is QualifiedFuelObservation => q !== null)
-    .sort((a, b) => b.lap - a.lap).slice(0, MAX_SERIES).map(q => q.usedLitres);
-  const baseline = oldEngineValue(baselineSamples, c.learnedUpper);
-  if (baseline == null) return refusedCase(key, "baseline-unavailable");
+  const baseline = oldEngineValue(c);
+  if (baseline == null || !c.frame || c.frame.knownAt < window.at(-1)!.endedAt) return refusedCase(key, "baseline-unavailable");
 
   const last = window.at(-1)!;
   const forecast: ProspectiveFuelForecast = {
@@ -235,7 +222,7 @@ export function freezeFuelReplay(rows: ReadonlyArray<VisibleFuelRevision>, issue
   return Object.freeze({
     status: "issued" as const, case: Object.freeze({ ...key }), forecast: Object.freeze(forecast),
     baselineVersion: OLD_ENGINE_VERSION, candidateVersion: REPLAY_CANDIDATE_VERSION,
-    baseline, candidate: candidateEstimate.perLap!, baselineInput: Object.freeze([...baselineSamples]),
+    baseline, candidate: Math.max(candidateEstimate.perLap, c.frame.learnedUpper ?? 0), baselineInput: Object.freeze({...c.frame}),
     typical, revisions: Object.freeze(window.map(q => q.revision)),
   });
 }
@@ -243,7 +230,7 @@ export function freezeFuelReplay(rows: ReadonlyArray<VisibleFuelRevision>, issue
 export function scoreFuelReplay(issued: FuelReplayFreeze, target: VisibleFuelRevision): FuelReplayAttempt {
   const base = { context: issued.case.context, session: issued.case.session, version: OLD_ENGINE_VERSION,
     id: issued.case.id };
-  if (issued.status !== "issued") return { ...base, status: "refused", reason: "no-forecast" };
+  if (issued.status !== "issued") return { ...base, status: "refused", reason: issued.reason };
   const label = qualifyFuelRevision(target);
   if (!label) return { ...base, status: "refused", reason: "target-not-qualified" };
   if (issued.revisions.includes(label.revision)) return { ...base, status: "refused", reason: "target-used-as-input" };

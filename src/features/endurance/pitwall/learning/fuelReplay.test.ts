@@ -34,7 +34,7 @@ function lap(n:number, o:LapOptions={}):VisibleFuelRevision {
         context:{carId:"car",trackId:42,trackConfig:"full",sessionUniqueId:session,sessionNumber:0},
         fuelQuality:{driverId:driver,driverChanged:false,resetOrTow:false,pitRoad:false,refuel:false,...o.flags}}}};
 }
-// A driver handover: the old team engine also sees the previous driver's laps.
+// A driver handover: prior comes from the archived reader.
 const handover=(tagBase=0)=>[
   lap(1,{used:2.6,driver:"oud",tag:tagBase+101}),lap(2,{used:2.6,driver:"oud",tag:tagBase+102}),
   lap(3,{used:2.6,driver:"oud",tag:tagBase+103}),lap(4,{used:2.6,driver:"oud",tag:tagBase+104}),
@@ -43,7 +43,8 @@ const handover=(tagBase=0)=>[
 ];
 const caseA=(over:Partial<FuelReplayCase>={}):FuelReplayCase=>({id:forecastId,asOf:t+9*90000+500,sourceLap:9,
   owner:ownerA,device:deviceA,policyVersion:1,context:contextOf(ownerA,deviceA,"12345"),
-  session:sessionOf(10),...over});
+  session:sessionOf(10),frame:{context:contextOf(ownerA,deviceA,"12345"),session:sessionOf(10),sourceLap:9,
+    knownAt:t+9*90000+200,race_fuel_per_lap_litres:2.6,fuel_per_lap_litres:2.8,fuelPerLapLitres:3.1},...over});
 
 it("computes the pinned old engine on the same case instead of a caller baseline",()=>{
   const rows=handover();const issued=freezeFuelReplay(rows,caseA());
@@ -51,14 +52,17 @@ it("computes the pinned old engine on the same case instead of a caller baseline
   if(issued.status!=="issued")return;
   expect(issued.forecast.targetLap).toBe(11); // N+2, never N+1
   expect(issued.candidate).toBe(3);
-  // c170943e pools the team's laps (both drivers), so its estimate is 2.6.
   expect(issued.baseline).toBeCloseTo(2.6, 10);
   expect(issued.baselineVersion).toBe(OLD_ENGINE_VERSION);
   expect(issued.candidateVersion).toBe(REPLAY_CANDIDATE_VERSION);
-  expect(issued.baselineInput).toHaveLength(9);
-  expect(issued.baselineInput.slice(0,4).every(v=>Math.abs(v-3)<1e-9)).toBe(true);
-  expect(issued.baselineInput.slice(4).every(v=>Math.abs(v-2.6)<1e-9)).toBe(true);
-  const upper=freezeFuelReplay(rows,caseA({learnedUpper:3.3}));
+  expect(issued.baselineInput).toEqual(caseA().frame);
+  const f=caseA().frame!;
+  for(const frame of [undefined,{...f,knownAt:caseA().asOf+1},{...f,session:"wrong"},{...f,context:"wrong"}]){
+    expect(freezeFuelReplay(rows,caseA({frame}))).toMatchObject({status:"refused",reason:"baseline-unavailable"});
+  }
+  expect(freezeFuelReplay(rows,caseA({frame:{...f,race_fuel_per_lap_litres:null}}))).toMatchObject({baseline:2.8});
+  expect(freezeFuelReplay(rows,caseA({frame:{...f,race_fuel_per_lap_litres:null,fuel_per_lap_litres:null}}))).toMatchObject({baseline:3.1});
+  const upper=freezeFuelReplay(rows,caseA({frame:{...f,learnedUpper:3.3}}));
   expect(upper.status==="issued"&&upper.baseline).toBe(3.3);
   rows[0].payload.fuel_end_litres=0;
   expect(issued.forecast.baselineSamples).toEqual([3,3,3,3]);
@@ -131,7 +135,8 @@ it("reports per combination and session, including refusals, without throwing on
     lap(4,{used:3.5,driver:"beta",owner:ownerB,device:deviceB,session:20,tag:804})];
   const caseB: FuelReplayCase={...caseA(),id:"f0000000-0000-4000-8000-000000000002",
     asOf:t+4*90000+500,sourceLap:4,owner:ownerB,device:deviceB,
-    context:contextOf(ownerB,deviceB,"beta"),session:sessionOf(20)};
+    context:contextOf(ownerB,deviceB,"beta"),session:sessionOf(20),frame:{context:contextOf(ownerB,deviceB,"beta"),
+      session:sessionOf(20),sourceLap:4,knownAt:t+360200,fuelPerLapLitres:3.5}};
   const caseC={...caseA(),id:"f0000000-0000-4000-8000-000000000003",
     context:contextOf(ownerA,deviceA,"gamma"),session:sessionOf(30)};
   attempts.push(scoreFuelReplay(freezeFuelReplay(teamB,caseB),lap(6,{used:3.5,driver:"beta",owner:ownerB,device:deviceB,session:20,tag:806})));
@@ -139,6 +144,7 @@ it("reports per combination and session, including refusals, without throwing on
   expect(emptyCase.status).toBe("refused");
   if(emptyCase.status==="refused")attempts.push(emptyCase);
   const report=reportFuelReplay(attempts);
+  if (process.env.PITWALL_REPLAY_REPORT === "1") process.stdout.write("SYNTHETIC_REPORT="+JSON.stringify(report)+"\n");
   expect(report.groups).toHaveLength(3);
   expect(report.groups[0]).toMatchObject({session:sessionOf(10),attempts:4,paired:1,refused:3,coverage:0.25,
     candidateUnder:0,baselineUnder:1,
