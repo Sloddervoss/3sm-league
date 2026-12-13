@@ -8,6 +8,7 @@
 
 import type { TyreAdvice, TyreSample } from "./tyreWear";
 import type { LapRange, TyreEstimate } from "./tyreGrade";
+import type { FinishHorizon, FinishPhase } from "./finish";
 
 export type Confidence = "high" | "medium" | "low" | "none";
 
@@ -259,13 +260,30 @@ export interface FuelToFinishInput {
   fuelLitres?: number | null;
   /** Tankinhoud in liters; bovengrens voor één tankbeurt. */
   tankCapacityLitres?: number | null;
+  /** De finish is echt bereikt; de race is voorbij. */
+  finished?: boolean;
+  /** Fase van de finish, uit de finishhorizon. */
+  phase?: FinishPhase;
+  /** Verdedigbaar bereik in rondes; low = vroegst, high = laatst. */
+  lapsRange?: LapRange | null;
+  /** Reserve in rondes; alleen voor het aparte getal inclusief reserve. */
+  reserveLaps?: number;
+  /** Er is geen geldige raceafstand; dat is een andere oorzaak dan een ontbrekende klok. */
+  noDistance?: boolean;
+  /** De klok is er wel, maar de rondetijd ontbreekt. */
+  noReferenceLap?: boolean;
+  /** Het getal is een bovengrens (de leider is onbekend). */
+  upperBound?: boolean;
 }
 
 export type FuelToFinishReason =
   | "ok"
   | "no_time_remaining"
   | "no_average_lap"
-  | "no_consumption";
+  | "no_consumption"
+  | "no_race_limit"
+  | "last_lap"
+  | "race_finished";
 
 export interface FuelToFinishEstimate {
   /** Rondes tot de finish, naar boven afgerond (de laatste halve ronde telt). */
@@ -279,6 +297,16 @@ export interface FuelToFinishEstimate {
   reasonCode: FuelToFinishReason;
   /** Eén zin die de UI letterlijk kan tonen. */
   reason: string;
+  /** Fase van de finish; ontbreekt bij handmatige fixtures. */
+  phase?: FinishPhase;
+  /** Bereik in rondes; null als er geen verdedigbaar bereik is. */
+  lapsRange?: LapRange | null;
+  /** Liters inclusief de reserve, als de motor die kent. */
+  litresWithReserve?: number | null;
+  /** Reserve in rondes waarmee `litresWithReserve` rekent. */
+  reserveLaps?: number;
+  /** Is de finish werkelijk bereikt? */
+  finished?: boolean;
 }
 
 export interface StrategySnapshot {
@@ -292,6 +320,20 @@ export interface StrategySnapshot {
    * zonder dit getal is er geen brandstof-tot-finish.
    */
   averageLapSeconds?: number | null;
+  /**
+   * Resterende raceafstand volgens de connector (`sessionLapsRemaining`).
+   * Leider-gebaseerd en daarom de finish voor iedereen, ook voor een auto die
+   * een ronde achterligt. null als de bron hem niet levert.
+   */
+  sessionLapsRemaining?: number | null;
+  /** Afgelegde rondes van de leider, uit de tegenstandersnapshot. */
+  leaderLapsCompleted?: number | null;
+  /** Voortgang van de leider in de huidige ronde (0..1). */
+  leaderLapDistancePct?: number | null;
+  /** Voortgang van deze auto in de huidige ronde (0..1). */
+  lapDistancePct?: number | null;
+  /** Sessiestatus uit het V3-contract; alleen de finishvlag bewijst een finish. */
+  sessionState?: string | null;
   fuelLitres: number | null;
   tankCapacityLitres: number | null;
   plannedLaps: number | null;
@@ -406,6 +448,12 @@ export interface Advice {
    * `reasonCode` waarom.
    */
   fuelToFinish?: FuelToFinishEstimate | null;
+  /**
+   * De ene finishhorizon waarop band, venster, brandstof, reserve en stops
+   * rusten. Null bij een handmatige fixture zonder finishgegevens; nooit een
+   * leeg object dat als meting leest.
+   */
+  finish?: FinishHorizon | null;
   /**
    * De stopprojectie voor de genoemde stop. Null bij "blijven buiten" of als er
    * geen stop is; nooit een leeg object dat als meting leest.

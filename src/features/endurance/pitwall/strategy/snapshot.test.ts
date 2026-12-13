@@ -181,6 +181,76 @@ describe("buildStrategySnapshot — tijdrace", () => {
   });
 });
 
+describe("buildStrategySnapshot — finishbronnen", () => {
+  it("leest de resterende raceafstand en de sessiestatus uit het contract", () => {
+    const snapshot = buildStrategySnapshot({
+      strategy: strategy(),
+      v3: {
+        capturedAt: "2026-10-24T14:00:01.000Z",
+        session: { sessionTimeRemainingSeconds: 900, sessionLapsRemaining: 7, sessionState: "racing" },
+      },
+      nowMs: Date.parse("2026-10-24T14:00:02.000Z"),
+    });
+
+    expect(snapshot.sessionLapsRemaining).toBe(7);
+    expect(snapshot.sessionState).toBe("racing");
+  });
+
+  it("neemt de positie van de leider uit de tegenstanderssnapshot", () => {
+    const snapshot = buildStrategySnapshot({
+      strategy: strategy(),
+      v3: {
+        capturedAt: "2026-10-24T14:00:01.000Z",
+        timing: { completedLaps: 90 },
+        track: { lapDistancePct: 0.2 },
+        position: { position: 4, gapToLeaderSeconds: 42 },
+        opponents: [
+          { id: "p1", position: 1, lap: 113, lapDistancePct: 0.4 },
+          { id: "me", position: 4, lap: 90, lapDistancePct: 0.2, isPlayer: true },
+        ],
+      },
+      nowMs: Date.parse("2026-10-24T14:00:02.000Z"),
+      plannedLaps: 120,
+    });
+
+    expect(snapshot.leaderLapsCompleted).toBe(113);
+    expect(snapshot.leaderLapDistancePct).toBe(0.4);
+    expect(snapshot.lapDistancePct).toBe(0.2);
+  });
+
+  it("gebruikt de eigen auto als leider als die op P1 staat", () => {
+    const snapshot = buildStrategySnapshot({
+      strategy: strategy(),
+      v3: {
+        capturedAt: "2026-10-24T14:00:01.000Z",
+        timing: { completedLaps: 90 },
+        track: { lapDistancePct: 0.2 },
+        position: { position: 1 },
+        opponents: [],
+      },
+      nowMs: Date.parse("2026-10-24T14:00:02.000Z"),
+    });
+
+    expect(snapshot.leaderLapsCompleted).toBe(90);
+    expect(snapshot.leaderLapDistancePct).toBe(0.2);
+  });
+
+  it("laat de finish onbekend zonder sessieklok in plaats van de duur te gebruiken", () => {
+    const advice = advise(
+      buildStrategySnapshot({
+        strategy: strategy(),
+        v3: { capturedAt: "2026-10-24T14:00:01.000Z", timing: { completedLaps: 23 } },
+        nowMs: Date.parse("2026-10-24T14:00:02.000Z"),
+        plannedDurationMinutes: 120,
+      }),
+    );
+
+    expect(advice.lapsToFinish).toBeNull();
+    expect(advice.finish!.reasonCode).toBe("no_clock");
+    expect(advice.decision).not.toBe("NO_ADVICE");
+  });
+});
+
 describe("fuelPerLapFromSamples", () => {
   it("houdt alleen echte metingen over", () => {
     const rijen = [

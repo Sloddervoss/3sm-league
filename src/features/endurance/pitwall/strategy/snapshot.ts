@@ -76,6 +76,30 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
 
   const resterendeSeconden = firstNumber(v3?.session?.sessionTimeRemainingSeconds);
 
+  /**
+   * De finishbronnen uit het V3-contract. De connector levert de resterende
+   * raceafstand (leider-gebaseerd); de tegenstanderssnapshot levert de positie
+   * van de leider. Geen van beide wordt afgeleid uit ruwe rondes of een
+   * persoonlijk leermodel: wat de bron niet zegt, blijft null.
+   */
+  const tegenstanders = Array.isArray(v3?.opponents) ? v3.opponents : [];
+  const leiderRij =
+    tegenstanders.find((rij) => rij.position === 1 && rij.connected !== false) ?? null;
+  const eigenPositie =
+    firstNumber(v3?.position?.position) ??
+    firstNumber(tegenstanders.find((rij) => rij.isPlayer)?.position);
+  const leiderIsSpeler = leiderRij == null ? eigenPositie === 1 : leiderRij.isPlayer === true;
+
+  const leaderLapsCompleted = leiderIsSpeler
+    ? lapsCompleted
+    : firstNumber(leiderRij?.lap);
+  const leaderLapDistancePct = leiderIsSpeler
+    ? firstNumber(v3?.track?.lapDistancePct)
+    : firstNumber(leiderRij?.lapDistancePct);
+
+  const sessionLapsRemaining = firstNumber(v3?.session?.sessionLapsRemaining);
+  const lapDistancePct = firstNumber(v3?.track?.lapDistancePct);
+
   // Voorkeur voor een aangeleverde gemiddelde rondetijd; anders de mediaan van
   // de gemeten rondetijden. Zonder beide blijft het null en rekent de motor
   // niets uit.
@@ -95,6 +119,13 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
     sessionTimeRemainingSeconds:
       resterendeSeconden != null && resterendeSeconden >= 0 ? resterendeSeconden : null,
     averageLapSeconds: gemiddeldeRonde,
+    sessionLapsRemaining:
+      sessionLapsRemaining != null && sessionLapsRemaining >= 0 ? sessionLapsRemaining : null,
+    leaderLapsCompleted,
+    leaderLapDistancePct,
+    lapDistancePct:
+      lapDistancePct != null && lapDistancePct >= 0 && lapDistancePct <= 1 ? lapDistancePct : null,
+    sessionState: typeof v3?.session?.sessionState === "string" ? v3.session.sessionState : null,
     fuelLitres: fuelLitres ?? null,
     tankCapacityLitres: tankCapacity ?? null,
     plannedLaps: input.plannedLaps ?? null,

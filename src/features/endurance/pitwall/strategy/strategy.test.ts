@@ -288,16 +288,21 @@ describe("advise", () => {
     expect(advies.reasonCode).toBe("no_consumption");
   });
 
-  it("rekent tijdraces om naar rondes als de duur bekend is", () => {
+  it("rekent de geplande duur niet als resterende tijd", () => {
     const advies = advise(
       basisSnapshot({
         plannedLaps: null,
         plannedDurationMinutes: 60,
-        raceClockSeconds: 1800, // half uur gereden, 90 s per ronde -> 20 rondes te gaan
+        raceClockSeconds: 1800, // half uur gereden, 90 s per ronde
         currentLapSeconds: 90,
       }),
     );
-    expect(advies.lapsToFinish).toBe(20);
+    // Zonder actuele sessieklok is de finish onbekend; de catalogusduur is
+    // geen resterende tijd. Het pitmoment uit de tank blijft wel staan.
+    expect(advies.lapsToFinish).toBeNull();
+    expect(advies.finish!.reasonCode).toBe("no_clock");
+    expect(advies.decision).not.toBe("NO_ADVICE");
+    expect(advies.lapsUntilPit).not.toBeNull();
   });
 
   describe("met een gemeten bandenreeks", () => {
@@ -399,12 +404,14 @@ describe("advise — tijdrace zonder geplande rondes", () => {
     expect(advies.fuelToFinish!.litres).toBeCloseTo(36 * advies.fuel.perLap!, 2);
   });
 
-  it("valt terug op de geplande duur als de klok ontbreekt", () => {
+  it("gebruikt de geplande duur niet als de klok ontbreekt", () => {
     const advies = advise(
       tijdrace({ sessionTimeRemainingSeconds: null, plannedDurationMinutes: 120, raceClockSeconds: 3600 }),
     );
-    expect(advies.fuelToFinish!.reasonCode).toBe("ok");
-    expect(advies.fuelToFinish!.lapsRemaining).toBe(40); // 3600 s resterend
+    expect(advies.fuelToFinish!.reasonCode).toBe("no_time_remaining");
+    expect(advies.fuelToFinish!.litres).toBeNull();
+    expect(advies.lapsToFinish).toBeNull();
+    expect(advies.finish!.reasonCode).toBe("no_clock");
   });
 
   it("geeft geen liters als de rondetijd ontbreekt, en zegt waarom", () => {
@@ -416,7 +423,11 @@ describe("advise — tijdrace zonder geplande rondes", () => {
 
   it("geeft geen liters als de klok ontbreekt", () => {
     const advies = advise(
-      tijdrace({ sessionTimeRemainingSeconds: null, plannedDurationMinutes: null, currentLapSeconds: 90 }),
+      tijdrace({
+        sessionTimeRemainingSeconds: null,
+        plannedDurationMinutes: 120, // een tijdrace, maar zonder actuele klok
+        currentLapSeconds: 90,
+      }),
     );
     expect(advies.fuelToFinish!.litres).toBeNull();
     expect(advies.fuelToFinish!.reasonCode).toBe("no_time_remaining");
@@ -439,6 +450,101 @@ describe("advise — tijdrace zonder geplande rondes", () => {
   });
 });
 
+describe("advise — finishbeslissing", () => {
+  it("neemt de leider als finish voor een auto die een ronde achterligt", () => {
+    // 120 rondes, eigen auto op 90, leider op 113: nog 7 rondes, niet 30.
+    const advies = advise(
+      basisSnapshot({
+        plannedLaps: 120,
+        lapsCompleted: 90,
+        sessionLapsRemaining: 7,
+        fuelLitres: 30,
+        currentLapSeconds: 95,
+      }),
+    );
+
+    expect(advies.lapsToFinish).toBe(7);
+    expect(advies.fuelToFinish!.lapsRemaining).toBe(7);
+    expect(advies.finish!.basis).toBe("distance");
+    expect(advies.decision).toBe("STAY_OUT");
+  });
+
+  it("telt bij een klok op nul de laatste ronde nog", () => {
+    const advies = advise(
+      basisSnapshot({
+        plannedLaps: null,
+        plannedDurationMinutes: null,
+        sessionTimeRemainingSeconds: 0,
+        currentLapSeconds: 90,
+        lapDistancePct: 0.25,
+        fuelLitres: 40,
+      }),
+    );
+
+    expect(advies.lapsToFinish).toBe(1);
+    expect(advies.fuelToFinish!.phase).toBe("last_lap");
+    expect(advies.fuelToFinish!.litres).toBeGreaterThan(0);
+    expect(advies.decision).toBe("STAY_OUT");
+  });
+
+  it("geeft na de finishvlag geen brandstofadvies meer", () => {
+    const advies = advise(
+      basisSnapshot({
+        plannedLaps: 40,
+        lapsCompleted: 40,
+        sessionState: "checkered",
+        sessionTimeRemainingSeconds: 0,
+      }),
+    );
+
+    expect(advies.decision).toBe("NO_ADVICE");
+    expect(advies.reasonCode).toBe("race_finished");
+    expect(advies.finish!.finished).toBe(true);
+    expect(advies.fuelToFinish!.litres).toBe(0);
+    expect(advies.fuelToFinish!.sufficient).toBe(true);
+  });
+
+  it("laat een geldig pitmoment staan als alleen de finish onbekend is", () => {
+    const advies = advise(
+      basisSnapshot({
+        plannedLaps: null,
+        sessionLapsRemaining: null,
+        sessionTimeRemainingSeconds: null,
+        plannedDurationMinutes: null,
+      }),
+    );
+
+    expect(advies.finish!.reasonCode).toBe("no_distance");
+    expect(advies.lapsToFinish).toBeNull();
+    expect(advies.fuelToFinish!.litres).toBeNull();
+    expect(advies.decision).toBe("PIT_IN_LAPS");
+    expect(advies.lapsUntilPit).not.toBeNull();
+  });
+
+  it("gebruikt één horizon voor band, venster, brandstof en stops", () => {
+    const advies = advise(
+      basisSnapshot({ plannedLaps: 100, lapsCompleted: 10, lapDistancePct: 0, fuelLitres: 80 }),
+    );
+
+    expect(advies.finish!.laps).toBe(90);
+    expect(advies.lapsToFinish).toBe(advies.finish!.laps);
+    expect(advies.fuelToFinish!.lapsRemaining).toBe(advies.finish!.laps);
+    expect(advies.fuelToFinish!.lapsRange).toEqual(advies.finish!.range);
+    expect(advies.window!.stopsRequired).toBe(advies.finish!.stopsRequired);
+  });
+
+  it("laat een persoonlijk leermodel de finish niet verplaatsen", () => {
+    const zonder = advise(basisSnapshot({ plannedLaps: 100, lapsCompleted: 10, lapDistancePct: 0 }));
+    const met = advise(
+      basisSnapshot({ plannedLaps: 100, lapsCompleted: 10, lapDistancePct: 0, learnedFuelUpper: 4.5 }),
+    );
+
+    expect(met.finish!.laps).toBe(zonder.finish!.laps);
+    expect(met.fuelToFinish!.lapsRemaining).toBe(zonder.fuelToFinish!.lapsRemaining);
+    expect(met.finish!.basis).toBe(zonder.finish!.basis);
+  });
+});
+
 describe("remainingSessionSeconds", () => {
   it("kiest de klok boven de geplande duur", () => {
     expect(
@@ -446,12 +552,12 @@ describe("remainingSessionSeconds", () => {
     ).toBe(900);
   });
 
-  it("rekent de geplande duur terug als de klok ontbreekt", () => {
+  it("gebruikt de geplande duur niet als de klok ontbreekt", () => {
     expect(
       remainingSessionSeconds(
         basisSnapshot({ sessionTimeRemainingSeconds: null, plannedDurationMinutes: 60, raceClockSeconds: 1800 }),
       ),
-    ).toBe(1800);
+    ).toBeNull();
   });
 
   it("geeft null zonder klok en zonder duur", () => {

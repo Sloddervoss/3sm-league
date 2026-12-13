@@ -1,4 +1,5 @@
 import { estimateFuelToFinish } from "./fuelToFinish";
+import { resolveFinishHorizon, type FinishHorizonInput } from "./finish";
 import {
   estimateFuelPerLap,
   lapsOnFuel as computeLapsOnFuel,
@@ -55,21 +56,14 @@ function confidenceFor(snapshot: StrategySnapshot, samples: number, sigma: numbe
 /**
  * Resterende sessietijd in seconden.
  *
- * Eerst de klok die de connector zelf meestuurt. Pas als die ontbreekt, de
- * geplande duur min de verstreken tijd. Zo werkt een tijdrace ook als het event
- * geen duur in de catalogus heeft: `sessionLapsRemaining` is daar leeg, maar de
- * klok is er wel.
+ * Alleen de klok die de connector zelf meestuurt. De geplande duur is geen
+ * resterende tijd: een sessie kan worden verlengd of ingekort, en uit een
+ * catalogusduur afgeleide "resterende" tijd is een aanname, geen meting. Nul is
+ * een echte meting (de klok is op); null betekent onbekend.
  */
 export function remainingSessionSeconds(snapshot: StrategySnapshot): number | null {
   const direct = snapshot.sessionTimeRemainingSeconds;
-  if (typeof direct === "number" && Number.isFinite(direct) && direct >= 0) return direct;
-
-  const { plannedDurationMinutes, raceClockSeconds } = snapshot;
-  if (plannedDurationMinutes != null && plannedDurationMinutes > 0 && Number.isFinite(raceClockSeconds)) {
-    const resterend = plannedDurationMinutes * 60 - raceClockSeconds;
-    return resterend > 0 ? resterend : 0;
-  }
-  return null;
+  return typeof direct === "number" && Number.isFinite(direct) && direct >= 0 ? direct : null;
 }
 
 /** Rondetijd waarmee de resterende tijd naar rondes gaat: gemiddelde, anders de laatste ronde. */
@@ -81,18 +75,25 @@ export function referenceLapSeconds(snapshot: StrategySnapshot): number | null {
     : null;
 }
 
-/** Resterende rondes tot de finish, of null als de afstand onbekend is. */
-export function lapsToFinish(snapshot: StrategySnapshot): number | null {
-  const { plannedLaps, lapsCompleted } = snapshot;
-  if (plannedLaps != null && plannedLaps > 0) {
-    return Math.max(0, plannedLaps - lapsCompleted);
-  }
+/** De invoer van de ene finishhorizon, uit de momentopname. */
+function finishHorizonInput(snapshot: StrategySnapshot): FinishHorizonInput {
+  return {
+    sessionTimeRemainingSeconds: snapshot.sessionTimeRemainingSeconds ?? null,
+    sessionLapsRemaining: snapshot.sessionLapsRemaining ?? null,
+    plannedLaps: snapshot.plannedLaps,
+    lapsCompleted: snapshot.lapsCompleted,
+    leaderLapsCompleted: snapshot.leaderLapsCompleted ?? null,
+    leaderLapDistancePct: snapshot.leaderLapDistancePct ?? null,
+    lapDistancePct: snapshot.lapDistancePct ?? null,
+    sessionState: snapshot.sessionState ?? null,
+    plannedDurationMinutes: snapshot.plannedDurationMinutes,
+    averageLapSeconds: referenceLapSeconds(snapshot),
+  };
+}
 
-  const resterend = remainingSessionSeconds(snapshot);
-  const rondetijd = referenceLapSeconds(snapshot);
-  if (resterend == null || resterend <= 0 || rondetijd == null) return resterend === 0 ? 0 : null;
-  // Naar boven afronden: de laatste halve ronde telt ook.
-  return Math.ceil(resterend / rondetijd);
+/** Resterende rondes tot de finish, of null als de finish onbekend is. */
+export function lapsToFinish(snapshot: StrategySnapshot): number | null {
+  return resolveFinishHorizon(finishHorizonInput(snapshot)).laps;
 }
 
 export interface BindingInput {
@@ -154,6 +155,7 @@ export function withoutLiveTelemetry(advice: Advice, reason = "Geen actuele tele
     tyreEstimate: null,
     inBox: null,
     stopProjection: null,
+    finish: null,
   };
 }
 
@@ -171,8 +173,33 @@ export function advise(snapshot: StrategySnapshot): Advice {
       ? snapshot.fuelPriorSource ?? "prior" : measuredFuel.source,
   };
   const perLap = fuel.perLap;
-  const resterend = lapsToFinish(snapshot);
   const voorraad = computeLapsOnFuel(snapshot.fuelLitres, perLap, reserve);
+
+  // De stintlengte deelt dezelfde deling als de stopprojectie. Voor de planning
+  // mag de fysieke tank als bovengrens gelden; voor een tankopdracht geldt dat
+  // niet en is alleen het toegestane maximum genoeg.
+  const stintCapaciteit = stintCapacityLaps(
+    snapshot.sessionFuelLimitLitres ?? snapshot.tankCapacityLitres,
+    perLap,
+  );
+
+  /**
+   * Eén horizon voor alles wat van de finish afhangt. Band, pitwindow,
+   * brandstof tot de finish, reserve en het aantal stops lezen hier hetzelfde
+   * getal; niemand rekent de finish opnieuw uit. Het verbruik en de tank zijn
+   * alleen invoer voor de afgeleide liters, nooit voor de afstand zelf: een
+   * persoonlijk leermodel mag de finish niet verplaatsen.
+   */
+  const finish = resolveFinishHorizon({
+    ...finishHorizonInput(snapshot),
+    fuelPerLap: perLap,
+    fuelLitres: snapshot.fuelLitres,
+    reserveLaps: reserve,
+    lapsOnFuel: voorraad,
+    stintCapacityLaps: stintCapaciteit,
+  });
+  const resterend = finish.laps;
+
   const tyreSamples = snapshot.tyreSamples ?? [];
 
   /**
@@ -202,22 +229,20 @@ export function advise(snapshot: StrategySnapshot): Advice {
     tyreEstimate.grade === "A" || tyreEstimate.grade === "B" ? tyreEstimate.lapsToThreshold : null;
   const tyreLaps = tyreLapsRaw == null ? null : Math.max(0, Math.floor(tyreLapsRaw));
 
-  // Dezelfde invoer, maar dan in tijd: dit is het getal dat een tijdrace wél
-  // kan geven terwijl `session_laps_remaining` leeg blijft.
-  // Loopt de race op afstand, dan is de finish het aantal geplande rondes min
-  // wat er al gereden is. Anders blijft de klok de bron.
-  const rondesTotFinish =
-    snapshot.plannedLaps != null && snapshot.lapsCompleted != null
-      ? Math.max(0, snapshot.plannedLaps - snapshot.lapsCompleted)
-      : null;
-
   const brandstofTotFinish = estimateFuelToFinish({
-    lapsRemaining: rondesTotFinish,
-    remainingSeconds: remainingSessionSeconds(snapshot),
+    lapsRemaining: finish.exactLaps,
+    remainingSeconds: null,
     averageLapSeconds: referenceLapSeconds(snapshot),
     fuelPerLap: perLap,
     fuelLitres: snapshot.fuelLitres,
     tankCapacityLitres: snapshot.tankCapacityLitres,
+    finished: finish.finished,
+    phase: finish.phase,
+    lapsRange: finish.range,
+    reserveLaps: reserve,
+    noDistance: finish.reasonCode === "no_distance",
+    noReferenceLap: finish.reasonCode === "no_reference_lap",
+    upperBound: finish.reasonCode === "no_leader",
   });
 
   /** Geen bandenadvies, met de reden die de band letterlijk toont. */
@@ -256,6 +281,7 @@ export function advise(snapshot: StrategySnapshot): Advice {
     lapsToFinish: resterend,
     lapsCompleted: snapshot.lapsCompleted,
     fuelToFinish: brandstofTotFinish,
+    finish,
     tyres,
     binding: null,
     tyreFuel: null,
@@ -284,13 +310,17 @@ export function advise(snapshot: StrategySnapshot): Advice {
     return leeg("no_consumption", "Nog geen betrouwbaar verbruik per ronde gemeten.");
   }
 
-  // De stintlengte deelt dezelfde deling als de stopprojectie. Voor de planning
-  // mag de fysieke tank als bovengrens gelden; voor een tankopdracht geldt dat
-  // niet en is alleen het toegestane maximum genoeg.
-  const stintCapaciteit = stintCapacityLaps(
-    snapshot.sessionFuelLimitLitres ?? snapshot.tankCapacityLitres,
-    perLap,
-  );
+  // De finish is echt bereikt: geen tank- of bandenadvies meer. Dit is het
+  // enige pad dat nul liters mag zeggen, en het rust op een direct
+  // contractsignaal (finishvlag of voltooide raceafstand).
+  if (finish.finished) {
+    return leeg(
+      "race_finished",
+      finish.reason,
+      "none",
+      geenBandAdvies("race_finished", "De race is gefinisht; er is geen bandenadvies meer nodig."),
+    );
+  }
 
   const window = computePitWindow({
     lapsToFinish: resterend,
@@ -375,6 +405,7 @@ export function advise(snapshot: StrategySnapshot): Advice {
     confidence,
     fuelToAddLitres: stopProjection.fuelToAddLitres,
     fuelToFinish: brandstofTotFinish,
+    finish,
     inBox,
     stopProjection,
   } as const;
