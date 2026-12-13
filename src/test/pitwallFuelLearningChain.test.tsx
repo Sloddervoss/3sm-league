@@ -72,20 +72,39 @@ describe("normal endurance pitwall learning chain",()=>{
  it("isolates comparisons, repeated deliveries and driver handoff across both real panels",async()=>{
   let driver="12345";
   let rate=3;
+  let historic=2.9;
+  const start=Date.now()-500000;
   mocks.fetch.mockImplementation(async()=>{
     const r=response();r.v3_normalized.identity.currentDriverId=driver;
     r.v3_normalized.fuel.fuelPerLapLitres=rate;
-    return {...r, fuel_samples:[{lap:4,used:9.9,lap_time:180},{lap:3,used:2.9},{lap:3,used:2.9}]};
+    const sample=(lap:number,used:number)=>({lap,used,lap_time:90,captured_at:new Date(start+lap*90000).toISOString()});
+    return {...r, fuel_samples:[sample(4,9.9),sample(3,historic),sample(3,historic),sample(2,historic),sample(1,historic)]};
   });
   mocks.learning.mockImplementation(async()=>envelope());mount();
   await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-per-lap","3.3"));
   const refresh=()=>client.invalidateQueries({queryKey:["pitwall","rpc"]});
   await refresh();expect(panel()).toHaveTextContent("3.300 L/ronde");
+  expect(panel()).not.toHaveTextContent("9.90");
+  expect(panel()).toHaveTextContent("Teamhistorie · alleen vergelijking: 3 rondes · 2.900 L/ronde");
+  expect(panel()).toHaveTextContent("fuel-known-v1");
+  historic=2.7;await refresh();
+  await waitFor(()=>expect(panel()).toHaveTextContent("3 rondes · 2.700 L/ronde"));
+  expect(band()).toHaveAttribute("data-fuel-per-lap","3.3");
+  expect(panel()).toHaveTextContent("3.300 L/ronde");
   driver="23456";await refresh();
   await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-source","connector"));
   expect(panel()).toHaveTextContent("3.000 L/ronde");
+  expect(panel()).not.toHaveTextContent("fuel-known-v1");
+  expect(panel()).toHaveTextContent("0 eigen rondes · spreiding onbekend");
   rate=3.6;await refresh();
   await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-per-lap","3.6"));
   expect(panel()).toHaveTextContent("3.600 L/ronde");
+ });
+ it("never turns unscoped history or a zero remaining counter into a finish decision",async()=>{
+  mocks.fetch.mockImplementation(async()=>({...response(),strategy:{last_completed_laps:5,session_laps_remaining:0},
+    fuel_samples:[{lap:1,used:9.9},{lap:2,used:9.9},{lap:3,used:9.9}]}));
+  mount();await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-per-lap","3"));
+  expect(panel()).not.toHaveTextContent("9.90");
+  expect(panel()).toHaveTextContent("Voorlopige schatting");
  });
 });

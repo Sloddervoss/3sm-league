@@ -1,3 +1,4 @@
+import { estimateFuelPerLap, median, madSigma } from "./fuelModel";
 /**
  * Vier brandstofschattingen naast elkaar, zoals iRacing's eigen fuel-calculator
  * ze toont: een schatting, het gemiddelde van de laatste vijf, en het hoogste en
@@ -120,4 +121,35 @@ export function fitsInOneStop(variant: FuelVariant, tankCapacityLitres: number |
   if (variant.toAddLitres <= 0) return true;
   if (typeof tankCapacityLitres !== "number" || !Number.isFinite(tankCapacityLitres) || tankCapacityLitres <= 0) return null;
   return variant.toAddLitres <= tankCapacityLitres;
+}
+/** Team-only descriptive statistics. Never use as driver-specific evidence.
+ * Require a coherent timed sequence before displaying any extremes. */
+export function teamFuelComparison(rows: readonly FuelSample[] | null | undefined, completed: number | undefined, asOf: number) {
+  if (!Array.isArray(rows) || !Number.isSafeInteger(completed) || !Number.isFinite(asOf)) return [];
+  const timed = new Map<number, FuelSample>();
+  for (const row of rows) if (row && row.lap <= completed! && typeof row.captured_at === "string" &&
+    Date.parse(row.captured_at) <= asOf && typeof row.lap_time === "number" && Number.isFinite(row.lap_time) && row.lap_time > 0) {
+    timed.set(row.lap, row);
+  }
+  const unique = usableFuelSamples(rows).filter(r => timed.has(r.lap));
+  const typical = median(unique.map(r => timed.get(r.lap)!.lap_time!));
+  if (!typical || unique.length < 3) return [];
+  const contiguous: typeof unique = [];
+  for (const row of unique) {
+    const sample = timed.get(row.lap)!;
+    const newer = contiguous.at(-1);
+    if (newer) {
+      const next = timed.get(newer.lap)!;
+      const interval = (Date.parse(next.captured_at!) - Date.parse(sample.captured_at!))/1000;
+      if (newer.lap !== row.lap + 1 || Math.abs(interval - next.lap_time!) > 2) break;
+    }
+    if (sample.lap_time! < typical * .8 || sample.lap_time! > typical * 1.25) break;
+    contiguous.push(row);
+  }
+  const values = contiguous.map(r => r.used);
+  const centre = median(values);
+  if (centre == null) return [];
+  const band = Math.max(.05, 3 * (madSigma(values) ?? 0));
+  const filtered = contiguous.filter(r => Math.abs(r.used - centre) <= band);
+  return estimateFuelPerLap(filtered.map(r => r.used)).source === "measured" ? filtered : [];
 }

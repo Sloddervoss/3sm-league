@@ -1,3 +1,4 @@
+import { teamFuelComparison } from "./strategy/fuelVariants";
 import { useTelemetryState } from "./telemetryState";
 import { useState, useMemo, useRef, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -339,8 +340,9 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
     isLive,
     tyreEstimate,
     learnedFuelUpper: learnedFuel?.upper ?? null,
+    learnedFuelVersion: learnedFuel?.modelVersion ?? null,
     // No stint, driver or interval evidence in this RPC. Comparisons only.
-    fuelSamples: isLive && Array.isArray(rpcData?.fuel_samples) ? rpcData.fuel_samples : [],
+    fuelSamples: isLive ? teamFuelComparison(rpcData?.fuel_samples, v3?.timing?.completedLaps, Date.parse(v3?.capturedAt ?? "")) : [],
     pitStopMeasurement,
     pitLaneSeconds: pitStopMeasurement.pitLaneSeconds,
   };

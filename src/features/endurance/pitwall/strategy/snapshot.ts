@@ -29,6 +29,7 @@ export interface SnapshotInput {
   /** Verbruik per ronde uit eerdere rondes, indien beschikbaar. */
   fuelPerLapSamples?: number[];
   /** Validated authorised learning upper bound. Never lowers the measured safety baseline. */
+  learnedFuelVersion?: string | null;
   learnedFuelUpper?: number | null;
   /** Gemeten rondetijden; de mediaan daarvan is de gemiddelde rondetijd. */
   lapTimeSamples?: number[];
@@ -133,6 +134,7 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
     fuelPerLapSamples: input.fuelPerLapSamples ?? [],
     fuelPerLapPrior: prior,
     fuelPriorSource: prior == null ? undefined : plausible(connector) ? "connector" : "team",
+    ...(input.learnedFuelVersion ? { learnedFuelVersion: input.learnedFuelVersion } : {}),
     ...(input.learnedFuelUpper != null ? { learnedFuelUpper: input.learnedFuelUpper } : {}),
     sampleAgeSeconds:
       laatsteMeting == null ? Number.POSITIVE_INFINITY : Math.max(0, (nowMs - laatsteMeting) / 1000),

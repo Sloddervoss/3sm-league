@@ -169,6 +169,7 @@ export function advise(snapshot: StrategySnapshot): Advice {
     : measuredFuel;
   const fuel: Advice["fuel"] = {
     ...adjusted, reserveLaps: reserve, tankLitres: snapshot.fuelLitres,
+    modelVersion: adjusted.perLap !== measuredFuel.perLap ? snapshot.learnedFuelVersion ?? undefined : undefined,
     basis: adjusted.perLap !== measuredFuel.perLap ? "learned" : measuredFuel.source === "prior"
       ? snapshot.fuelPriorSource ?? "prior" : measuredFuel.source,
   };

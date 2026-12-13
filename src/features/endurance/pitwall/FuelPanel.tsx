@@ -1,3 +1,4 @@
+import { estimateFuelPerLap } from "./strategy/fuelModel";
 import { Fuel } from "lucide-react";
 import type { Advice, PitWindow } from "./strategy/types";
 import { finiteNonNegative } from "./elementPresentation";
@@ -65,7 +66,9 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
   // Vier schattingen naast elkaar. EST komt uit de rekenkern, de rest uit de
   // gemeten reeks; zonder monsters blijven die leeg in plaats van verzonnen.
   const variants = fuelVariants({ samples: fuelSamples, estPerLap: perLap, fuelLitres: fuel, lapsToFinish, tankCapacityLitres });
-  const history = usableFuelSamples(fuelSamples).slice(0, 3);
+  const comparisons = usableFuelSamples(fuelSamples);
+  const teamEstimate = estimateFuelPerLap(comparisons.map(row => row.used));
+  const history = comparisons.slice(0, 3);
 
   if (isInsufficient && fuel == null) {
     return (
@@ -150,7 +153,9 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
 
       {history.length > 0 && (
         <p className="mt-1 text-[11px] text-slate-500" data-pitwall-fuel-history="true">
-          Teamhistorie · alleen vergelijking: {history.map((sample) => `R${sample.lap} ${sample.used.toFixed(2)} L`).join(" · ")}
+          Teamhistorie · alleen vergelijking: {teamEstimate.perLap != null && teamEstimate.sigma != null &&
+            `${teamEstimate.samples} rondes · ${teamEstimate.perLap.toFixed(3)} L/ronde · spreiding ${teamEstimate.sigma.toFixed(3)} L/ronde · `}
+          {history.map((sample) => `R${sample.lap} ${sample.used.toFixed(2)} L`).join(" · ")}
         </p>
       )}
 
@@ -182,8 +187,8 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
       <p className={`mt-1 text-[11px] ${isLowSample ? "text-amber-300/90" : "text-slate-500"}`} data-pitwall-fuel-basis="true">
         {isInsufficient
           ? advice ? "Alleen tankinhoud; nog geen betrouwbaar verbruik of bereik." : "Alleen tankinhoud; verbruik en bereik vereisen een gebonden race."
-          : advice?.fuel.basis === "learned" ? "Persoonlijke bovengrens · voorzichtigere schatting"
-          : advice?.fuel.source === "prior" ? `Voorlopige schatting · ${advice.fuel.basis === "connector" ? "connector" : advice.fuel.basis === "team" ? "teamverbruik" : "startwaarde"} · geen eigen meetreeks`
+          : advice?.fuel.basis === "learned" ? `Persoonlijke bovengrens · ${advice.fuel.modelVersion ?? "voorzichtigere schatting"}`
+          : advice?.fuel.source === "prior" ? `Voorlopige schatting · ${advice.fuel.basis === "connector" ? "connector" : advice.fuel.basis === "team" ? "teamverbruik" : "startwaarde"} · geen eigen meetreeks · 0 eigen rondes · spreiding onbekend`
           : `Meetbasis: ${samples} geldige samples${isLowSample ? " — weinig data" : ""}`}
         {!isInsufficient && advice?.fuel.source === "measured" && advice.fuel.sigma != null && ` · spreiding ${advice.fuel.sigma.toFixed(3)} L/ronde`}
       </p>

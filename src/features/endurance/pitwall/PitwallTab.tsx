@@ -184,9 +184,10 @@ export const PitwallTab = ({ event }: Props) => {
     strategy,
     v3: isDemo || !isLive ? null : real.v3 ?? null,
     tyreEstimate: isDemo ? null : real.tyreEstimate,
+    learnedFuelVersion: isDemo ? null : real.learnedFuelVersion,
     learnedFuelUpper: isDemo ? null : real.learnedFuelUpper,
     plannedLaps:
-      strategy?.session_laps_remaining != null && strategy?.last_completed_laps != null
+      strategy?.session_laps_remaining != null && strategy.session_laps_remaining > 0 && strategy.last_completed_laps != null
         ? strategy.session_laps_remaining + strategy.last_completed_laps
         : null,
   });

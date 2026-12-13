@@ -22,6 +22,7 @@ export interface PitwallStrategyInput {
   pitLaneSeconds?: number | null;
   secondsPerLitre?: number | null;
   tyreSeconds?: number | null;
+  learnedFuelVersion?: string | null;
   learnedFuelUpper?: number | null;
   /** Bandenslijtage per ronde uit de server, als die er al is. */
   tyreSamples?: TyreSample[];
@@ -69,6 +70,7 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
         tyreSeconds,
         tyreSamples: samples,
         tyreEstimate: tyreEstimate ?? null,
+        learnedFuelVersion: input.learnedFuelVersion,
         learnedFuelUpper,
       }),
     );
@@ -84,6 +86,7 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
     tyreEstimate,
     nowMs,
     learnedFuelUpper,
+    input.learnedFuelVersion,
     recorderKey,
   ]);
 }

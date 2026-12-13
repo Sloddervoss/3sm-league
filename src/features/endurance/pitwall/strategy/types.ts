@@ -18,6 +18,7 @@ export type Decision = "STAY_OUT" | "PIT_THIS_LAP" | "PIT_IN_LAPS" | "NO_ADVICE"
 export type FuelBasis = "connector" | "team" | "prior" | "measured" | "learned" | "none";
 export interface FuelEstimate {
   basis?: FuelBasis;
+  modelVersion?: string;
   tankLitres?: number | null;
   reserveLaps?: number;
   /** Liter per ronde, pessimistisch (mediaan + 2σ/√n). */
@@ -341,6 +342,7 @@ export interface StrategySnapshot {
   /** Gemeten verbruik per ronde, één waarde per afgeronde ronde. */
   fuelPerLapSamples: number[];
   /** Validated learning upper bound; absent preserves the old fuel estimator. */
+  learnedFuelVersion?: string | null;
   learnedFuelUpper?: number | null;
   /** Waarde uit de vorige sessie of het vorige event, als startpunt. */
   fuelPerLapPrior: number | null;
