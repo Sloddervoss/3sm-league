@@ -67,11 +67,12 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
   const lapsCompleted =
     firstNumber(v3?.timing?.completedLaps, strategy?.last_completed_laps) ?? 0;
 
-  const prior = firstNumber(
-    strategy?.race_fuel_per_lap_litres,
-    strategy?.fuel_per_lap_litres,
-    v3?.fuel?.fuelPerLapLitres,
-  );
+  // A run-wide average is descriptive only, not a current driver measurement.
+  const plausible = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0.2 && v <= 15;
+  const connector = v3?.fuel?.fuelPerLapLitres;
+  const team = strategy?.fuel_per_lap_litres;
+  const recentTeam = !v3 || (Number.isFinite(capturedAt) && Math.abs(capturedAt - updatedAt) < 10000);
+  const prior = plausible(connector) ? connector : recentTeam && plausible(team) ? team : null;
 
   const resterendeSeconden = firstNumber(v3?.session?.sessionTimeRemainingSeconds);
 
@@ -99,7 +100,8 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
     plannedLaps: input.plannedLaps ?? null,
     plannedDurationMinutes: input.plannedDurationMinutes ?? null,
     fuelPerLapSamples: input.fuelPerLapSamples ?? [],
-    fuelPerLapPrior: prior ?? null,
+    fuelPerLapPrior: prior,
+    fuelPriorSource: prior == null ? undefined : plausible(connector) ? "connector" : "team",
     ...(input.learnedFuelUpper != null ? { learnedFuelUpper: input.learnedFuelUpper } : {}),
     sampleAgeSeconds:
       laatsteMeting == null ? Number.POSITIVE_INFINITY : Math.max(0, (nowMs - laatsteMeting) / 1000),

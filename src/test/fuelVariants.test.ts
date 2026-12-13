@@ -91,3 +91,7 @@ describe("fitsInOneStop", () => {
     expect(fitsInOneStop({ ...variant, toAddLitres: null }, 60)).toBeNull();
   });
 });
+it("counts identical laps once, excludes conflicting laps and rejects non-integral laps",()=>{
+  const rows=[{lap:4,used:2.9},{lap:4,used:2.9},{lap:6,used:3},{lap:6,used:4},{lap:5,used:3},{lap:1.2,used:3}];
+  expect(usableFuelSamples(rows)).toEqual([{lap:5,used:3},{lap:4,used:2.9}]);
+});

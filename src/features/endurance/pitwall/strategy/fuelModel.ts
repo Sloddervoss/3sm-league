@@ -50,6 +50,7 @@ export function estimateFuelPerLap(
   const min = options.minPlausible ?? 0.2;
   const max = options.maxPlausible ?? 15;
 
+  if (prior != null && (!Number.isFinite(prior) || prior < min || prior > max)) prior = null;
   const plausibel = samples.filter(
     (v) => Number.isFinite(v) && v >= min && v <= max,
   );

@@ -14,7 +14,10 @@ export type Confidence = "high" | "medium" | "low" | "none";
 /** De gesloten set adviezen. Er komt niets bij zonder dit type aan te passen. */
 export type Decision = "STAY_OUT" | "PIT_THIS_LAP" | "PIT_IN_LAPS" | "NO_ADVICE";
 
+export type FuelBasis = "connector" | "team" | "prior" | "measured" | "learned" | "none";
 export interface FuelEstimate {
+  basis?: FuelBasis;
+  reserveLaps?: number;
   /** Liter per ronde, pessimistisch (mediaan + 2σ/√n). */
   perLap: number | null;
   /** Onzekerheid op perLap, in liter per ronde. */
@@ -298,6 +301,7 @@ export interface StrategySnapshot {
   learnedFuelUpper?: number | null;
   /** Waarde uit de vorige sessie of het vorige event, als startpunt. */
   fuelPerLapPrior: number | null;
+  fuelPriorSource?: "connector" | "team";
   /** Leeftijd van de laatste telemetrie in seconden. */
   sampleAgeSeconds: number;
   /**

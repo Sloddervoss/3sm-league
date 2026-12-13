@@ -339,7 +339,8 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
     isLive,
     tyreEstimate,
     learnedFuelUpper: learnedFuel?.upper ?? null,
-    fuelSamples: rpcData?.fuel_samples ?? [],
+    // No stint, driver or interval evidence in this RPC. Comparisons only.
+    fuelSamples: isLive && Array.isArray(rpcData?.fuel_samples) ? rpcData.fuel_samples : [],
     pitStopMeasurement,
     pitLaneSeconds: pitStopMeasurement.pitLaneSeconds,
   };

@@ -59,7 +59,7 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
   // De finishbehoefte is in liters bekend; het aantal rondes volgt daaruit, zodat
   // de scenario's met dezelfde invoer rekenen als de rest van het paneel.
   const lapsToFinish = advice ? (isInsufficient ? null : advice.lapsToFinish) : toFinish != null && perLap != null && perLap > 0 ? toFinish / perLap : null;
-  const scenarios = fuelScenarios({ fuelLitres: fuel, perLap, lapsRemaining: lapsToFinish, tankCapacityLitres });
+  const scenarios = fuelScenarios({ reserveLaps: advice?.fuel.reserveLaps, fuelLitres: fuel, perLap, lapsRemaining: lapsToFinish, tankCapacityLitres });
   // Vier schattingen naast elkaar. EST komt uit de rekenkern, de rest uit de
   // gemeten reeks; zonder monsters blijven die leeg in plaats van verzonnen.
   const variants = fuelVariants({ samples: fuelSamples, estPerLap: perLap, fuelLitres: fuel, lapsToFinish, tankCapacityLitres });
@@ -148,7 +148,7 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
 
       {history.length > 0 && (
         <p className="mt-1 text-[11px] text-slate-500" data-pitwall-fuel-history="true">
-          Historische rondes: {history.map((sample) => `R${sample.lap} ${sample.used.toFixed(2)} L`).join(" · ")}
+          Teamhistorie · alleen vergelijking: {history.map((sample) => `R${sample.lap} ${sample.used.toFixed(2)} L`).join(" · ")}
         </p>
       )}
 
@@ -180,8 +180,10 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
       <p className={`mt-1 text-[11px] ${isLowSample ? "text-amber-300/90" : "text-slate-500"}`} data-pitwall-fuel-basis="true">
         {isInsufficient
           ? advice ? "Alleen tankinhoud; nog geen betrouwbaar verbruik of bereik." : "Alleen tankinhoud; verbruik en bereik vereisen een gebonden race."
-          : advice?.fuel.source === "prior" ? "Voorlopige schatting · geen eigen meetreeks"
+          : advice?.fuel.basis === "learned" ? "Persoonlijke bovengrens · voorzichtigere schatting"
+          : advice?.fuel.source === "prior" ? `Voorlopige schatting · ${advice.fuel.basis === "connector" ? "connector" : advice.fuel.basis === "team" ? "teamverbruik" : "startwaarde"} · geen eigen meetreeks`
           : `Meetbasis: ${samples} geldige samples${isLowSample ? " — weinig data" : ""}`}
+        {advice?.fuel.source === "measured" && advice.fuel.sigma != null && ` · spreiding ${advice.fuel.sigma.toFixed(3)} L/ronde`}
       </p>
     </PitwallPanel>
   );

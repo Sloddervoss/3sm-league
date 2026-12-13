@@ -7,12 +7,16 @@ import type { EnduranceEvent } from "@/features/endurance/core/types";
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), learning: vi.fn() }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ isSuperAdmin: true }) }));
 vi.mock("@/features/endurance/core/ActorContext", () => ({ useEnduranceActor: () => ({ actorId: "owner", displayName: (id: string) => id }) }));
-vi.mock("@/features/endurance/repository/pitwallRepository", () => ({
- listPitwallTeams: async () => [{ id: "team", name: "Team" }],
- fetchPitwallData: (...args: unknown[]) => mocks.fetch(...args),
- fetchPersonalFuelLearning: (...args: unknown[]) => mocks.learning(...args),
-}));
-vi.mock("@/features/endurance/pitwall/DecisionBand", () => ({ DecisionBand: ({ advice }: {advice: {fuel: {perLap: number | null}}}) => <output data-testid="real-advice">{advice?.fuel?.perLap ?? "none"}</output> }));
+vi.mock("@/integrations/supabase/client", () => ({supabase:{
+ async rpc(name:string, args:{p_event_id:string;p_team_id:string}) {
+  if(name==="get_pitwall_teams") return {data:[{id:"team",name:"Team"}],error:null};
+  if(name==="get_pitwall_data") return {data:await mocks.fetch(args.p_event_id,args.p_team_id),error:null};
+  if(name==="pitwall_fuel_learning_for_team_v1") return {data:await mocks.learning(args.p_event_id,args.p_team_id),error:null};
+  return {data:null,error:null};
+ }
+}}));
+function band(){return document.querySelector('[data-pitwall-decision-band]');}
+function panel(){return document.querySelector('[data-pitwall-slot="fuel"]');}
 let client: QueryClient;
 function response() {
  const now=Date.now();
@@ -26,23 +30,25 @@ beforeEach(()=>{mocks.fetch.mockReset().mockImplementation(async()=>response());
 describe("normal endurance pitwall learning chain",()=>{
  it("carries an authorized contribution from the real data hook into the real strategy and normal component",async()=>{
   mocks.learning.mockImplementation(async()=>envelope());mount();
-  await waitFor(()=>expect(screen.getByTestId("real-advice")).toHaveTextContent("3.3"));
+  await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-per-lap","3.3"));
   expect(mocks.learning).toHaveBeenCalledWith("race","team");
+  expect(panel()).toHaveTextContent("3.300 L/ronde");
+  expect(panel()).toHaveTextContent("Persoonlijke bovengrens");
  });
  it.each(["absent","denied","context-mismatch"])("preserves measured baseline when %s",async kind=>{
   if(kind==="denied")mocks.learning.mockRejectedValue(new Error("permission denied"));
   if(kind==="context-mismatch")mocks.learning.mockImplementation(async()=>({...envelope(),transportSessionId:"wrong"}));
   mount();await waitFor(()=>expect(mocks.learning).toHaveBeenCalled());
-  await waitFor(()=>expect(screen.getByTestId("real-advice")).toHaveTextContent("3"));
+  await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-per-lap","3"));
  });
  it("does not block telemetry or baseline while optional learning never responds",async()=>{
   mocks.learning.mockImplementation(()=>new Promise(()=>{}));mount();
   await waitFor(()=>expect(mocks.learning).toHaveBeenCalled());
-  expect(screen.getByTestId("real-advice")).toHaveTextContent("3");
+  expect(band()).toHaveAttribute("data-fuel-per-lap","3");
  });
  it("does not request personal learning with stale telemetry",async()=>{
-  mocks.fetch.mockImplementation(async()=>({...response(),telemetry:{received_at:new Date(Date.now()-60000).toISOString()}}));mount();
-  await waitFor(()=>expect(mocks.fetch).toHaveBeenCalled());expect(mocks.learning).not.toHaveBeenCalled();
+  mocks.fetch.mockImplementation(async()=>{const r=response();r.v3_normalized.capturedAt=new Date(Date.now()-60000).toISOString();return r;});mount();
+  await waitFor(()=>expect(band()).toHaveTextContent(/geen advies/i));expect(mocks.learning).not.toHaveBeenCalled();
  });
  it("shows a live sector from the normal RPC and hides it for stale telemetry",async()=>{
   function withClock() {
@@ -56,13 +62,30 @@ describe("normal endurance pitwall learning chain",()=>{
   mocks.fetch.mockImplementation(async()=>{const old=new Date(Date.now()-60000).toISOString();
   return {...withClock(), telemetry:{received_at:old}, v3_normalized:{...withClock().v3_normalized, capturedAt:old}};});
   await client.invalidateQueries({queryKey:["pitwall","rpc"]});
-  // An older poll never replaces an accepted frame; it also never proves freshness.
-  await new Promise(resolve=>setTimeout(resolve,50));
+  // Older deliveries cannot displace an accepted measurement.
   expect(screen.queryByText("Sector 2/3")).toBeInTheDocument();
-  cleanup();
-  const stale=await (async()=>{const old=new Date(Date.now()-60000).toISOString();
-    mocks.fetch.mockImplementation(async()=>{const data=withClock();return {...data,telemetry:{received_at:old},v3_normalized:{...data.v3_normalized,capturedAt:old}};});
-    return mount();})();
-  await waitFor(()=>expect(stale.queryByText("Sector 2/3")).not.toBeInTheDocument());
+  cleanup();client.clear();
+  mount();
+  await waitFor(()=>expect(band()).toHaveTextContent(/geen advies/i));
+  expect(screen.queryByText("Sector 2/3")).not.toBeInTheDocument();
+ });
+ it("isolates comparisons, repeated deliveries and driver handoff across both real panels",async()=>{
+  let driver="12345";
+  let rate=3;
+  mocks.fetch.mockImplementation(async()=>{
+    const r=response();r.v3_normalized.identity.currentDriverId=driver;
+    r.v3_normalized.fuel.fuelPerLapLitres=rate;
+    return {...r, fuel_samples:[{lap:4,used:9.9,lap_time:180},{lap:3,used:2.9},{lap:3,used:2.9}]};
+  });
+  mocks.learning.mockImplementation(async()=>envelope());mount();
+  await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-per-lap","3.3"));
+  const refresh=()=>client.invalidateQueries({queryKey:["pitwall","rpc"]});
+  await refresh();expect(panel()).toHaveTextContent("3.300 L/ronde");
+  driver="23456";await refresh();
+  await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-source","connector"));
+  expect(panel()).toHaveTextContent("3.000 L/ronde");
+  rate=3.6;await refresh();
+  await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-per-lap","3.6"));
+  expect(panel()).toHaveTextContent("3.600 L/ronde");
  });
 });

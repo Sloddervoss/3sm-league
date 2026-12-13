@@ -3,7 +3,6 @@ import {expect, it} from "vitest";
 import {PitStrategyBlock} from "./PitStrategyBlock";
 import {StrategyForecast} from "./StrategyForecast";
 import {FuelPanel} from "./FuelPanel";
-import {PitwallPremiumView} from "./test-premium/PitwallPremiumView";
 import {advise,buildStrategySnapshot} from "./strategy";
 import type {PitwallStrategyRow} from "./pitwallHelpers";
 
@@ -24,7 +23,7 @@ it("uses the decided window and lap on every route",()=>{
   expect(container.textContent).not.toContain("R99");
 });
 it("uses only current advice, not a stale or contradictory row",()=>{
-  const advice=advise(buildStrategySnapshot({strategy:row,v3:{capturedAt:new Date().toISOString(),fuel:{fuelLitres:31}},plannedLaps:40}));
+  const advice=advise(buildStrategySnapshot({strategy:row,v3:{capturedAt:new Date().toISOString(),fuel:{fuelLitres:31,fuelPerLapLitres:3.08}},plannedLaps:40}));
   const {container}=render(<FuelPanel strategy={row} advice={advice} currentLitres={31}/>);
   expect(container.textContent).toContain("31.0L");
   expect(container.textContent).not.toMatch(/124[.,]8|55[.,]4|1[.,]2 ronden|3[.,]120|Tanken|Alleen tankinhoud/);

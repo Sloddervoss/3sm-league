@@ -70,9 +70,16 @@ describe("buildStrategySnapshot", () => {
     expect(snapshot.sampleAgeSeconds).toBe(9);
   });
 
-  it("gebruikt het raceverbruik als prior en niet het losse getal", () => {
+  it("gebruikt racegemiddelde uitsluitend als vergelijking", () => {
     const snapshot = buildStrategySnapshot({ strategy: strategy(), v3 });
-    expect(snapshot.fuelPerLapPrior).toBe(3.0);
+    expect(snapshot.fuelPerLapPrior).toBe(2.95);
+    expect(snapshot.fuelPriorSource).toBe("team");
+    expect(buildStrategySnapshot({strategy:strategy({fuel_per_lap_litres:null}),v3}).fuelPerLapPrior).toBeNull();
+  });
+  it("gebruikt geldige connectorbron boven een oudere teamwaarde en telt de reserve één keer", () => {
+    const result = advise(buildStrategySnapshot({strategy:strategy(), v3:{...v3,fuel:{fuelLitres:38,fuelPerLapLitres:3.2}},nowMs:Date.parse(v3.capturedAt!)}));
+    expect(result.fuel).toMatchObject({perLap:3.2,basis:"connector",samples:0,sigma:null,reserveLaps:0.5});
+    expect(result.lapsOnFuel).toBe(11);
   });
 
   it("geeft geen advies als alles ontbreekt", () => {

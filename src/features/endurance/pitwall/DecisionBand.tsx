@@ -115,6 +115,8 @@ export function DecisionBand({ advice }: { advice: Advice }) {
     <section
       className={`flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-start sm:justify-between ${rand}`}
       data-pitwall-decision-band="true"
+      data-fuel-source={advice.fuel?.basis}
+      data-fuel-per-lap={advice.decision === "NO_ADVICE" ? undefined : advice.fuel?.perLap ?? undefined}
     >
       <div className="pitwall-decision-content min-w-0 flex-1">
         {/* Alleen de korte beslissing zit in de live region: één keer per ronde

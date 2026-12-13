@@ -61,10 +61,18 @@ const round2 = (value: number) => Math.round(value * 100) / 100;
 
 /** Geldige verbruiksmetingen, nieuwste eerst, met hun rondenummer. */
 export function usableFuelSamples(samples: ReadonlyArray<FuelSample> | null | undefined): Array<{ lap: number; used: number }> {
-  if (!samples) return [];
-  return samples
-    .filter((sample) => Number.isFinite(sample.lap) && bruikbaar(sample.used))
-    .map((sample) => ({ lap: sample.lap, used: sample.used as number }));
+  if (!Array.isArray(samples)) return [];
+  const byLap = new Map<number, FuelSample | null>();
+  for (const row of samples) {
+    if (!row || !Number.isSafeInteger(row.lap) || row.lap < 1) continue;
+    const prior = byLap.get(row.lap);
+    if (!bruikbaar(row.used) || prior === null || (prior && (prior.used !== row.used ||
+      prior.captured_at !== row.captured_at || prior.lap_time !== row.lap_time))) {
+      byLap.set(row.lap, null);
+    } else byLap.set(row.lap, row);
+  }
+  return [...byLap.values()].flatMap(row => row?.used == null ? [] : [{lap:row.lap,used:row.used}])
+    .sort((a,b) => b.lap-a.lap);
 }
 
 const gemiddelde = (waarden: number[]): number | null =>
