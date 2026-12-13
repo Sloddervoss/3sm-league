@@ -46,7 +46,7 @@ for (let i = 2; i < process.argv.length; i += 1) {
 }
 
 const OUT = path.resolve(args.get("out") || "/home/hermes/.hermes/plans/pitwall-fd89/browser");
-const ONLY = new Set((args.get("routes") || "personal,admin,endurance").split(",").filter(Boolean));
+const ONLY = new Set((args.get("routes") || "personal,admin,classic,endurance").split(",").filter(Boolean));
 const PORT = Number(args.get("port") || 5287);
 const BASE = `http://127.0.0.1:${PORT}`;
 const SUPABASE_URL = "http://127.0.0.1:54321";
@@ -426,6 +426,13 @@ const ROUTES = {
       await row.click();
     },
   },
+  classic: {
+    id: "classic", label: "Test-Pitwall (klassiek)",
+    path: "/admin/pitwall-test?pitwallView=classic",
+    marker: '[data-pitwall-look="true"]',
+    beforeMarker: page => ROUTES.admin.beforeMarker(page),
+    focusKind: "unsupported",
+  },
   endurance: {
     id: "endurance",
     label: "Endurance → race → Pitwall",
@@ -503,7 +510,10 @@ async function measureCell(browser, route, lang, viewport) {
   page.on("console", (message) => {
     if (message.type() === "error") consoleErrors.push(message.text());
   });
-  await page.route("**/rest/v1/**", handleRest);
+  await page.route("**/rest/v1/**", request => {
+    if (route.id === "personal" && new URL(request.request().url()).pathname === "/rest/v1/user_roles") return fulfillJson(request, []);
+    return handleRest(request);
+  });
   await page.route("**/auth/v1/**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.endsWith("/user")) return fulfillJson(route, session.user);
@@ -532,13 +542,19 @@ async function measureCell(browser, route, lang, viewport) {
     await page.goto(cell.url, { waitUntil: "domcontentloaded", timeout: 90_000 });
     if (route.beforeMarker) await route.beforeMarker(page);
     const marker = page.locator(route.marker).first();
+    if (route.id === "classic") await page.locator("[data-pitwall-test-controls] button").first().click();
     await marker.waitFor({ state: "visible", timeout: 75_000 });
+    const firstVisiblePanelMs = Math.round(await page.evaluate(() => performance.now()));
     if (route.id === "endurance") {
       await Promise.race([
         page.getByText("Pitwall laden mislukt").waitFor({ state: "visible", timeout: 15_000 }),
         page.locator('[data-pitwall-decision-band="true"]').waitFor({ state: "visible", timeout: 15_000 }),
       ]).catch(() => {});
     }
+    // Synthetic scenario: first visible, actionable decision, not just the shell.
+    const usable = page.locator("[data-pitwall-decision-band]").filter({hasText: /PIT OVER 16 RONDES/i}).first();
+    await usable.waitFor({state:"visible", timeout: 8000});
+    const firstUsableMs = Math.round(await page.evaluate(() => performance.now()));
     await page.waitForTimeout(route.id === "endurance" ? 600 : 400);
 
     const normal = await page.evaluate(({ markerSelector }) => {
@@ -590,7 +606,8 @@ async function measureCell(browser, route, lang, viewport) {
     };
     cell.timing = {
       proxy: "navigatiestart → eerste zichtbare Pitwall-paneel (performance.now; devserver + compilatie inbegrepen)",
-      firstVisiblePanelMs: Math.round(normal.perf.nowMs),
+      firstUsableMs,
+      firstVisiblePanelMs,
       domContentLoadedMs: normal.perf.domContentLoadedMs == null ? null : Math.round(normal.perf.domContentLoadedMs),
       loadEventMs: normal.perf.loadEventMs == null ? null : Math.round(normal.perf.loadEventMs),
     };
@@ -603,6 +620,13 @@ async function measureCell(browser, route, lang, viewport) {
     cell.screenshots.normal = path.join(OUT, `${route.id}-${lang}-${viewport.id}-normal.png`);
     await page.screenshot({ path: cell.screenshots.normal, fullPage: false });
 
+    if (route.focusKind === "unsupported") {
+      cell.focusUnsupported = true; // focusActive = premium && focusOn
+      cell.errors = {failed, consoleErrors};
+      cell.ok = normal.markerVisible && normal.panels > 0 && normal.decisionBandPresent &&
+        !normal.blockedMessage && cell.requests.dataEndpoints.includes("rpc/get_simhub_device_details");
+      return cell;
+    }
     const beforeFocusRequests = dataRequests.length;
     if (route.focusKind === "click") {
       const focusButton = page.locator('[data-pitwall-focus-entry="true"]').first();

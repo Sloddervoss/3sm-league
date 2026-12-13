@@ -1,8 +1,17 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { listPitwallTeams } from "@/features/endurance/repository/pitwallRepository";
-const { rpc } = vi.hoisted(() => ({ rpc: vi.fn() }));
-vi.mock("@/integrations/supabase/client", () => ({ supabase: { rpc } }));
+const client = vi.hoisted(() => ({ rpc: vi.fn() }));
+const { rpc } = client;
+vi.mock("@/integrations/supabase/client", () => ({ supabase: client }));
+it("preserves the client receiver for all three reads", async () => {
+  const { fetchPitwallData, fetchPersonalFuelLearning } = await import("@/features/endurance/repository/pitwallRepository");
+  rpc.mockResolvedValue({data: [], error: null});
+  await listPitwallTeams("race");
+  await fetchPitwallData("race", "A");
+  await fetchPersonalFuelLearning("race", "A");
+  expect(rpc.mock.contexts.slice(-3).every(receiver => receiver === client)).toBe(true);
+});
 describe("Pitwall teams", () => {
   it("uses server authorization instead of client-supplied actor/role", async () => {
     rpc.mockResolvedValue({ data: [{ id: "b", name: "B" }], error: null });
