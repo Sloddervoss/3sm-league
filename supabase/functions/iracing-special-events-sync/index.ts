@@ -1,14 +1,13 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { createIRacingClient } from "../_shared/iracingClient.ts";
-import { findPublishedSpecialSeason, hasSeriesScheduleRows, resolveCurrentSeriesSeasonId, seriesBucketForSeason, type PublishedSeason } from "./discovery.ts";
+import { editions, quarters, planSeason, teamEditions, batchRows, type Edition } from "./rollover.ts";
+import { findPublishedSpecialSeason, type PublishedSeason } from "./discovery.ts";
 import {
   countAdmittedUpcomingEvents,
   findApprovedSpecialEvent,
   shouldImportSpecialEvent,
 } from "./allowlist.ts";
 import {
-  discoverCombinedSeriesEvent,
-  discoverSeriesRaces,
   discoverUpcomingSpecialEvents,
   normalizeSpecialEvent,
   resolveSeriesRoster,
@@ -69,22 +68,6 @@ const parseSeasonMap = (): SeasonMapEntry[] => {
     }
     return value as SeasonMapEntry;
   });
-};
-
-const seasonIdFor = (entry: SeasonMapEntry, seasons: readonly PublishedSeason[] | null): number =>
-  resolveCurrentSeriesSeasonId(entry.seasonId, entry.seriesId, seasons ?? []);
-
-/**
- * Het jaar dat iRacing bij dit seizoen meldt. Zonder deze waarde zou een race uit
- * een seizoen dat over de jaarwisseling loopt onder het jaar van de configuratie
- * worden weggeschreven — met een verkeerd jaarlabel en een sleutel die kan botsen.
- */
-const yearForSeason = (seasonId: number, seasons: readonly PublishedSeason[] | null): number | null => {
-  const season = seasons?.find((candidate) => Number(candidate?.season_id) === seasonId);
-  // Number(null) en Number("") zijn 0 en Number.isInteger(0) is true; zonder de
-  // > 0-eis zou een ontbrekend veld als jaar 0 in de database belanden.
-  const year = Number(season?.season_year);
-  return Number.isInteger(year) && year > 0 ? year : null;
 };
 
 Deno.serve(async (request) => {
@@ -151,9 +134,10 @@ Deno.serve(async (request) => {
     } catch (error) {
       errors.push(`official_calendar: ${cleanError(error)}`);
     }
-    const discoveredSeeds = calendarHtml
-      ? discoverUpcomingSpecialEvents(calendarHtml)
-      : mapping.map((entry) => entry.seed);
+    let discoveredSeeds: SpecialEventSeed[] = [];
+    try {
+      if (calendarHtml) discoveredSeeds = discoverUpcomingSpecialEvents(calendarHtml).filter(seed => seed.teamEvent === true);
+    } catch (error) { errors.push(`official_calendar: ${cleanError(error)}`); calendarHtml = ""; }
     const mappingBySourceKey = new Map(mapping.map((entry) => [entry.seed.sourceKey, entry]));
     // Existing approved catalog entries must keep refreshing even before a
     // season mapping is published. Never expand the catalog to unknown events.
@@ -338,114 +322,65 @@ Deno.serve(async (request) => {
     // circuit) wordt juist één event met per-week child-slots.
     // Officiële klassen+auto's: één keer per serie de season car_class_ids
     // laden en via /data/carclass/get + /data/car/get naar namen resolven.
-    let roster: Map<number, Awaited<ReturnType<typeof resolveSeriesRoster>>> | null = null;
-    // Voor het jaartalsignaal verderop: welk seizoen meldt iRacing bij elke
-    // serie-koppeling? Dit wordt gevuld uit dezelfde seizoenslijst die de
-    // tijdsloten levert, dus zonder aanname over de vorm van de sleutel.
-    let seriesSeasonYears: Array<{
-      sourceKey: string;
-      mappedSeasonId: number;
-      followsSeason: boolean;
-    }> = [];
-    // Als de seizoenslijst niet opgehaald kan worden, valt de import terug op de
-    // vaste seizoenen. Dat is precies de veroudering waarvoor het signaal bestaat,
-    // dus dat mag niet stil blijven.
-    let seasonsUnavailable = false;
-    const seriesEntries = mapping.filter((entry) => entry.kind === "series");
-    if (seriesEntries.length) {
+    // Series are independent of the Special Events website and of calendar-year boundaries.
+    const seriesEntries = mapping.filter(entry => entry.kind === "series");
+    const client = await dataClient();
+    let active: Edition[] = [];
+    try {
+      active = await client.fetchData<Edition[]>("/data/series/seasons");
+      if (!Array.isArray(active) || !active.length) throw new Error("lege lijst");
+    } catch (error) { active = []; errors.push(`active_series: ${cleanError(error)}`); }
+    const lists: Edition[][] = [];
+    const coverage: string[] = [];
+    const window = quarters(new Date());
+    for (const {year,quarter} of window) {
       try {
-        const client = await dataClient();
-        const seasonsRaw = await client.fetchData("/data/series/seasons") as unknown;
-        const seasonsArr = Array.isArray(seasonsRaw) ? seasonsRaw : seasonsRaw ? Object.values(seasonsRaw) : [];
-        publishedSeasons = seasonsArr as PublishedSeason[];
-        if (publishedSeasons.length === 0) throw new Error("lege officiële seizoenslijst");
-        seriesSeasonYears = seriesEntries.map((entry) => {
-          const effective = seasonIdFor(entry, publishedSeasons);
-          return {
-            sourceKey: entry.seed.sourceKey,
-            mappedSeasonId: entry.seasonId,
-            followsSeason: publishedSeasons?.some((season) => Number(season?.season_id) === effective
-              && Number(season?.series_id) === Number(entry.seriesId) && season.official !== false) ?? false,
-          };
-        });
-        const seasonBySeasonId = new Map(seasonsArr
-          .filter((s): s is { season_id: number } => Boolean(s && typeof s === "object" && (s as { season_id?: unknown }).season_id))
-          .map((s) => [Number((s as { season_id: number }).season_id), s as { season_id: number; car_class_ids?: number[] }]));
-        const carClassData = await client.fetchData("/data/carclass/get").catch(() => null);
-        const carData = await client.fetchData("/data/car/get").catch(() => null);
-        roster = new Map();
-        for (const entry of seriesEntries) {
-          const effectiveSeasonId = seasonIdFor(entry, publishedSeasons);
-          const season = seasonBySeasonId.get(effectiveSeasonId);
-          if (!season) continue;
-          const resolved = resolveSeriesRoster(
-            season.car_class_ids,
-            (carClassData ?? null) as Record<string | number, unknown> | unknown[] | null | undefined,
-            (carData ?? null) as Record<string | number, unknown> | unknown[] | null | undefined,
-          );
-          roster.set(effectiveSeasonId, resolved);
-        }
-      } catch (error) {
-        seasonsUnavailable = true;
-        errors.push(`series_roster: ${cleanError(error)}`);
-      }
+        const page = await client.fetchData<{season_year:number;season_quarter:number;seasons:Edition[]}>(
+          `/data/season/list?season_year=${year}&season_quarter=${quarter}`);
+        if (page?.season_year !== year || page.season_quarter !== quarter || !Array.isArray(page.seasons)
+          || page.seasons.some(row => row.season_year !== year || row.season_quarter !== quarter)) throw new Error("verkeerd kwartaal");
+        if (!page.seasons.length && quarter === window[1].quarter) throw new Error("leeg huidig kwartaal");
+        lists.push(page.seasons);
+      } catch (error) { errors.push(`season_mapping: ${year} S${quarter}: ${cleanError(error)}`); }
     }
-    for (const seriesEntry of seriesEntries) {
-      // Do not re-publish an older fallback as if it were the current season.
-      if (!seriesSeasonYears.find((row) => row.sourceKey === seriesEntry.seed.sourceKey)?.followsSeason) continue;
-      try {
-        const effectiveSeasonId = seasonIdFor(seriesEntry, publishedSeasons);
-        const rosterForSeries = roster?.get(effectiveSeasonId);
-        const year = yearForSeason(effectiveSeasonId, publishedSeasons) ?? seriesEntry.seed.year;
-        const bucket = seriesBucketForSeason(seriesEntry.seed.sourceKey, year, effectiveSeasonId);
-        const seriesSeed: SeriesSeed = {
-          ...seriesEntry.seed,
-          seasonId: effectiveSeasonId,
-          year,
-          // Date bounds belong to the former season; derive dates from the new API schedule.
-          ...(effectiveSeasonId === seriesEntry.seasonId ? {} : { dateStart: null, dateEnd: null }),
-          seriesId: seriesEntry.seriesId ?? null,
-          seriesName: seriesEntry.seed.name,
-          combined: seriesEntry.combined === true,
-          classIds: rosterForSeries?.classIds ?? seriesEntry.seed.classIds ?? [],
-          cars: rosterForSeries?.cars ?? seriesEntry.seed.cars ?? [],
-        };
-        const schedule = await (await dataClient()).fetchData(`/data/series/season_schedule?season_id=${effectiveSeasonId}`);
-        // Een leeg schema betekent: seizoen afgelopen of nog niet gepubliceerd. Dat
-        // mag een bestaande, gepubliceerde serie nooit downgraden naar `tbd` — dan
-        // verdwijnt een race die dit weekend verreden wordt uit de kalender terwijl
-        // de tijdsloten er nog staan. Overslaan en de run als `partial` melden.
-        if (!hasSeriesScheduleRows(schedule)) {
-          errors.push(`${seriesEntry.seed.sourceKey}: iRacing leverde geen bruikbaar seizoensschema; bestaande slots en status behouden`);
-          continue;
-        }
-        // Het effectieve seizoen gaat mee de upsert in, zodat iracing_season_id en
-        // de bronpayload het seizoen noemen waaruit de rij echt is opgebouwd.
-        const catalogEntry: SeasonMapEntry = { ...seriesEntry, seasonId: effectiveSeasonId };
-        const persistSeriesRace = async (race: Awaited<ReturnType<typeof normalizeSpecialEvent>>) => {
-          // Retain historical IDs when this very season was already imported under a legacy key.
-          const { data: legacy, error } = await service.from("endurance_iracing_events")
-            .select("iracing_season_id").eq("source_key", race.sourceKey).maybeSingle();
-          if (error) throw error;
-          const key = Number(legacy?.iracing_season_id) === effectiveSeasonId
-            ? race.sourceKey : bucket + race.sourceKey.slice(seriesSeed.sourceKey.length);
-          await upsertEventAndSlots({ ...race, sourceKey: key }, catalogEntry);
-        };
-        if (seriesSeed.combined) {
-          const combined = await discoverCombinedSeriesEvent(seriesSeed, schedule as never);
-          if (combined) await persistSeriesRace(combined);
-          else errors.push(`${seriesEntry.seed.sourceKey}: geen bevestigde weekslots ontvangen; bestaande data behouden`);
-        } else {
-          const races = await discoverSeriesRaces(seriesSeed, schedule as never);
-          for (const race of races) {
-            await persistSeriesRace(race);
+    const all = editions(active,lists);
+    publishedSeasons = all.filter(s => s.official === true && s.driver_changes === true);
+    const carClassData = await client.fetchData("/data/carclass/get").catch(() => null);
+    const carData = await client.fetchData("/data/car/get").catch(() => null);
+    for (const entry of seriesEntries) {
+      const teams = teamEditions(all,entry.seriesId!);
+      if (!teams.length && !all.some(s => s.series_id === entry.seriesId && s.driver_changes === false)) {
+        warnings.push(`season_mapping: series ${entry.seriesId} zonder aantoonbaar teamseizoen`);
+      }
+      for (const edition of teams) {
+        try {
+          const seasonId = edition.season_id;
+          const schedule = await client.fetchData(`/data/series/season_schedule?season_id=${seasonId}`);
+          const roster = resolveSeriesRoster(edition.car_class_ids,carClassData as unknown[],carData as unknown[]);
+          const seed: SeriesSeed = { ...entry.seed, seriesName:entry.seed.name, seasonId, seriesId:entry.seriesId,
+            year:edition.season_year, teamEvent:true, combined:entry.combined, cars:roster.cars, classIds:roster.classIds };
+          const races = await planSeason(seed,schedule);
+          // Never republish old seasons or manufacture a new key for an archived race.
+          const future = races.filter(r => r.slots.some(s => Date.parse(s.sessionStartAt)>Date.now()));
+          if (!future.length) {
+            const { data: unresolved, error: checkError } = await service.from("endurance_iracing_events")
+              .select("id").eq("iracing_season_id",seasonId).eq("active",true)
+              .gt("event_end_date",new Date().toISOString().slice(0,10)).limit(1);
+            if (checkError) throw new Error(checkError.message);
+            if (unresolved?.length) warnings.push(`Controle nodig: seizoen ${seasonId} meldt geen komende races meer; bestaande gegevens behouden.`);
+            continue;
           }
-        }
-      } catch (error) {
-        errors.push(`${seriesEntry.seed.sourceKey}: ${cleanError(error)}`);
+          const rows = batchRows(future,seed,entry.localClassIds,entry.localCarMap ?? {});
+          const {data:result,error} = await service.rpc("endurance_apply_season",{p_run:run.id,p_rows:rows});
+          if (error) throw new Error(error.message);
+          if (result.events_seen !== rows.length || result.slots_seen !== rows.flatMap(r => r.slots).length) throw new Error("onvolledige teruglezing");
+          for (const key of Object.keys(counts) as (keyof Counts)[]) counts[key]+=result[key];
+          coverage.push(`${seasonId}:${result.events_seen}/${result.slots_seen}${roster.cars.length ? "" : ":roster_pending"}`);
+          if (result.protected) warnings.push(`Controle nodig: seizoen ${seasonId}, ${result.protected} gekoppelde start(s) ontbreken. Niet gewijzigd.`);
+          if (result.retired) warnings.push(`Seizoen ${seasonId}: ${result.retired} vervallen starts na hercontrole verborgen.`);
+        } catch (error) { errors.push(`season_mapping: ${edition.season_id}: ${cleanError(error)}`); }
       }
     }
-
     // Losse special events: gemapte events, al bestaande goedgekeurde catalogusrijen
     // of events van de expliciete endurance-lijst (allowlist.ts). Al het andere
     // wordt niet geïmporteerd — nooit gokken op basis van de kalender alleen.
@@ -521,13 +456,6 @@ Deno.serve(async (request) => {
         errors.push(`${discoveredSeed.sourceKey}: ${cleanError(error)}`);
       }
     }
-    const notFollowed = seriesSeasonYears.filter((entry) => !entry.followsSeason);
-    if (seasonsUnavailable) {
-      errors.push("season_mapping: officiële seizoenslijst onbeschikbaar; bestaande kalender behouden");
-    } else if (notFollowed.length > 0) {
-      errors.unshift(`season_mapping: ${notFollowed.length} van ${seriesEntries.length} series zonder gepubliceerd seizoen: `
-        + notFollowed.map(({ sourceKey }) => sourceKey).join(", "));
-    }
     const now = new Date();
     const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Amsterdam" }).format(now);
     // Query again after import: the initial snapshot neither includes inserts nor verifies visibility.
@@ -560,7 +488,7 @@ Deno.serve(async (request) => {
       error_summary: errors.length ? errors.join(" | ").slice(0, 1000) : null,
       source_modified_at: calendarModifiedAt,
     }).eq("id", run.id);
-    return json({ status, ...counts, upcoming_events: upcomingEvents, warnings, errors: errors.slice(0, 20), finished_at: finishedAt }, status === "success" ? 200 : 502);
+    return json({ status, ...counts, coverage, upcoming_events: upcomingEvents, warnings, errors: errors.slice(0, 20), finished_at: finishedAt }, status === "success" ? 200 : status === "partial" ? 207 : 502);
   } catch (error) {
     const finishedAt = new Date().toISOString();
     await service.from("endurance_iracing_sync_runs").update({

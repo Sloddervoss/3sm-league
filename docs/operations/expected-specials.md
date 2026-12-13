@@ -1,5 +1,7 @@
 # Expected team specials (2027)
 
+Use the same calendar grid and the same My interest view. Month-only cards sort after timed races in their month under Later this season. Never create a separate special-events list.
+
 Month-only planning hints from the Completed Events section of https://www.iracing.com/special-events/ (2026 team labels and months, checked 2026-12-13). Nürburgring’s year was split across markup; month May. Scope: the 15 approved team specials and aliases in `iracing-special-events-sync/allowlist.ts`. No confirmation, sessions or entries implied. Review the list again before adding a new year; do not auto-roll editions.
 
 `expected_month` is a calendar bucket, never an event date. No slots and no synthetic catalog UUID. No advance class choices. An expected card expires after its Amsterdam month. Saved preferences survive expiry and reappear on a later valid match. One active team event matching the year and an exact alias takes over via `endurance_round_links`; an ambiguous match suppresses the expectation and never transfers to either candidate. Official date-only supports hearts, real slots enable availability. Renames outside the aliases require review. Check upstream import health separately. Refresh the calendar after import (catalog cache up to five minutes). Existing notification/activation guards remain in effect.

@@ -31,6 +31,14 @@ export function useRoundInterest() {
       return data as unknown as Round[];
     },
   });
+  const coverage = useQuery({ queryKey: ["endurance", "official-round-coverage", user?.id],
+    enabled: Boolean(user), refetchInterval: 60_000, retry: 1,
+    queryFn: async () => {
+      const { data, error } = await enduranceClient().rpc("endurance_covered_rounds");
+      if (error || !Array.isArray(data)) throw new Error("Coverage unavailable");
+      return new Set(data.map(row => `preview:${row.round_key}`));
+    },
+  });
   const save = useMutation({
     mutationFn: async ({ round, interested, times = picks(round), choice = round.choice }: Change) => {
       const { error } = await enduranceClient().rpc("endurance_save_round_interest", {
@@ -41,7 +49,7 @@ export function useRoundInterest() {
     },
     onSettled: async () => { await client.invalidateQueries({ queryKey: ["endurance"], predicate: q => String(q.queryKey[1]).includes("interest") }); },
   });
-  return { rounds: query.data ?? [], unavailable: query.isError, save: save.mutate,
+  return { covered: coverage.data, rounds: query.data ?? [], unavailable: query.isError || coverage.isError, save: save.mutate,
     pending: save.isPending, failed: save.isError ? save.variables?.round.key : undefined };
 }
 export type Interest = ReturnType<typeof useRoundInterest>;

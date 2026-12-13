@@ -92,6 +92,34 @@ def assess_preview(text, now):
     return ''
 
 
+
+# Independent read-back: check actual upcoming rows rather than trusting handler counters.
+HEALTH_SQL = """begin read only; set local statement_timeout='5s';
+with live as (
+ select e.id,e.team_event,e.last_seen_at,e.iracing_season_id,count(s.id) as starts
+ from public.endurance_iracing_events e left join public.endurance_iracing_event_slots s
+ on s.catalog_event_id=e.id and s.active and s.session_start_at>now()
+ where e.active and e.availability_status='exact_slots' and e.event_end_date>=current_date
+ group by e.id
+)
+select json_build_object('events',count(*) filter(where starts>0),'slots',coalesce(sum(starts),0),
+ 'stale',count(*) filter(where starts>0 and last_seen_at<now()-interval '16 hours'),
+ 'solo',count(*) filter(where starts>0 and not team_event),
+ 'duplicates',(select count(*) from (select e.iracing_series_id,s.session_start_at from public.endurance_iracing_events e
+ join public.endurance_iracing_event_slots s on e.id=s.catalog_event_id and s.active
+ where e.active and e.iracing_series_id is not null and s.session_start_at>now() group by 1,2 having count(*)>1) d),
+ 'unlinked',(select count(*) from public.endurance_interest_rounds r where expected_month is null and now()<any(r.starts)
+ and r.week_start<=current_date+14 and not exists(select from public.endurance_round_links l where l.round_key=r.round_key and event_id is not null)
+ and not exists(select from public.endurance_iracing_events e where not e.active and starts_with(e.source_key,'iracing:'||r.season_year||':'||r.slug||':') and e.event_start_date between r.week_start and r.week_start+6))) from live; rollback;"""
+
+
+def audit_catalog():
+    out = run_remote('3sm-docker', 'docker exec supabase-db psql -XAtq -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -c ' + shlex.quote(HEALTH_SQL))
+    info = json.loads(out.strip())
+    if not info['events'] or not info['slots'] or any(info[k] for k in ('stale', 'solo', 'duplicates', 'unlinked')):
+        return 'Controle officiële catalogus: ' + json.dumps(info, sort_keys=True)
+    return ''
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--report-only', action='store_true')
@@ -110,7 +138,11 @@ def main():
         preview = assess_preview(run_remote('3sm-web', PREVIEW_REMOTE), datetime.now(timezone.utc))
     except (subprocess.SubprocessError, ValueError, TypeError):
         preview = 'De PDF-controle is niet bereikbaar of niet leesbaar.'
-    issue = '\n'.join(filter(None, (issue, preview)))
+    try:
+        audit = audit_catalog()
+    except (subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        audit = 'Databasecontrole van races en startmomenten mislukt.'
+    issue = '\n'.join(filter(None, (issue, audit, preview)))
     if args.report_only:
         print(issue or 'Import gezond.')
         return

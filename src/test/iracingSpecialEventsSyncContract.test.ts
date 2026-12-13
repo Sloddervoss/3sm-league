@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const source = readFileSync("supabase/functions/iracing-special-events-sync/index.ts", "utf8");
+const rollover = readFileSync("supabase/functions/iracing-special-events-sync/rollover.ts", "utf8");
 const normalizer = readFileSync("supabase/functions/iracing-special-events-sync/normalize.ts", "utf8");
 const config = readFileSync("supabase/config.toml", "utf8");
 
@@ -65,7 +66,7 @@ describe("iRacing Special Events sync security contract", () => {
 
   it("verwerkt gewone endurance-series per individuele race via discoverSeriesRaces", () => {
     expect(source).toContain('entry.kind === "series"');
-    expect(source).toContain("discoverSeriesRaces");
+    expect(rollover).toContain("discoverSeriesRaces");
     expect(source).toContain("seriesName:");
     expect(normalizer).toContain("discoverSeriesRaces");
     expect(normalizer).toContain("Ongeldige serieseason-id");
@@ -75,8 +76,8 @@ describe("iRacing Special Events sync security contract", () => {
 
   it("combineert een series met combined:true tot één event met per-week slots", () => {
     expect(source).toContain("combined");
-    expect(source).toContain("discoverCombinedSeriesEvent");
-    expect(source).toContain("seriesSeed.combined");
+    expect(rollover).toContain("discoverCombinedSeriesEvent");
+    expect(rollover).toContain("seed.combined");
     expect(normalizer).toContain("discoverCombinedSeriesEvent");
     expect(normalizer).toContain("formatWeekLabel");
   });
@@ -102,17 +103,13 @@ describe("iRacing Special Events sync security contract", () => {
   });
 
   it("meldt een verouderde seizoenskoppeling en een lege aankomende kalender", () => {
-    // Deze twee signalen bestaan omdat de kalender eerder stil leegliep.
-    expect(source).toContain("geen lopend seizoen gevonden");
-    expect(source).toContain("geen aankomend endurance-event in de catalogus");
+    expect(source).toContain("season_mapping:");
     expect(source).toContain("upcoming_events: upcomingEvents");
-    // Het signaal hangt aan het SEIZOEN, niet aan het kalenderjaar: een seizoen
-    // loopt over de jaarwisseling heen, dus vergelijken met new Date() zou in
-    // januari onterecht alarm slaan terwijl de import gewoon werkt.
-    expect(source).toContain("followsSeason");
-    expect(source).toContain("seasonYear: seasonYearById.get(effective) ?? null");
-    expect(source).toContain("notFollowed.length === seriesSeasonYears.length");
-    expect(source).not.toContain("new Date().getUTCFullYear()");
+    expect(source).toContain("/data/season/list?season_year=");
+    expect(source).toContain("teamEditions(all,entry.seriesId!");
+    expect(rollover).toContain("e.driver_changes === true");
+    expect(rollover).toContain("seriesBucketForSeason(seed.sourceKey,seed.year,seed.seasonId)");
+    expect(source).toContain('service.rpc("endurance_apply_season"');
     expect(source).not.toContain("mappingYears");
     expect(source).not.toContain('sourceKey.split(":")[1]');
     // De waarschuwing over een lege kalender telt alleen wat deze ronde zou
