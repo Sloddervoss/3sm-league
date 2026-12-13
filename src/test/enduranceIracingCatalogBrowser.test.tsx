@@ -86,6 +86,21 @@ describe("iRacing Endurance catalogus browserflow", () => {
     authRoles.isSuperAdmin = false; authRoles.isEnduranceManager = true;
   });
 
+  it("toont verwachte specials zonder fictief slot of activatie en zoekt op maand", () => {
+    early.rounds = [{ key: "special:2027:daytona-24", expectedMonth: "2027-01", track: "Daytona 24", event: null,
+      options: [], classes: [], total: 0, choice: null, mine: false, changed: false, drivers: null }];
+    renderCatalog();
+    fireEvent.change(screen.getByLabelText("Zoek in het hele seizoen"), {target:{value:"januari"}});
+    fireEvent.click(screen.getByRole("button", {name:/januari 2027 Daytona 24/}));
+    const modal = screen.getByRole("dialog");
+    expect(modal).toHaveTextContent("Datum en starttijden volgen");
+    expect(modal.querySelector("time,select")).toBeNull();
+    expect(modal).not.toHaveTextContent(/Deze gaan we rijden|Open race|Wie kan wanneer/);
+    fireEvent.click(modal.querySelector("button[aria-pressed]")!);
+    expect(early.save).toHaveBeenCalledWith(expect.objectContaining({interested:true}));
+    expect(mutateAsync).not.toHaveBeenCalled();
+  });
+
   it("bewaart interesse apart van inschrijving en laat meerdere starts kiezen", () => {
     vi.setSystemTime(new Date("2026-12-11T12:00:00Z"));
     const at = "2026-12-18T19:00:00Z", next = "2026-12-19T07:00:00Z";

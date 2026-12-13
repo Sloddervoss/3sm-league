@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ExpectedSpecials, expectedMonth } from "./ExpectedSpecials";
 import { InterestPanel, RoundHeart } from "./RoundInterest";
 import { matchRound, useRoundInterest, type Interest, type Round } from "../repository/roundInterest";
 import { useNavigate } from "react-router-dom";
@@ -411,8 +412,8 @@ const EventDetailModal = ({ event, open, onClose, canManage, round, interest }: 
         </div> : event.slots.length === 0 ? <div className="rounded-2xl bg-black/25 p-5 ring-1 ring-white/[0.07]">
           <p className="flex items-center gap-2 text-sm font-bold text-white"><Flag className="h-4 w-4 text-orange-400" />{c.exactTimesPending}</p>
           <p className="mt-2 text-xs text-gray-500">{c.noSlotSelection}</p>
-          <p className="mt-4 text-sm text-gray-300">{c.preliminaryHelp}</p>
-          {user && <SecondaryButton type="button" onClick={toggleEventInterest} disabled={setEventInterest.isPending} className={`mt-3 ${eventInterest?.is_current_user_interested ? "!text-rose-300 ring-rose-500/30" : ""}`}>
+          {!round && <p className="mt-4 text-sm text-gray-300">{c.preliminaryHelp}</p>}
+          {user && !round && <SecondaryButton type="button" onClick={toggleEventInterest} disabled={setEventInterest.isPending} className={`mt-3 ${eventInterest?.is_current_user_interested ? "!text-rose-300 ring-rose-500/30" : ""}`}>
             <Heart className={`h-4 w-4 ${eventInterest?.is_current_user_interested ? "fill-current" : ""}`} />
             {setEventInterest.isPending ? c.updating : eventInterest?.is_current_user_interested ? c.removePreliminary : c.preliminary}
           </SecondaryButton>}
@@ -456,9 +457,11 @@ export const IRacingEventCatalog = ({ races = [], mineOnly = false }: { races?: 
   ], now), [events, now, today, previews]);
 
   const visible = mineOnly ? all.filter(event => matchRound(interest.rounds, event)?.mine) : all;
-  if (mineOnly && !visible.length && !isError && !interest.unavailable) return null;
+  const expected = interest.rounds.filter(r => r.expectedMonth && !r.event && (!mineOnly || r.mine))
+    .sort((a,b) => a.expectedMonth!.localeCompare(b.expectedMonth!) || a.track.localeCompare(b.track));
+  if (mineOnly && !expected.length && !visible.length && !isError && !interest.unavailable) return null;
   if (isLoading) return <Panel><p role="status" className="text-sm text-gray-400">{c.loading}</p></Panel>;
-  if (!visible.length && !isError && !interest.unavailable) return null;
+  if (!expected.length && !visible.length && !isError && !interest.unavailable) return null;
 
   const openEvent = openEventId ? visible.find((event) => event.id === openEventId) ?? null : null;
   const openPreview = openEvent && previewIds.has(openEvent.id) ? openEvent : null;
@@ -468,6 +471,9 @@ export const IRacingEventCatalog = ({ races = [], mineOnly = false }: { races?: 
   const normalize = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
   const term = normalize(query);
   const matches = term ? visible.filter(event => normalize([event.name, event.circuit, event.configuration].join(" ")).includes(term)) : [];
+  const specials = expected.filter(r => !term || normalize(`${r.track} ${expectedMonth(r,nl)} special events`).includes(term));
+  const specialList = <ExpectedSpecials items={specials} interest={interest} showAll={mineOnly || Boolean(term)} />;
+  const results = matches.length + specials.length;
   const cutoff = new Date(Date.parse(today) + 28 * 86_400_000).toISOString().slice(0, 10);
   const open: IRacingCatalogEvent[] = [], selected: IRacingCatalogEvent[] = [];
   const soon: IRacingCatalogEvent[] = [], later: IRacingCatalogEvent[] = [];
@@ -518,7 +524,7 @@ export const IRacingEventCatalog = ({ races = [], mineOnly = false }: { races?: 
       </button>
     </div>)}
     {isError && <Panel><p role="alert" className="text-sm text-red-300">Officiële kalender kon niet worden geladen: {(error as Error).message}</p></Panel>}
-    {mineOnly ? grid(visible) : <>
+    {mineOnly ? <>{grid(visible)}{specialList}</> : <>
     <div className="relative max-w-lg">
       <Search aria-hidden className="pointer-events-none absolute left-4 top-3.5 h-4 w-4 text-orange-400" />
       <input type="search" value={query} onChange={(e) => setQuery(e.target.value)}
@@ -527,12 +533,14 @@ export const IRacingEventCatalog = ({ races = [], mineOnly = false }: { races?: 
         className="h-11 w-full rounded-xl bg-black/30 pl-11 pr-4 text-base text-white ring-1 ring-white/15 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-orange-400" />
     </div>
     {term ? <>
-      <div role="status" className="text-sm text-gray-300">{nl ? "Hele seizoen" : "Entire season"} · {matches.length} {nl ? "gevonden" : "found"}</div>
-      {!matches.length && <button type="button" className="font-bold text-orange-300" onClick={() => setQuery("")}>{nl ? "Wis zoekopdracht" : "Clear search"}</button>}
+      <div role="status" className="text-sm text-gray-300">{nl ? "Hele seizoen" : "Entire season"} · {results} {nl ? "gevonden" : "found"}</div>
+      {!results && <button type="button" className="font-bold text-orange-300" onClick={() => setQuery("")}>{nl ? "Wis zoekopdracht" : "Clear search"}</button>}
+      {specialList}
       {grid(matches)}
     </> : <>
       {section(nl ? "Inschrijving open" : "Registration open", open)}
       {section(nl ? "Gekozen door 3SM" : "Selected by 3SM", selected)}
+      {specialList}
       {section(nl ? "Komende vier weken" : "Next four weeks", soon)}
       {later.length > 0 && !soon.length && !open.length && !selected.length && <p className="text-sm text-gray-300">
         {nl ? "Geen races in de komende vier weken. Bekijk hieronder de rest van het seizoen." : "No races in the next four weeks. Explore the rest of the season below."}

@@ -4,7 +4,7 @@ import { enduranceClient } from "./dataAccess";
 import type { IRacingCatalogEvent } from "../calendar/iracingCatalogPresentation";
 
 export type Round = {
-  key: string; track: string; event: string | null; classes: string[];
+  expectedMonth?: string | null; key: string; track: string; event: string | null; classes: string[];
   total: number; mine: boolean; choice: string | null; changed: boolean;
   options: { at: string; picked: boolean; count: number }[];
   drivers: null | { name: string; choice: string | null; times: string[]; changed: boolean }[];
