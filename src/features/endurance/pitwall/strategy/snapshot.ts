@@ -98,7 +98,12 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
     ? firstNumber(v3?.track?.lapDistancePct)
     : firstNumber(leiderRij?.lapDistancePct);
 
-  const sessionLapsRemaining = firstNumber(v3?.session?.sessionLapsRemaining);
+  // Both sources report the remaining leader distance. Never add our own
+  // completed laps and then subtract the leader's completed laps from it.
+  const samePassage = recentTeam && Number.isSafeInteger(strategy?.last_completed_laps) &&
+    strategy?.last_completed_laps === lapsCompleted;
+  const sessionLapsRemaining = [v3?.session?.sessionLapsRemaining, samePassage ? strategy?.session_laps_remaining : null]
+    .find((n): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0 && n < 32767);
   const lapDistancePct = firstNumber(v3?.track?.lapDistancePct);
 
   // Voorkeur voor een aangeleverde gemiddelde rondetijd; anders de mediaan van
@@ -114,7 +119,9 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
   return {
     raceClockSeconds: firstNumber(v3?.session?.sessionTimeSeconds) ?? 0,
     lapsCompleted,
-    currentLapSeconds: firstNumber(v3?.timing?.lastLapTimeSeconds) ?? null,
+    // An explicitly empty series means the last passage was excluded (e.g. pit).
+    currentLapSeconds: input.lapTimeSamples?.length === 0 || v3?.track?.onPitRoad === true
+      ? null : firstNumber(v3?.timing?.lastLapTimeSeconds) ?? null,
     // De klok die de connector zelf meestuurt is de enige bron die ook bij een
     // tijdrace zonder geplande duur bestaat.
     sessionTimeRemainingSeconds:

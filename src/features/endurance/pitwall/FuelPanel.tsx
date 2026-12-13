@@ -50,7 +50,7 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
   const average = strategy.race_fuel_per_lap_litres;
   const raceAvg = finiteNonNegative(average) && average >= .2 && average <= 15 ? average : null;
   // Never mix a fractional clock estimate with the band’s full-lap horizon.
-  const toFinish = advice ? (perLap != null && advice.lapsToFinish != null ? perLap * advice.lapsToFinish : null)
+  const toFinish = advice ? (isInsufficient ? null : advice.fuelToFinish?.litres ?? null)
     : strategy.fuel_to_finish_litres;
   const sufficient = advice ? null : strategy.fuel_sufficient_to_finish;
   const pitLap = advice ? advice.lapsCompleted ?? null : strategy.last_completed_laps;
@@ -187,7 +187,7 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
       <p className={`mt-1 text-[11px] ${isLowSample ? "text-amber-300/90" : "text-slate-500"}`} data-pitwall-fuel-basis="true">
         {isInsufficient
           ? advice ? "Alleen tankinhoud; nog geen betrouwbaar verbruik of bereik." : "Alleen tankinhoud; verbruik en bereik vereisen een gebonden race."
-          : advice?.fuel.basis === "learned" ? `Persoonlijke bovengrens · ${advice.fuel.modelVersion ?? "voorzichtigere schatting"}`
+          : advice?.fuel.basis === "learned" ? `Persoonlijke bovengrens · ${advice.fuel.modelVersion ?? "voorzichtigere schatting"} · ${samples} eigen rondes${advice.fuel.sigma == null ? " · spreiding onbekend" : ""}`
           : advice?.fuel.source === "prior" ? `Voorlopige schatting · ${advice.fuel.basis === "connector" ? "connector" : advice.fuel.basis === "team" ? "teamverbruik" : "startwaarde"} · geen eigen meetreeks · 0 eigen rondes · spreiding onbekend`
           : `Meetbasis: ${samples} geldige samples${isLowSample ? " — weinig data" : ""}`}
         {!isInsufficient && advice?.fuel.source === "measured" && advice.fuel.sigma != null && ` · spreiding ${advice.fuel.sigma.toFixed(3)} L/ronde`}

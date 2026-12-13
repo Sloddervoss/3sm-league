@@ -108,3 +108,36 @@ describe("normal endurance pitwall learning chain",()=>{
   expect(panel()).toHaveTextContent("Voorlopige schatting");
  });
 });
+describe("finish through the team reader, strategy hook and both panels",()=>{
+ it.each([null,0])("does not subtract the leader gap twice when V3 remaining is %s",async remaining=>{
+  mocks.fetch.mockImplementation(async()=>{
+   const r=response(),v=r.v3_normalized;
+   return {...r,strategy:{session_laps_remaining:7,last_completed_laps:100,updated_at:v.capturedAt},
+    v3_normalized:{...v,session:{sessionLapsRemaining:remaining},timing:{completedLaps:100},
+    fuel:{...v.fuel,fuelLitres:15},opponents:[{position:1,lap:113,connected:true}]}};
+  });
+  mount();await waitFor(()=>expect(band()).toHaveTextContent(/PIT OVER/));
+  expect(panel()).toHaveTextContent(/Tot finish excl. reserve21[.,]0L/);
+ });
+ it("uses representative completed laps instead of a slow in-lap",async()=>{
+  mocks.fetch.mockImplementation(async()=>{
+   const r=response(),v=r.v3_normalized;
+   const timeline=[89,90,91,363].map((n,i)=>({event_type:"lap_completed",completed_laps:i+2,
+     lap_time_from_deltas_s:n,in_pit_lane:i===3,captured_at:new Date(Date.now()-(3-i)*90000).toISOString()}));
+   return {...r,timeline:[...timeline,...Array(5).fill(timeline[3])],
+    v3_normalized:{...v,timing:{completedLaps:5,lastLapTimeSeconds:363}}};
+  });
+  mount();await waitFor(()=>expect(band()).toHaveTextContent(/PIT OVER/));
+  expect(panel()).toHaveTextContent(/Tot finish excl. reserve120[.,]0L/);
+ });
+});
+it("never reuses an excluded in-lap when no representative lap remains",async()=>{
+ mocks.fetch.mockImplementation(async()=>{
+  const r=response(),v=r.v3_normalized;
+  return {...r,timeline:[{event_type:"lap_completed",completed_laps:5,in_pit_lane:true,lap_time_from_deltas_s:363}],
+   v3_normalized:{...v,timing:{completedLaps:5,lastLapTimeSeconds:363}}};
+ });
+ mount();await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-per-lap","3"));
+ expect(band()).not.toHaveTextContent("BLIJF BUITEN");
+ expect(panel()).not.toHaveTextContent("Tot finish excl. reserve");
+});

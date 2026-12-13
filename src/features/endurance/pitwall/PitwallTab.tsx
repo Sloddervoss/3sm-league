@@ -176,9 +176,20 @@ export const PitwallTab = ({ event }: Props) => {
    * één grens. `lapsUntilPit` komt hier vandaan en wordt in de panelen niet
    * opnieuw uitgerekend — anders staan er twee getallen over dezelfde tank.
    *
-   * Het aantal geplande rondes is de som van wat er gereden is en wat de server
-   * nog als resterend meldt; is één van beide onbekend, dan blijft het null en
-   * rekent de motor met de sessieklok. */
+   * Resterende rondes zijn leidergebonden, geen totale raceafstand. */
+  const timedLaps = new Map<number, number | null>();
+  const completed = real.v3?.timing?.completedLaps;
+  for (const event of events) {
+    const lap = event.completed_laps;
+    if (event.event_type !== "lap_completed" || lap == null || !Number.isSafeInteger(lap) || lap <= 0 ||
+      (completed != null && lap > completed)) continue;
+    const seconds = event.lap_time_from_deltas_s ?? Number(event.payload?.lastLapTimeSeconds);
+    const excluded = pitLaps.has(lap) || event.in_pit_lane || !Number.isFinite(seconds) || seconds <= 0;
+    const prior = timedLaps.get(lap);
+    timedLaps.set(lap, excluded || (prior !== undefined && prior !== seconds) ? null : seconds);
+  }
+  const referenceTimes = [...timedLaps].sort(([a],[b])=>b-a).slice(0,20)
+    .flatMap(([,seconds])=>seconds == null ? [] : [seconds]);
   const advice = usePitwallStrategy({
     sourceKey: isDemo ? `demo:${demoScenario}` : real.sourceKey,
     strategy,
@@ -186,10 +197,7 @@ export const PitwallTab = ({ event }: Props) => {
     tyreEstimate: isDemo ? null : real.tyreEstimate,
     learnedFuelVersion: isDemo ? null : real.learnedFuelVersion,
     learnedFuelUpper: isDemo ? null : real.learnedFuelUpper,
-    plannedLaps:
-      strategy?.session_laps_remaining != null && strategy.session_laps_remaining > 0 && strategy.last_completed_laps != null
-        ? strategy.session_laps_remaining + strategy.last_completed_laps
-        : null,
+    lapTimeSamples: isLive && !isDemo && (timedLaps.size || pitLaps.has(completed ?? null)) ? referenceTimes : undefined,
   });
 
   const teamName = teams.find((t) => t.id === selectedTeamId)?.name ?? null;

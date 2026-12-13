@@ -17,6 +17,7 @@ export interface PitwallStrategyInput {
   sourceKey?: string;
   strategy: PitwallStrategyRow | null;
   v3: V3Normalized | null;
+  lapTimeSamples?: number[];
   plannedLaps?: number | null;
   plannedDurationMinutes?: number | null;
   pitLaneSeconds?: number | null;
@@ -63,6 +64,7 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
         strategy,
         v3,
         nowMs: nowMs ?? Date.now(),
+        lapTimeSamples: input.lapTimeSamples,
         plannedLaps,
         plannedDurationMinutes,
         pitLaneSeconds,
@@ -86,6 +88,7 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
     tyreEstimate,
     nowMs,
     learnedFuelUpper,
+    input.lapTimeSamples,
     input.learnedFuelVersion,
     recorderKey,
   ]);
