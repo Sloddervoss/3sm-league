@@ -511,9 +511,27 @@ async function measureCell(browser, route, lang, viewport) {
     if (message.type() === "error") consoleErrors.push(message.text());
   });
   let mode = "live";
+  let releaseTeam;
+  const teamWait = new Promise(resolve => { releaseTeam = resolve; });
   let stamp = nowIso();
   await page.route("**/rest/v1/**", request => {
     const name = new URL(request.request().url()).pathname.split("/").pop();
+    if (args.has("transitions") && name === "get_pitwall_teams") {
+      return fulfillJson(request, [...rpcFixture(name, nowIso()),{id:"qa-second",name:"QA Tweede team"}]);
+    }
+    if (name === "get_pitwall_data" && request.request().postDataJSON()?.p_team_id === "qa-second") {
+      return teamWait.then(() => {
+        const other = rpcFixture(name, nowIso());
+        other.team = {...other.team,id:"qa-second",name:"QA Tweede team",car_id:"qa-other-car"};
+        other.strategy = {...other.strategy,team_id:"qa-second",strategy_status:"low_sample",valid_fuel_sample_count:1,current_fuel_litres:31};
+        other.v3_normalized.identity = {...other.v3_normalized.identity,carId:"qa-other-car",currentDriverId:"driver-qa-2",currentDriverName:"QA Tweede rijder"};
+        other.v3_normalized.fuel.fuelLitres = 31;
+        other.v3_normalized.opponents=[];
+        other.v3_normalized.transportSessionId = other.telemetry.session_id = "other";
+        other.fuel_samples = [];
+        return fulfillJson(request,other);
+      });
+    }
     if (["get_pitwall_data","pitwall_owner_device_detail_v2","get_simhub_device_details"].includes(name)) {
       if (mode === "failure") return request.fulfill({status:403,headers:{"access-control-allow-origin":"*"},json:{message:"QA denied"}});
       if (mode === "live") stamp = nowIso();
@@ -650,6 +668,20 @@ async function measureCell(browser, route, lang, viewport) {
       mode = "live";
       await usable.waitFor({state:"visible",timeout:5000});
       cell.recovered = true;
+      if (route.id === "endurance") {
+        const dashboard = page.locator('[data-pitwall="true"]').first();
+        const select = name => dashboard.getByRole("button", {name,exact:true}).click();
+        await select("QA Tweede team");
+        const pending = await dashboard.innerText();
+        releaseTeam();
+        if (/Vincent QA|PIT OVER|55[.,]4|1:57[.,]700/i.test(pending)) throw Error("Previous team during handoff");
+        await dashboard.getByText(/Advies in opbouw/i).first().waitFor({state:"visible",timeout:5000});
+        const current = await dashboard.innerText();
+        if (!/LIVE/.test(current) || !/QA Tweede rijder/i.test(current) || /Vincent QA|55[.,]4/i.test(current)) throw Error("Wrong second team or low sample status");
+        cell.handoff = {pending:pending.slice(0,350),current:current.slice(0,350)};
+        await select("3SM QA Team");
+        await usable.waitFor({state:"visible",timeout:5000});
+      }
     }
     if (route.focusKind === "unsupported") {
       cell.focusUnsupported = true; // focusActive = premium && focusOn

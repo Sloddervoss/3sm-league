@@ -147,7 +147,11 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
    */
   const orderedRpc = useRef<{ context: string; data: PitwallRpcResponse } | null>(null);
   const rpcContext = JSON.stringify([actorId,eventId,selectedTeamId]);
-  const mismatch = Boolean(rpcQuery.data?.team?.id && rpcQuery.data.team.id !== selectedTeamId);
+  const row = rpcQuery.data?.strategy;
+  const run = rpcQuery.data?.context?.race_run_id;
+  const mismatch = Boolean((rpcQuery.data?.team?.id && rpcQuery.data.team.id !== selectedTeamId) ||
+    (row?.team_id && row.team_id !== selectedTeamId) || (row?.event_id && row.event_id !== eventId) ||
+    (run && row?.race_run_id && run !== row.race_run_id));
   const rawRpcData = mismatch ? undefined : rpcQuery.data;
   if (orderedRpc.current && orderedRpc.current.context !== rpcContext) orderedRpc.current = null;
   if (rawRpcData) {
@@ -201,9 +205,19 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
   const teams = rpcData ? extractTeams(rpcData) : [];
   const v3 = rpcData?.v3_normalized ?? null;
   // Optional learning must never delay or fail the existing telemetry query.
-  const sourceKey = JSON.stringify([rpcContext,rpcData?.context?.race_run_id,rpcData?.telemetry?.device_id,
+  const frameKey = JSON.stringify([rpcContext,rpcData?.context?.race_run_id,rpcData?.telemetry?.device_id,
     rpcData?.telemetry?.session_id,v3?.transportSessionId,v3?.identity?.trackId,
     v3?.identity?.trackConfig,v3?.identity?.carId,rpcData?.team?.car_id,v3?.identity?.currentDriverId]);
+  // An empty poll is not a new identity. Keep only the history key briefly;
+  // no current strategy or live values are inferred from the previous frame.
+  const priorKey = useRef<{scope:string;key:string;at:number} | null>(null);
+  const held = priorKey.current;
+  const sourceKey = !v3 && !wrongSource && !rpcQuery.error && held?.scope === rpcContext &&
+    Date.now() - held.at < 10000 ? held.key : frameKey;
+  useEffect(() => {
+    if (wrongSource || rpcQuery.error || priorKey.current?.scope !== rpcContext) priorKey.current = null;
+    if (isLive && v3) priorKey.current = {scope:rpcContext,key:frameKey,at:Date.now()-telemetryState.age};
+  },[rpcContext,frameKey,wrongSource,rpcQuery.error,isLive,v3,telemetryState.age]);
   const learningEnabled = Boolean(eventId && selectedTeamId && actorId && isLive);
   const learningQuery = useQuery({
     queryKey: ["pitwall", "personal-fuel", eventId, selectedTeamId, actorId, sourceKey],
