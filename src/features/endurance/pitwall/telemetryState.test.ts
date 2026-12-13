@@ -29,3 +29,21 @@ it("expires without polling and requires a newer capture after an error", () => 
   expect(result.current.status).toBe("stale");
   unmount();
 });
+it("reset de fence/high bij een bewezen nieuwe bron, niet bij een oude respons", () => {
+  vi.useFakeTimers(); vi.setSystemTime(epoch);
+  const s1 = {...input, scope:"src", identity:"s1"};
+  const {result,rerender,unmount}=renderHook(useTelemetryState,{initialProps:s1});
+  expect(result.current.canAdvise).toBe(true);
+  // Fout op een nieuwer frame: de fence komt op dat capturetijdstip.
+  vi.setSystemTime(epoch+1);
+  rerender({...s1,received:iso(1),captured:iso(1),failed:true});
+  expect(result.current.canAdvise).toBe(false);
+  // Een ouder antwoord binnen dezelfde sessie blijft wachten.
+  rerender({...s1,received:iso(0),captured:iso(0)});
+  expect(result.current.status).toBe("waiting");
+  // Een bewezen nieuwe sessie is een nieuwe identiteit: de oude fence geldt niet.
+  rerender({...s1,identity:"s2",received:iso(0),captured:iso(0)});
+  expect(result.current.canAdvise).toBe(true);
+  expect(result.current.status).toBe("live");
+  unmount();
+});

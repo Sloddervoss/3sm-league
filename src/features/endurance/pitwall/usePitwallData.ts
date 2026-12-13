@@ -1,6 +1,7 @@
 import { useTelemetryState } from "./telemetryState";
 import { useState, useMemo, useRef, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { sourceInputFromV3, telemetrySession, useSourceIdentity } from "./sourceIdentity";
 import { fetchPitwallData, fetchPersonalFuelLearning } from "../repository/pitwallRepository";
 import { resolveFuelLearning } from "./learning/fuelServing";
 import type {
@@ -157,20 +158,35 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
   if (rawRpcData) {
     const previous = orderedRpc.current?.data ?? null;
     const asOrder = (value: PitwallRpcResponse | null): SnapshotOrder | null => value ? {
-      sessionId: typeof value.telemetry?.session_id === "string"
-        ? value.telemetry.session_id
-        : value.v3_normalized?.transportSessionId ?? null,
+      sessionId: telemetrySession(value.telemetry?.session_id, value.v3_normalized?.transportSessionId),
       sequence: typeof value.telemetry?.sequence === "number" ? value.telemetry.sequence : null,
       capturedAt: typeof value.telemetry?.captured_at === "string"
         ? value.telemetry.captured_at
         : value.v3_normalized?.capturedAt ?? null,
     } : null;
-    if (previous && snapshotIsOlder(asOrder(previous), asOrder(rawRpcData))) {
+    const receipt = (value: PitwallRpcResponse | null): number | null => {
+      const iso = value?.telemetry?.received_at;
+      const parsed = typeof iso === "string" ? Date.parse(iso) : NaN;
+      return Number.isFinite(parsed) ? parsed : null;
+    };
+    const previousSession = telemetrySession(previous?.telemetry?.session_id, previous?.v3_normalized?.transportSessionId);
+    const nextSession = telemetrySession(rawRpcData.telemetry?.session_id, rawRpcData.v3_normalized?.transportSessionId);
+    // Een aantoonbaar nieuwe sessie is nieuwer, ook als de connectorklok
+    // terugspringt. Binnen dezelfde sessie blijft de bestaande volgorde leidend;
+    // de serverontvangsttijd is dan alleen een tiebreak tussen sessies.
+    const sessionSwitch = previousSession != null && nextSession != null && previousSession !== nextSession;
+    const previousReceipt = receipt(previous);
+    const nextReceipt = receipt(rawRpcData);
+    const older = previous != null && (sessionSwitch
+      ? (previousReceipt != null && nextReceipt != null && nextReceipt < previousReceipt)
+      : snapshotIsOlder(asOrder(previous), asOrder(rawRpcData)));
+    if (older) {
       traceSector("stale_poll_ignored", {
         scope: rpcContext,
         detail: {
-          previous_sequence: typeof previous.telemetry?.sequence === "number" ? previous.telemetry.sequence : null,
+          previous_sequence: typeof previous?.telemetry?.sequence === "number" ? previous.telemetry.sequence : null,
           next_sequence: typeof rawRpcData.telemetry?.sequence === "number" ? rawRpcData.telemetry.sequence : null,
+          session_switch: sessionSwitch,
         },
       });
     } else {
@@ -188,8 +204,20 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
   const candidate = orderedRpc.current?.data ?? null;
   const wrongSource = mismatch || Boolean(candidate?.team?.id && candidate.team.id !== selectedTeamId);
   const rpcData = wrongSource ? null : candidate;
+  const v3 = rpcData?.v3_normalized ?? null;
+
+  /* Identiteit is een aparte, korte hold: een ontbrekend veld in één poll is
+   * "onbekend", geen wissel. De sleutel bewaart alleen bewezen historie; de
+   * actuele strategie en metingen komen altijd uit dit frame en nooit uit de
+   * vorige stand. */
+  const source = useSourceIdentity(rpcContext, sourceInputFromV3(v3, {
+    session: typeof rpcData?.telemetry?.session_id === "string" ? rpcData.telemetry.session_id : null,
+    car: typeof rpcData?.team?.car_id === "string" ? rpcData.team.car_id : null,
+  }));
+  const sourceKey = source.key;
+
   const receivedAt = rpcData?.telemetry?.received_at;
-  const telemetryState = useTelemetryState({scope:rpcContext,received:receivedAt,
+  const telemetryState = useTelemetryState({scope:rpcContext,identity:sourceKey,received:receivedAt,
     captured:rpcData?.v3_normalized?.capturedAt ?? rpcData?.telemetry?.captured_at,
     failed:Boolean(rpcQuery.error),wrongSource: wrongSource || Boolean(rpcData?.context && (
       rpcData.context.status !== "live" || (rpcData.context.view && rpcData.context.view !== "live") ||
@@ -203,24 +231,13 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
   const strategy = rpcData?.strategy ?? null;
   const events = rpcData?.timeline ?? [];
   const teams = rpcData ? extractTeams(rpcData) : [];
-  const v3 = rpcData?.v3_normalized ?? null;
   // Optional learning must never delay or fail the existing telemetry query.
-  const frameKey = JSON.stringify([rpcContext,rpcData?.context?.race_run_id,rpcData?.telemetry?.device_id,
-    rpcData?.telemetry?.session_id,v3?.transportSessionId,v3?.identity?.trackId,
-    v3?.identity?.trackConfig,v3?.identity?.carId,rpcData?.team?.car_id,v3?.identity?.currentDriverId]);
-  // An empty poll is not a new identity. Keep only the history key briefly;
-  // no current strategy or live values are inferred from the previous frame.
-  const priorKey = useRef<{scope:string;key:string;at:number} | null>(null);
-  const held = priorKey.current;
-  const sourceKey = !v3 && !wrongSource && !rpcQuery.error && held?.scope === rpcContext &&
-    Date.now() - held.at < 10000 ? held.key : frameKey;
-  useEffect(() => {
-    if (wrongSource || rpcQuery.error || priorKey.current?.scope !== rpcContext) priorKey.current = null;
-    if (isLive && v3) priorKey.current = {scope:rpcContext,key:frameKey,at:Date.now()-telemetryState.age};
-  },[rpcContext,frameKey,wrongSource,rpcQuery.error,isLive,v3,telemetryState.age]);
   const learningEnabled = Boolean(eventId && selectedTeamId && actorId && isLive);
   const learningQuery = useQuery({
-    queryKey: ["pitwall", "personal-fuel", eventId, selectedTeamId, actorId, sourceKey],
+    // De persoonlijke reeks hangt aan de rijder; de voertuighistorie aan
+    // sourceKey. Een korte leemte in het rijdersveld houdt de oude reeks,
+    // een bewezen andere rijder start een nieuwe query.
+    queryKey: ["pitwall", "personal-fuel", eventId, selectedTeamId, actorId, sourceKey, source.driverKey],
     enabled: learningEnabled,
     queryFn: () => fetchPersonalFuelLearning(eventId, selectedTeamId!),
     refetchInterval: 5_000,

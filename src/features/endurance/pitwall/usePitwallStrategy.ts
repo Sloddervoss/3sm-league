@@ -4,6 +4,7 @@ import { advise, buildStrategySnapshot } from "./strategy";
 import type { Advice } from "./strategy/types";
 import { recordTyreSample, type TyreSample } from "./strategy/tyreWear";
 import type { TyreEstimate } from "./strategy/tyreGrade";
+import { sourceInputFromV3, useSourceIdentity } from "./sourceIdentity";
 
 /**
  * Dunne laag tussen de bestaande pitwalldata en de rekenkern.
@@ -49,9 +50,14 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
   // De bandenslijtage per ronde komt uit de live stroom: één meting per ronde.
   // De reeks hoort bij deze sessie; een andere transport-sessie begint opnieuw.
   const recorder = useRef<{ key: string; samples: TyreSample[] }>({ key: "", samples: [] });
+  // Zonder expliciete, al gehouden sourceKey (bijvoorbeeld de deelbare
+  // meekijkpagina) bouwen we hier dezelfde korte hold uit het frame. Zo wisselt
+  // ook daar een ontbrekend veld de reeks niet.
+  const fallbackSource = useSourceIdentity("tyre-recorder", sourceInputFromV3(v3));
+  const recorderKey = input.sourceKey && input.sourceKey.length > 0 ? input.sourceKey : fallbackSource.key;
 
   return useMemo(() => {
-    const samples = tyreSamples ?? recordLiveTyreSample(recorder.current, v3, input.sourceKey);
+    const samples = tyreSamples ?? recordLiveTyreSample(recorder.current, v3, recorderKey);
 
     return advise(
       buildStrategySnapshot({
@@ -82,7 +88,7 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
     tyreEstimate,
     nowMs,
     learnedFuelUpper,
-    input.sourceKey,
+    recorderKey,
   ]);
 }
 
@@ -92,13 +98,22 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
  * hij was. De laatste lezing van een ronde overschrijft de eerdere, want de
  * slijtage loopt tijdens de ronde op en pas aan het eind staat er wat de ronde
  * kostte.
+ *
+ * De reeks is voertuighistorie: hij hangt aan de bewezen bron (sessie, auto,
+ * circuit) en niet aan de rijder. Een korte leemte in een identiteitsveld of
+ * een bestuurderswissel binnen dezelfde auto wist de metingen niet; een
+ * bewezen nieuwe sessie of auto wel. De aanroeper levert daarvoor de al
+ * gehouden `sourceKey`; zonder die sleutel is er geen betrouwbare grens en
+ * beginnen we liever leeg dan met een gemengde reeks.
  */
-function recordLiveTyreSample(
+export function recordLiveTyreSample(
   state: { key: string; samples: TyreSample[] },
   v3: V3Normalized | null,
   sourceKey?: string,
 ): TyreSample[] {
-  const key = JSON.stringify([sourceKey,v3?.transportSessionId,v3?.identity?.carId,v3?.identity?.trackId,v3?.identity?.currentDriverId]);
+  const key = sourceKey && sourceKey.length > 0
+    ? sourceKey
+    : JSON.stringify([v3?.transportSessionId,v3?.identity?.carId,v3?.identity?.trackId,v3?.identity?.trackConfig]);
   if (key !== state.key) {
     state.key = key;
     state.samples = [];
