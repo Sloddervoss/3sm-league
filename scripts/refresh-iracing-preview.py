@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Write verified provisional race previews from the official iRacing schedule PDF."""
 import argparse
+import hashlib
 from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -55,6 +56,12 @@ def parse(text):
         body = text[header.end():sections[i+1].start() if i+1 < len(sections) else len(text)]
         if 'Team racing' not in body.split('Week 1 (', 1)[0]:
             continue
+        # Car names are informational only, never activation data.
+        prefix = body.split('Week 1 (', 1)[0].strip()
+        names = re.split(r'(?m)^(?:Rookie|Class [A-D]|Pro/WC) \(', prefix)[0]
+        cars = [' '.join(x.split()) for x in names.split(',')] if names != prefix else []
+        if not all(1 <= len(x) <= 90 and 'GMT' not in x for x in cars) or len(set(cars)) != len(cars):
+            cars = []
         rounds = list(ROUND.finditer(body))
         markers = re.findall(r'^Week \d+ \(\d{4}-\d{2}-\d{2}\)', body, re.M)
         if not rounds or len(rounds) != len(markers):
@@ -68,9 +75,23 @@ def parse(text):
             if key in found or int(year) not in (day.year, day.year+1):
                 raise ValueError(f'Ongeldige of dubbele ronde: {name}, {day}')
             found.add(key)
-            rows.append(dict(slug=slug, name=name, year=int(year), track=' '.join(track.split()), start=str(start), end=str(start+timedelta(days=6)),
+            rows.append(dict(cars=cars, slug=slug, name=name, year=int(year), track=' '.join(track.split()), start=str(start), end=str(start+timedelta(days=6)),
                              starts=preview_starts(body[:rounds[0].start()], day)))
     return sorted(rows, key=lambda row: (row['start'], row['slug']))
+
+
+def verified(rows, previous, today):
+    future = [r for r in rows if r['end'] >= today]
+    if not future or any(not r['starts'] for r in future):
+        return False
+    known = {(r['slug'], r['start']): r for r in future}
+    for old in previous:
+        if old['end'] < today:
+            continue
+        new = known.get((old['slug'], old['start']))
+        if not new or any(old[k] != new[k] for k in ('track','year','starts')) or (old.get('cars') and not new.get('cars')):
+            return False
+    return True
 
 
 def main():
@@ -79,28 +100,41 @@ def main():
     cli.add_argument('--pdf', type=Path, help='Known PDF for offline verification')
     cli.add_argument('--source', default=SOURCE, help='Attribution when using a verified copy with --pdf')
     args = cli.parse_args()
-    if args.pdf:
-        raw = args.pdf.read_bytes()
-    else:
-        if args.source != SOURCE:
-            cli.error('Alternate sources require a reviewed local PDF')
-        with urllib.request.urlopen(SOURCE, timeout=25) as response:
-            raw = response.read(16_000_001)
-    if not raw.startswith(b'%PDF-') or len(raw) > 16_000_000:
-        raise ValueError('Geen geldig schedule-PDF binnen de groottebegrenzing')
-    with pymupdf.open(stream=raw, filetype='pdf') as pdf:
-        rows = parse('\n'.join(page.get_text() for page in pdf))
     today = str(datetime.now(timezone.utc).date())
-    if not args.pdf:
+    previous = json.loads(args.output.read_text())['rows'] if args.output.exists() else []
+    def extract(raw):
+        if not raw.startswith(b'%PDF-') or len(raw)>16_000_000:
+            raise ValueError('Invalid PDF')
+        with pymupdf.open(stream=raw,filetype='pdf') as pdf:
+            return parse('\n'.join(page.get_text() for page in pdf))
+    source = args.source
+    fallback = False
+    if args.pdf:
+        rows = extract(args.pdf.read_bytes())
+        if not rows or any(not r['starts'] for r in rows):
+            raise SystemExit('Incomplete PDF')
+    else:
+        if source != SOURCE:
+            cli.error('Alternate sources require a reviewed local PDF')
+        try:
+            with urllib.request.urlopen(SOURCE, timeout=25) as response:
+                rows = extract(response.read(16_000_001))
+            if not verified(rows,previous,today):
+                raise ValueError('Incomplete primary schedule')
+        except (OSError,ValueError,RuntimeError) as error:
+            print('Primary PDF rejected:',type(error).__name__)
+            if args.output.exists() and json.loads(args.output.read_text())['source']==SOURCE:
+                raise SystemExit('Keeping previous official PDF')
+            raw = Path(__file__).with_name('reviewed-2027s1.pdf').read_bytes()
+            if hashlib.sha256(raw).hexdigest()!='e61b92786726680c249900a3de084dad1c2d44f1feac76412d5bbe16533fd18f':
+                raise SystemExit('Invalid backup hash')
+            source = 'https://archive.org/download/2027s-1/2027s1.pdf'
+            fallback = True
+            rows = extract(raw)
+            if not verified(rows,previous,today):
+                raise SystemExit('No current verified backup')
         rows = [r for r in rows if r['end'] >= today]
-    if not rows:
-        raise SystemExit('Geen toekomstige teamraces in de gepubliceerde PDF; bestaande preview blijft bewaard.')
-    if not args.pdf and args.output.exists():
-        previous = json.loads(args.output.read_text())['rows']
-        known = {(r['slug'], r['start']) for r in rows}
-        if any(r['end'] >= today and (r['slug'], r['start']) not in known for r in previous):
-            raise SystemExit('PDF mist eerder gepubliceerde raceweken; bestaande preview blijft bewaard.')
-    payload = dict(source=args.source, rows=rows)
+    payload = dict(source=source, rows=rows, fallback=fallback)
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=args.output.parent, delete=False) as out:
         json.dump(payload, out, ensure_ascii=False, indent=2); out.write('\n'); tmp = Path(out.name)
     tmp.chmod(0o644)

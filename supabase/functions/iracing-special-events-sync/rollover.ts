@@ -1,5 +1,5 @@
 import { type PublishedSeason, seriesBucketForSeason } from "./discovery.ts";
-import { discoverCombinedSeriesEvent, discoverSeriesRaces, type SeriesSeed } from "./normalize.ts";
+import { resolveSeriesRoster, discoverCombinedSeriesEvent, discoverSeriesRaces, type SeriesSeed } from "./normalize.ts";
 
 export type Edition = PublishedSeason & { driver_changes?: boolean; car_class_ids?: number[] };
 export function quarters(now: Date) {
@@ -67,4 +67,30 @@ export function batchRows(races: Awaited<ReturnType<typeof planSeason>>, seed:Se
         label:s.label,source:s.source,active:true})),
     };
   });
+}
+// Only accept complete, season-specific class membership. Restrictions are not entries.
+export function checkedRoster(ids:number[]|undefined, classes:unknown, cars:unknown,
+    mapping:Record<string,string>, local:string[]) {
+  const empty = {cars:[],classIds:[]};
+  if (!ids?.length || !local?.length || !Array.isArray(classes) || !Array.isArray(cars)
+      || !ids.every(id=>Number.isSafeInteger(id) && id>0) || new Set(ids).size!==ids.length) return empty;
+  const members:number[]=[];
+  for(const id of ids){
+    const group=classes.filter(c=>c?.car_class_id===id);
+    if(group.length!==1 || !Array.isArray(group[0].cars_in_class) || !group[0].cars_in_class.length) return empty;
+    for(const entry of group[0].cars_in_class){
+      if(!Number.isSafeInteger(entry?.car_id) || cars.filter(c=>c?.car_id===entry.car_id && c.car_name?.trim()).length!==1) return empty;
+      members.push(entry.car_id);
+    }
+  }
+  const result=resolveSeriesRoster(ids,classes,cars);
+  const mapped=result.cars.map(c=>mapping[c.sourceKey]);
+  return result.classIds.length===ids.length && mapped.length===members.length && mapped.every(Boolean)
+    && new Set(mapped).size===members.length ? result : empty;
+}
+export function supportedMap(series:number, configured:Record<string,string>){
+  const map={...configured};
+  if([237,331,419].includes(series)) map['lamborghini-temerario-gt3'] ??= 'lamborghini-temerario-gt3';
+  if([331,419].includes(series)) map['aston-martin-valkyrie-amr-lmh'] ??= 'aston-martin-valkyrie-amr-lmh';
+  return map;
 }

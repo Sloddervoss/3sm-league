@@ -1,6 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { createIRacingClient } from "../_shared/iracingClient.ts";
-import { editions, quarters, planSeason, teamEditions, batchRows, type Edition } from "./rollover.ts";
+import { editions, quarters, planSeason, teamEditions, batchRows, checkedRoster, supportedMap, type Edition } from "./rollover.ts";
 import { findPublishedSpecialSeason, type PublishedSeason } from "./discovery.ts";
 import {
   countAdmittedUpcomingEvents,
@@ -10,7 +10,7 @@ import {
 import {
   discoverUpcomingSpecialEvents,
   normalizeSpecialEvent,
-  resolveSeriesRoster,
+
   type SeriesSeed,
   type SpecialEventSeed,
 } from "./normalize.ts";
@@ -356,7 +356,8 @@ Deno.serve(async (request) => {
         try {
           const seasonId = edition.season_id;
           const schedule = await client.fetchData(`/data/series/season_schedule?season_id=${seasonId}`);
-          const roster = resolveSeriesRoster(edition.car_class_ids,carClassData as unknown[],carData as unknown[]);
+          const map = supportedMap(entry.seriesId!,entry.localCarMap ?? {});
+          const roster = checkedRoster(edition.car_class_ids,carClassData,carData,map,entry.localClassIds);
           const seed: SeriesSeed = { ...entry.seed, seriesName:entry.seed.name, seasonId, seriesId:entry.seriesId,
             year:edition.season_year, teamEvent:true, combined:entry.combined, cars:roster.cars, classIds:roster.classIds };
           const races = await planSeason(seed,schedule);
@@ -370,12 +371,13 @@ Deno.serve(async (request) => {
             if (unresolved?.length) warnings.push(`Controle nodig: seizoen ${seasonId} meldt geen komende races meer; bestaande gegevens behouden.`);
             continue;
           }
-          const rows = batchRows(future,seed,entry.localClassIds,entry.localCarMap ?? {});
+          const rows = batchRows(future,seed,entry.localClassIds,map);
           const {data:result,error} = await service.rpc("endurance_apply_season",{p_run:run.id,p_rows:rows});
           if (error) throw new Error(error.message);
           if (result.events_seen !== rows.length || result.slots_seen !== rows.flatMap(r => r.slots).length) throw new Error("onvolledige teruglezing");
           for (const key of Object.keys(counts) as (keyof Counts)[]) counts[key]+=result[key];
           coverage.push(`${seasonId}:${result.events_seen}/${result.slots_seen}${roster.cars.length ? "" : ":roster_pending"}`);
+          if (!roster.cars.length) warnings.push(`roster_pending: ${entry.seed.name} (${seasonId}) — officiële auto- of klassekoppeling onvolledig`);
           if (result.protected) warnings.push(`Controle nodig: seizoen ${seasonId}, ${result.protected} gekoppelde start(s) ontbreken. Niet gewijzigd.`);
           if (result.retired) warnings.push(`Seizoen ${seasonId}: ${result.retired} vervallen starts na hercontrole verborgen.`);
         } catch (error) { errors.push(`season_mapping: ${edition.season_id}: ${cleanError(error)}`); }
@@ -479,13 +481,14 @@ Deno.serve(async (request) => {
     }
     if (upcomingEvents === 0 && upcomingImportable === 0) warnings.push("geen bevestigd aankomend event in de 3SM-selectie");
 
-    const status = errors.length === 0 ? "success" : counts.events_seen > 0 ? "partial" : "failed";
+    const pending = warnings.filter(w => w.startsWith("roster_pending:"));
+    const status = errors.length === 0 && !pending.length ? "success" : counts.events_seen > 0 ? "partial" : "failed";
     const finishedAt = new Date().toISOString();
     await service.from("endurance_iracing_sync_runs").update({
       status,
       finished_at: finishedAt,
       ...counts,
-      error_summary: errors.length ? errors.join(" | ").slice(0, 1000) : null,
+      error_summary: [...errors,...pending].join(" | ").slice(0, 1000) || null,
       source_modified_at: calendarModifiedAt,
     }).eq("id", run.id);
     return json({ status, ...counts, coverage, upcoming_events: upcomingEvents, warnings, errors: errors.slice(0, 20), finished_at: finishedAt }, status === "success" ? 200 : status === "partial" ? 207 : 502);

@@ -40,6 +40,7 @@ export const IRACING_ENDURANCE_CARS: readonly IRacingEnduranceCar[] = [
   car("chevrolet-corvette-z06-gt3-r", "GT3", "Chevrolet Corvette Z06 GT3.R", "chevrolet-corvette-z06-gt3r"),
   car("ferrari-296-gt3", "GT3", "Ferrari 296 GT3", "ferrari-296-gt3"),
   car("ford-mustang-gt3", "GT3", "Ford Mustang GT3", "ford-mustang-gt3"),
+  car("lamborghini-temerario-gt3", "GT3", "Lamborghini Temerario GT3", "lamborghini-temerario-gt3"),
   car("lamborghini-huracan-gt3-evo", "GT3", "Lamborghini Huracán GT3 EVO", "lamborghini-huracan-gt3-evo"),
   car("mclaren-720s-gt3-evo", "GT3", "McLaren 720S GT3 EVO", "mclaren-720s-gt3-evo"),
   car("mercedes-amg-gt3-2020", "GT3", "Mercedes-AMG GT3 2020", "mercedes-amg-gt3-2020"),
