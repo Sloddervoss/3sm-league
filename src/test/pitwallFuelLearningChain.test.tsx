@@ -56,6 +56,13 @@ describe("normal endurance pitwall learning chain",()=>{
   mocks.fetch.mockImplementation(async()=>{const old=new Date(Date.now()-60000).toISOString();
   return {...withClock(), telemetry:{received_at:old}, v3_normalized:{...withClock().v3_normalized, capturedAt:old}};});
   await client.invalidateQueries({queryKey:["pitwall","rpc"]});
-  await waitFor(()=>expect(screen.queryByText("Sector 2/3")).not.toBeInTheDocument());
+  // An older poll never replaces an accepted frame; it also never proves freshness.
+  await new Promise(resolve=>setTimeout(resolve,50));
+  expect(screen.queryByText("Sector 2/3")).toBeInTheDocument();
+  cleanup();
+  const stale=await (async()=>{const old=new Date(Date.now()-60000).toISOString();
+    mocks.fetch.mockImplementation(async()=>{const data=withClock();return {...data,telemetry:{received_at:old},v3_normalized:{...data.v3_normalized,capturedAt:old}};});
+    return mount();})();
+  await waitFor(()=>expect(stale.queryByText("Sector 2/3")).not.toBeInTheDocument());
  });
 });
