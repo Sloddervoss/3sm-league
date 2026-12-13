@@ -8,9 +8,12 @@ afterEach(() => vi.useRealTimers());
 it.each([[0,"live"],[2999,"live"],[3000,"delayed"],[3001,"delayed"],[9999,"delayed"],[10000,"stale"],[10001,"stale"]] as const)("age %i", (age,status) => {
   expect(telemetryState(input, epoch+age)).toMatchObject({status,canAdvise:status==="live"});
 });
-it.each([undefined,"invalid",iso(1),iso(-10001)])("blocks bad clock %s", value => {
-  expect(telemetryState({...input,received:value},epoch).canAdvise).toBe(false);
+it.each([undefined,"invalid",iso(1),iso(-10001)])("blocks a bad measurement clock %s", value => {
   expect(telemetryState({...input,captured:value},epoch).canAdvise).toBe(false);
+});
+it("uses the measurement clock, not the server receipt, to detect the future", () => {
+  expect(telemetryState({...input,received:iso(5000)},epoch).status).toBe("live");
+  expect(telemetryState({...input,received:undefined},epoch).status).toBe("live");
 });
 it("expires without polling and requires a newer capture after an error", () => {
   vi.useFakeTimers(); vi.setSystemTime(epoch);

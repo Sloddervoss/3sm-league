@@ -19,9 +19,10 @@ const time = (value: unknown) => typeof value === "string" ? Date.parse(value) :
 export function telemetryState(frame: Frame, now: number, fence = -Infinity) {
   const received = time(frame.received);
   const captured = time(frame.captured);
-  const age = now - Math.min(received, captured);
+  const measured = Number.isFinite(captured) ? captured : received;
+  const age = now - measured;
   const status = frame.wrongSource ? "source" : frame.failed ? "error"
-    : !Number.isFinite(age) || Math.max(received, captured) > now ? "invalid"
+    : !Number.isFinite(captured) || captured > now ? "invalid"
     : captured <= fence ? "waiting"
     : age >= 10000 ? "stale" : age >= 3000 ? "delayed" : "live";
   const message = {

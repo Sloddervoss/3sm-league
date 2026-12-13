@@ -50,9 +50,10 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
   const toFinish = advice ? (perLap != null && advice.lapsToFinish != null ? perLap * advice.lapsToFinish : null)
     : strategy.fuel_to_finish_litres;
   const sufficient = advice ? null : strategy.fuel_sufficient_to_finish;
-  const currentLap = strategy.last_completed_laps;
-  const validWindow = window && finiteNonNegative(window.earliestLap) && finiteNonNegative(window.latestLap) && window.latestLap >= window.earliestLap ? window : null;
-  const windowPosition = validWindow && finiteNonNegative(currentLap) ? Math.max(0, Math.min(100, (currentLap - validWindow.earliestLap) / Math.max(1, validWindow.latestLap - validWindow.earliestLap) * 100)) : null;
+  const pitLap = advice ? advice.lapsCompleted ?? null : strategy.last_completed_laps;
+  const pitWindow = advice ? advice.window : window;
+  const validWindow = pitWindow && finiteNonNegative(pitWindow.earliestLap) && finiteNonNegative(pitWindow.latestLap) && pitWindow.latestLap >= pitWindow.earliestLap ? pitWindow : null;
+  const windowPosition = validWindow && finiteNonNegative(pitLap) ? Math.max(0, Math.min(100, (pitLap - validWindow.earliestLap) / Math.max(1, validWindow.latestLap - validWindow.earliestLap) * 100)) : null;
   const consumptionDelta = finiteNonNegative(perLap) && perLap > 0 && finiteNonNegative(raceAvg) && raceAvg > 0 ? perLap - raceAvg : null;
   const status = advice ? {label: isInsufficient ? "Geen advies" : isLowSample ? "Voorlopig" : "Adviesbasis"} : strategyStatusInfo(strategy.strategy_status);
   // De finishbehoefte is in liters bekend; het aantal rondes volgt daaruit, zodat
@@ -164,8 +165,8 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
 
       {consumptionDelta != null && <p className={`mt-1 text-[11px] ${consumptionDelta < 0 ? "text-emerald-300" : "text-orange-300"}`}>Δ vs racegem. {consumptionDelta >= 0 ? '+' : ''}{consumptionDelta.toFixed(3)} L/r</p>}
       {validWindow && <div className="mt-2 text-[12px]" data-pitwall-window="true">
-        <p className="flex justify-between text-slate-400"><span>Pitwindow{currentLap != null ? ` · nu R${currentLap}` : ""}</span><span className="font-mono text-emerald-300">R{validWindow.earliestLap}–{validWindow.latestLap}</span></p>
-        <div className="relative mt-1 h-2 rounded bg-emerald-400/20" role="img" aria-label={`Pitwindow ronde ${validWindow.earliestLap} tot ${validWindow.latestLap}${windowPosition != null ? `, huidige ronde ${currentLap}` : ''}`}>
+        <p className="flex justify-between text-slate-400"><span>Pitwindow{pitLap != null ? ` · nu R${pitLap}` : ""}</span><span className="font-mono text-emerald-300">R{validWindow.earliestLap}–{validWindow.latestLap}</span></p>
+        <div className="relative mt-1 h-2 rounded bg-emerald-400/20" role="img" aria-label={`Pitwindow ronde ${validWindow.earliestLap} tot ${validWindow.latestLap}${windowPosition != null ? `, huidige ronde ${pitLap}` : ''}`}>
           {windowPosition != null && <span className="absolute -top-0.5 h-3 w-1 bg-orange-400" style={{ left: `calc(${windowPosition}% - 2px)` }} />}
         </div>
 

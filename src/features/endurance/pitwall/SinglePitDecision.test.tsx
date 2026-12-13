@@ -3,6 +3,7 @@ import {expect, it} from "vitest";
 import {PitStrategyBlock} from "./PitStrategyBlock";
 import {StrategyForecast} from "./StrategyForecast";
 import {FuelPanel} from "./FuelPanel";
+import {PitwallPremiumView} from "./test-premium/PitwallPremiumView";
 import {advise,buildStrategySnapshot} from "./strategy";
 import type {PitwallStrategyRow} from "./pitwallHelpers";
 
@@ -13,6 +14,14 @@ it("keeps legacy stop commands out of expanded analysis",()=>{
   const {container} = render(<><PitStrategyBlock strategy={row} driverName={null}/>
     <StrategyForecast strategy={row} position={null} pace={null} plannedStints={[]} nextDriverName={null}/></>);
   expect(container.textContent).not.toMatch(/PIT DEZE RONDE|\+72|Banden wisselen|1[.,]2|55[.,]4/);
+});
+it("uses the decided window and lap on every route",()=>{
+  const snap=buildStrategySnapshot({strategy:row,v3:{capturedAt:new Date().toISOString(),fuel:{fuelLitres:31}},plannedLaps:40});
+  const advice=advise(snap);
+  const stale={...row,last_completed_laps:99};
+  const {container}=render(<FuelPanel strategy={stale} advice={{...advice,window:{earliestLap:18,latestLap:27} as typeof advice.window}} currentLitres={31}/>);
+  expect(container.textContent).toContain("nu R");
+  expect(container.textContent).not.toContain("R99");
 });
 it("uses only current advice, not a stale or contradictory row",()=>{
   const advice=advise(buildStrategySnapshot({strategy:row,v3:{capturedAt:new Date().toISOString(),fuel:{fuelLitres:31}},plannedLaps:40}));

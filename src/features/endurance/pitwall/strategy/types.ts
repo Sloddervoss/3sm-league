@@ -393,6 +393,8 @@ export interface Advice {
   lapsOnFuel: number | null;
   /** Rondes tot de finish; null als de afstand onbekend is (tijdrace zonder duur). */
   lapsToFinish: number | null;
+  /** Afgeronde ronden in dezelfde momentopname; ontbreekt bij handmatige fixtures. */
+  lapsCompleted?: number;
   /**
    * Brandstof tot de finish uit resterende sessietijd en gemiddelde rondetijd.
    * Ontbreekt een van beide, dan staan de getallen op null en zegt
