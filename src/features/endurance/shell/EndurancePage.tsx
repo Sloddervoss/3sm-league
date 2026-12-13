@@ -143,7 +143,7 @@ const EnduranceContent = () => {
           <SecondaryButton onClick={backToArchive} className="mt-4"><ArrowLeft className="h-4 w-4" /> Terug naar archief</SecondaryButton>
         </Panel>
       )
-    ) : selected ? <RaceWorkspace event={selected} onBack={backToList} /> : <><EnduranceNav section={section} onChange={changeSection} showManage={showManage} />{section === "upcoming" && <><UpcomingRaces onSelect={(event) => selectRace(event.id)} /><IRacingEventCatalog races={dbEvents} /></>}{section === "mine" && <MyRaces onSelect={(event) => selectRace(event.id)} />}{section === "archive" && <ArchivePanel />}{section === "manage" && <EventManager />}</>}</div></main>{!isFocus && <Footer />}</>;
+    ) : selected ? <RaceWorkspace event={selected} onBack={backToList} /> : <><EnduranceNav section={section} onChange={changeSection} showManage={showManage} />{section === "upcoming" && <><UpcomingRaces onSelect={(event) => selectRace(event.id)} /><IRacingEventCatalog races={dbEvents} /></>}{section === "mine" && <><IRacingEventCatalog races={dbEvents} mineOnly /><MyRaces onSelect={(event) => selectRace(event.id)} /></>}{section === "archive" && <ArchivePanel />}{section === "manage" && <EventManager />}</>}</div></main>{!isFocus && <Footer />}</>;
 };
 
 const EndurancePage = () => {
