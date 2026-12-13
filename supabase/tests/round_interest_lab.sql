@@ -10,7 +10,7 @@ create table auth.users(id uuid primary key);
 create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
 create function public.is_endurance_manager(uuid) returns boolean language sql stable as $$ select $1='00000000-0000-0000-0000-000000000003'::uuid $$;
 create table public.public_profiles(user_id uuid,iracing_name text,display_name text);
-create table public.endurance_iracing_events(id uuid primary key,source_key text,team_event boolean,active boolean,availability_status text,circuit text,local_class_ids text[]);
+create table public.endurance_iracing_events(id uuid primary key,source_key text,team_event boolean,active boolean,availability_status text,circuit text,local_class_ids text[],event_end_date date);
 create table public.endurance_iracing_event_slots(id uuid primary key,catalog_event_id uuid,session_start_at timestamptz,active boolean);
 create table public.endurance_iracing_event_interest(catalog_event_id uuid,user_id uuid);
 create table public.endurance_iracing_slot_interest(catalog_event_id uuid,catalog_slot_id uuid,user_id uuid,unique(catalog_slot_id,user_id));
