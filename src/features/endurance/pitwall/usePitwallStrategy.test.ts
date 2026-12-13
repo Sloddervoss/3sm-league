@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import type { V3Normalized } from "./pitwallHelpers";
+import { recordLiveTyreSample } from "./usePitwallStrategy";
+
+/**
+ * De bandenreeks is voertuighistorie. Een korte leemte in de identiteit of een
+ * bestuurderswissel mag hem niet wissen; een bewezen nieuwe sessie/auto wel.
+ */
+const frame = (lap: number, over: { driver?: string; session?: string | null; car?: string | null } = {}) => ({
+  transportSessionId: over.session === undefined ? "s1" : over.session,
+  timing: { completedLaps: lap },
+  identity: { carId: over.car === undefined ? "c1" : over.car, trackId: 596, currentDriverId: over.driver ?? "d1" },
+  vehicle: {
+    frontLeft: { wearPercent: 10 },
+    frontRight: { wearPercent: 11 },
+    rearLeft: { wearPercent: 12 },
+    rearRight: { wearPercent: 13 },
+  },
+} as unknown as V3Normalized);
+
+const key = "scope|s1|c1|id:596|gp";
+
+describe("bandenreeks-retentie", () => {
+  it("houdt metingen bij een ontbrekend identiteitsveld in hetzelfde frame", () => {
+    const state = { key: "", samples: [] as ReturnType<typeof recordLiveTyreSample> };
+    expect(recordLiveTyreSample(state, frame(1), key)).toHaveLength(1);
+    expect(recordLiveTyreSample(state, frame(2, { session: null, car: null }), key)).toHaveLength(2);
+  });
+
+  it("houdt voertuighistorie bij een bestuurderswissel", () => {
+    const state = { key: "", samples: [] as ReturnType<typeof recordLiveTyreSample> };
+    recordLiveTyreSample(state, frame(1, { driver: "d1" }), key);
+    recordLiveTyreSample(state, frame(2, { driver: "d2" }), key);
+    expect(state.samples.map((s) => s.lap)).toEqual([1, 2]);
+    recordLiveTyreSample(state, frame(3, { driver: "d1" }), key);
+    expect(state.samples.map((s) => s.lap)).toEqual([1, 2, 3]);
+  });
+
+  it("begint opnieuw bij een bewezen nieuwe sessie of auto", () => {
+    const state = { key: "", samples: [] as ReturnType<typeof recordLiveTyreSample> };
+    recordLiveTyreSample(state, frame(1), key);
+    recordLiveTyreSample(state, frame(2), key);
+    expect(recordLiveTyreSample(state, frame(3, { session: "s2" }), "scope|s2|c1|id:596|gp")).toHaveLength(1);
+    recordLiveTyreSample(state, frame(4), key);
+    expect(recordLiveTyreSample(state, frame(5, { car: "c2" }), "scope|s1|c2|id:596|gp")).toHaveLength(1);
+  });
+
+  it("legt zonder vier wielen geen half sample vast", () => {
+    const state = { key: "", samples: [] as ReturnType<typeof recordLiveTyreSample> };
+    recordLiveTyreSample(state, frame(1), key);
+    const half = { ...frame(2), vehicle: { ...frame(2).vehicle, rearRight: null } } as unknown as V3Normalized;
+    recordLiveTyreSample(state, half, key);
+    expect(state.samples.map((s) => s.lap)).toEqual([1]);
+  });
+});

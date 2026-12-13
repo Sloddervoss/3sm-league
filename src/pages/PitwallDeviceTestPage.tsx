@@ -1,4 +1,5 @@
 import { useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
+import { sourceInputFromV3, useSourceIdentity } from "@/features/endurance/pitwall/sourceIdentity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -271,8 +272,19 @@ export default function PitwallDeviceTestPage() {
     [detail],
   );
   const tele = detail?.telemetry;
+  /* Bewezen bron: apparaat + sessie + fysieke auto + circuit. Een ontbrekend
+   * veld in één poll is onbekend en erft de vorige bewezen waarde; alleen een
+   * andere bekende waarde wisselt de sleutel en de bewaarde historie. */
+  const source = useSourceIdentity(JSON.stringify(["device", user?.id ?? "", deviceId ?? ""]), sourceInputFromV3(v3, {
+    session: tele?.session_id ?? null,
+    car: tele?.car_id ?? null,
+    trackConfig: tele?.track_config ?? null,
+    trackName: tele?.track_name ?? null,
+    driver: tele?.current_driver_id ?? null,
+  }));
+  const contextKey = source.key;
   const freshness = useTelemetryState({
-    scope: JSON.stringify([user?.id,deviceId]), received:tele?.received_at,
+    scope: JSON.stringify(["device", user?.id ?? "", deviceId ?? ""]), identity: contextKey, received:tele?.received_at,
     captured:v3?.capturedAt ?? tele?.captured_at,
     failed:Boolean(detailQuery.error),wrongSource:Boolean(detail?.device?.id && detail.device.id !== deviceId),
   });
@@ -281,7 +293,7 @@ export default function PitwallDeviceTestPage() {
   const strategy = useMemo(() => deviceStrategyRow(live ? v3 : null), [v3, live]);
   const learnedFuel = resolveFuelLearning(sandboxQuery.error ? null : sandboxQuery.data?.learningFuel, live ? v3 : null, Date.now());
   const strategyAdvice = usePitwallStrategy({ strategy, v3: live ? v3 : null,
-    sourceKey: JSON.stringify([user?.id, deviceId,tele?.session_id,tele?.race_run_id]), nowMs: Date.now(), learnedFuelUpper: learnedFuel?.upper });
+    sourceKey: contextKey, nowMs: Date.now(), learnedFuelUpper: learnedFuel?.upper });
   // Een verversde strategierij is geen nieuw telemetrieframe. Zonder live feed
   // mag de band geen oude stop of tankinhoud blijven voorstellen.
   const effectiveAdvice = live ? strategyAdvice : withoutLiveTelemetry(strategyAdvice);
@@ -343,15 +355,6 @@ export default function PitwallDeviceTestPage() {
   const ownCarName = tele?.car_name ?? v3?.identity?.carName ?? null;
   const trackLabel = deviceTrackLabel(v3, tele?.track_name) || "";
   const linkedTeamName = (detail?.endurance_team as Record<string, unknown> | null)?.["name"] as string | null | undefined;
-  const contextKey = [
-    user?.id, v3?.transportSessionId, v3?.identity?.carId, v3?.identity?.trackId, v3?.identity?.currentDriverId,
-    deviceId ?? "",
-    detail?.device?.last_session_id ?? "",
-    tele?.session_id ?? "",
-    tele?.race_run_id ?? "",
-    trackLabel,
-    ownDriverName ?? "",
-  ].join("|");
   const dataGap = !live;
   const lastSeen = relTime(detail?.health?.received_at);
 

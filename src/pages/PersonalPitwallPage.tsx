@@ -1,4 +1,5 @@
 import { useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
+import { sourceInputFromV3, useSourceIdentity } from "@/features/endurance/pitwall/sourceIdentity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -326,8 +327,19 @@ export default function PersonalPitwallPage() {
     [detail],
   );
   const tele = detail?.telemetry;
+  /* Bewezen bron: apparaat + sessie + fysieke auto + circuit. Ontbrekende
+   * velden in één poll erven de vorige bewezen waarde; alleen een andere
+   * bekende waarde wisselt de sleutel en dus de bewaarde reeks. */
+  const source = useSourceIdentity(JSON.stringify(["personal", user?.id ?? "", deviceId ?? ""]), sourceInputFromV3(v3, {
+    session: tele?.session_id ?? null,
+    car: tele?.car_id ?? null,
+    trackConfig: tele?.track_config ?? null,
+    trackName: tele?.track_name ?? null,
+    driver: tele?.current_driver_id ?? null,
+  }));
+  const contextKey = source.key;
   const freshness = useTelemetryState({
-    scope: JSON.stringify([user?.id,deviceId]), received:tele?.received_at,
+    scope: JSON.stringify(["personal", user?.id ?? "", deviceId ?? ""]), identity: contextKey, received:tele?.received_at,
     captured:v3?.capturedAt ?? tele?.captured_at,
     failed:Boolean(detailQuery.error),wrongSource:Boolean(detail?.device?.id && detail.device.id !== deviceId),
   });
@@ -346,7 +358,7 @@ export default function PersonalPitwallPage() {
   const tyreEstimate: TyreEstimate | null = useMemo(() => naarTyreEstimate(tyre.estimate), [tyre.estimate]);
   const strategy = useMemo(() => deviceStrategyRow(live ? v3 : null), [v3, live]);
   const strategyAdvice = usePitwallStrategy({ strategy, v3: live ? v3 : null,
-    sourceKey: JSON.stringify([user?.id, deviceId,tele?.session_id,tele?.race_run_id]), nowMs: Date.now(), learnedFuelUpper: null });
+    sourceKey: contextKey, nowMs: Date.now(), learnedFuelUpper: null });
   const effectiveAdvice = live ? strategyAdvice : withoutLiveTelemetry(strategyAdvice);
   const standings = useMemo(() => deriveStandings(live ? v3 : null, 40), [v3,live]);
   const pace = devicePace(live ? v3 : null);
@@ -376,15 +388,6 @@ export default function PersonalPitwallPage() {
   const trackLabel = deviceTrackLabel(v3, tele?.track_name) || "";
   const linkedTeamName = (detail?.endurance_team as Record<string, unknown> | null)?.["name"] as string | null | undefined;
   const sessionPace = sandboxQuery.data?.pace ?? null;
-  const contextKey = [
-    user?.id, v3?.transportSessionId, v3?.identity?.carId, v3?.identity?.trackId, v3?.identity?.currentDriverId,
-    deviceId ?? "",
-    detail?.device?.last_session_id ?? "",
-    tele?.session_id ?? "",
-    tele?.race_run_id ?? "",
-    trackLabel,
-    ownDriverName ?? "",
-  ].join("|");
 
   const showArchive = useCallback(() => {
     const archive = archiveRef.current;

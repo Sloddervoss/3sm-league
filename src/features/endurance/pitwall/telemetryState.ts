@@ -1,7 +1,14 @@
 import { useEffect, useLayoutEffect, useReducer, useRef } from "react";
 
 interface Frame {
+  /** Toegang: actor/event/team of device. */
   scope: string;
+  /**
+   * Bewezen bron: sessie + fysieke auto + circuit. De fence/watermark hoort aan
+   * deze identiteit, niet alleen aan de toegang. Zonder dit veld blijft de
+   * bestaande scope leidend (bijvoorbeeld in geïsoleerde tests).
+   */
+  identity?: string;
   received: unknown;
   captured: unknown;
   failed: boolean;
@@ -28,8 +35,10 @@ export function telemetryState(frame: Frame, now: number, fence = -Infinity) {
 /** Deadlines only, no extra network requests. A receipt is not a new capture. */
 export function useTelemetryState(frame: Frame) {
   const [, tick] = useReducer((n: number) => n + 1, 0);
-  const last = useRef({scope:frame.scope, high:-Infinity, fence:-Infinity});
-  const previous = last.current.scope === frame.scope ? last.current : {scope:frame.scope, high:-Infinity, fence:-Infinity};
+  // De fence/watermark hangt aan de bewezen bron, niet alleen aan de toegang.
+  const binding = frame.identity ? `${frame.scope}\u0000${frame.identity}` : frame.scope;
+  const last = useRef({scope:binding, high:-Infinity, fence:-Infinity});
+  const previous = last.current.scope === binding ? last.current : {scope:binding, high:-Infinity, fence:-Infinity};
   const now = Date.now();
   const captured = time(frame.captured);
   const high = Number.isFinite(captured) && captured <= now && !frame.wrongSource ? Math.max(previous.high,captured) : previous.high;
@@ -37,8 +46,8 @@ export function useTelemetryState(frame: Frame) {
   const fence = failed ? high : previous.fence;
   const state = telemetryState(frame,now,fence);
   useLayoutEffect(() => {
-    last.current = {scope:frame.scope,high,fence};
-  },[frame.scope, high, fence]);
+    last.current = {scope:binding,high,fence};
+  },[binding, high, fence]);
   useEffect(() => {
     const refresh = () => tick();
     const next = state.status === "live" ? 3000 : state.status === "delayed" ? (Math.floor(state.age/1000)+1)*1000 : null;
