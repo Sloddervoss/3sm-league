@@ -150,18 +150,30 @@ export function DecisionBand({ advice }: { advice: Advice }) {
             data-pitwall-stop-shortfall={
               projectie.uncoveredLitres == null ? "unknown" : projectie.uncoveredLitres
             }
+            data-pitwall-finish-feasible={
+              projectie.race?.finishFeasible == null
+                ? "unknown"
+                : String(projectie.race.finishFeasible)
+            }
+            data-pitwall-stops-used={
+              projectie.race?.stopsUsed == null ? "unknown" : projectie.race.stopsUsed
+            }
           >
             {projectie.arrivalLitres != null && (
               <p data-pitwall-stop-arrival>
                 verwacht bij aankomst{" "}
                 <span className="font-bold text-gray-100">
-                  {formatLitres(projectie.arrivalLitres)} L
+                  {formatLitres(projectie.arrivalLitres, projectie.fillStepLitres)} L
                 </span>
                 {projectie.roomAtArrivalLitres != null && (
-                  <> · ruimte {formatLitres(projectie.roomAtArrivalLitres)} L</>
+                  <> · ruimte {formatLitres(projectie.roomAtArrivalLitres, projectie.fillStepLitres)} L</>
                 )}
                 {projectie.targetAfterServiceLitres != null && (
-                  <> · doel na service {formatLitres(projectie.targetAfterServiceLitres)} L</>
+                  <>
+                    {" "}
+                    · doel na service{" "}
+                    {formatLitres(projectie.targetAfterServiceLitres, projectie.fillStepLitres)} L
+                  </>
                 )}
               </p>
             )}
@@ -249,7 +261,11 @@ export function DecisionBand({ advice }: { advice: Advice }) {
           <Stat
             icon={<Fuel className="h-4 w-4" />}
             label="bijtanken"
-            waarde={advice.fuelToAddLitres == null ? "—" : `${formatLitres(advice.fuelToAddLitres)} L`}
+            waarde={
+              advice.fuelToAddLitres == null
+                ? "—"
+                : `${formatLitres(advice.fuelToAddLitres, projectie?.fillStepLitres)} L`
+            }
             onbekend={advice.fuelToAddLitres == null}
           />
           <div className="flex min-w-[104px] flex-col justify-center rounded-xl border border-white/5 bg-black/20 px-3 py-2">

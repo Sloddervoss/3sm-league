@@ -1,7 +1,8 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { DecisionBand } from "./DecisionBand";
-import type { Advice, StopProjection, TyreFuelComparison } from "./strategy/types";
+import { advise } from "./strategy/advise";
+import type { Advice, RaceProjection, StopProjection, StrategySnapshot, TyreFuelComparison } from "./strategy/types";
 import type { TyreAdvice } from "./strategy/tyreWear";
 import type { TyreEstimate } from "./strategy/tyreGrade";
 
@@ -85,8 +86,21 @@ const projection = (overrides: Partial<StopProjection> = {}): StopProjection => 
   totalShortfallLitres: 0,
   boxReachable: true,
   roundedToStep: false,
+  fillStepLitres: 1,
+  race: null,
   reasonCode: "ok",
   reason: "Verwacht 15 L bij aankomst; 85 L bijtanken tot 100 L.",
+  ...overrides,
+});
+
+const race = (overrides: Partial<RaceProjection> = {}): RaceProjection => ({
+  stints: [],
+  plannedStops: 3,
+  stopsUsed: 3,
+  finishFeasible: true,
+  totalShortfallLitres: 0,
+  reasonCode: "ok",
+  reason: "Finish bereikt in 4 stint(s) met 3 stop(s).",
   ...overrides,
 });
 
@@ -246,7 +260,9 @@ describe("DecisionBand", () => {
 describe("DecisionBand — stopprojectie", () => {
   it("toont 85 L voor de stop en niet de 70 L ruimte van nu", () => {
     const { container } = render(
-      <DecisionBand advice={advice({ fuelToAddLitres: 85, stopProjection: projection() })} />,
+      <DecisionBand
+        advice={advice({ fuelToAddLitres: 85, stopProjection: projection({ race: race() }) })}
+      />,
     );
 
     expect(screen.getByText("PIT OVER 5 RONDES")).toBeInTheDocument();
@@ -256,6 +272,7 @@ describe("DecisionBand — stopprojectie", () => {
     const blok = container.querySelector("[data-pitwall-stop-projection='ok']");
     expect(blok?.getAttribute("data-pitwall-stop-add")).toBe("85");
     expect(blok?.getAttribute("data-pitwall-room-now")).toBe("70");
+    expect(blok?.getAttribute("data-pitwall-finish-feasible")).toBe("true");
     expect(blok?.textContent).toContain("verwacht bij aankomst 15 L");
     expect(blok?.textContent).toContain("ruimte 85 L");
     expect(blok?.textContent).toContain("doel na service 100 L");
@@ -293,6 +310,12 @@ describe("DecisionBand — stopprojectie", () => {
     expect(container.querySelector("[data-pitwall-stop-unknown]")).not.toBeNull();
     // De aankomst is wél bekend; alleen de opdracht ontbreekt.
     expect(container.querySelector("[data-pitwall-stop-arrival]")?.textContent).toContain("15 L");
+    // Zonder maximum geen groen haalbaarheidsoordeel, ook niet impliciet.
+    expect(
+      container
+        .querySelector("[data-pitwall-stop-projection]")
+        ?.getAttribute("data-pitwall-finish-feasible"),
+    ).toBe("unknown");
   });
 
   it("zegt waarom de liters ontbreken als de afstand tot de box onbekend is", () => {
@@ -348,6 +371,107 @@ describe("DecisionBand — stopprojectie", () => {
     )).toBe("26");
   });
 
+  it("toont 10,5 L bij een bewezen stap van 0,5 L", () => {
+    render(
+      <DecisionBand
+        advice={advice({
+          fuelToAddLitres: 10.5,
+          stopProjection: projection({
+            neededLitres: 10.5,
+            fuelToAddLitres: 10.5,
+            targetAfterServiceLitres: 25.5,
+            uncoveredLitres: 0,
+            fillStepLitres: 0.5,
+            reason: "Verwacht 15 L bij aankomst; 10,5 L bijtanken tot 25,5 L.",
+          }),
+        })}
+      />,
+    );
+
+    expect(screen.getByText("10,5 L")).toBeInTheDocument();
+  });
+
+  it("toont 10,55 L bij een stap van 0,05 L en geen 10,6 L", () => {
+    const { container } = render(
+      <DecisionBand
+        advice={advice({
+          fuelToAddLitres: 10.55,
+          stopProjection: projection({
+            neededLitres: 10.53,
+            fuelToAddLitres: 10.55,
+            targetAfterServiceLitres: 25.55,
+            uncoveredLitres: 0,
+            roundedToStep: true,
+            fillStepLitres: 0.05,
+            reason: "Verwacht 15 L bij aankomst; 10,55 L bijtanken tot 25,55 L.",
+          }),
+        })}
+      />,
+    );
+
+    expect(screen.getByText("10,55 L")).toBeInTheDocument();
+    expect(container.textContent).toContain("doel na service 25,55 L");
+    expect(container.textContent).not.toContain("10,6 L");
+    expect(container.textContent).not.toContain("10,5 L");
+  });
+
+  it("meldt een tegenstrijdige stop zonder het pitmoment te verliezen", () => {
+    const { container } = render(
+      <DecisionBand
+        advice={advice({
+          fuelToAddLitres: null,
+          stopProjection: projection({
+            arrivalLitres: null,
+            roomAtArrivalLitres: null,
+            neededFromBoxLitres: null,
+            neededLitres: null,
+            fuelToAddLitres: null,
+            targetAfterServiceLitres: null,
+            uncoveredLitres: null,
+            totalShortfallLitres: null,
+            boxReachable: null,
+            reasonCode: "contradictory_distance",
+            reason:
+              "De opgegeven stop ligt later dan het laatste haalbare pitmoment; de stop is gewijzigd of gemist.",
+          }),
+        })}
+      />,
+    );
+
+    expect(screen.getByText("PIT OVER 5 RONDES")).toBeInTheDocument();
+    expect(screen.getByText(/gewijzigd of gemist/)).toBeInTheDocument();
+    expect(container.querySelector("[data-pitwall-stop-arrival]")).toBeNull();
+    expect(container.querySelector("[data-pitwall-stop-unknown]")).not.toBeNull();
+  });
+
+  it("maakt van een tekort in het plan geen groene haalbaarheidsclaim", () => {
+    const { container } = render(
+      <DecisionBand
+        advice={advice({
+          fuelToAddLitres: 85,
+          stopProjection: projection({
+            race: race({
+              finishFeasible: false,
+              reasonCode: "plan_shortfall",
+              totalShortfallLitres: 29,
+              reason: "Met 2 stop(s) blijft er 29 L tekort in de laatste stint.",
+            }),
+          }),
+        })}
+      />,
+    );
+
+    expect(
+      container
+        .querySelector("[data-pitwall-stop-projection]")
+        ?.getAttribute("data-pitwall-finish-feasible"),
+    ).toBe("false");
+    // De band noemt de finish niet haalbaar en toont het plan- tekort niet als
+    // tankopdracht; alleen het volume van de genoemde stop staat er.
+    expect(container.textContent).not.toContain("haalbaar");
+    expect(container.textContent).not.toContain("29 L");
+  });
+
   it("toont geen stopprojectie bij blijven buiten", () => {
     const { container } = render(
       <DecisionBand
@@ -363,6 +487,71 @@ describe("DecisionBand — stopprojectie", () => {
     expect(screen.getByText("BLIJF BUITEN")).toBeInTheDocument();
     expect(container.querySelector("[data-pitwall-stop-projection]")).toBeNull();
     expect(container.textContent).not.toContain("bij aankomst");
+  });
+});
+
+/**
+ * Dezelfde motor, maar dan door de band heen. Zo is bewezen dat het getal dat
+ * `advise()` rekent ook het getal is dat de rijder ziet.
+ */
+describe("DecisionBand — echte motor", () => {
+  const engineSnapshot = (overrides: Partial<StrategySnapshot> = {}): StrategySnapshot => ({
+    raceClockSeconds: 600,
+    lapsCompleted: 10,
+    currentLapSeconds: 90,
+    fuelLitres: 30,
+    tankCapacityLitres: 100,
+    plannedLaps: 70,
+    plannedDurationMinutes: null,
+    fuelPerLapSamples: [3, 3, 3, 3],
+    fuelPerLapPrior: null,
+    sampleAgeSeconds: 1,
+    pitLaneSeconds: null,
+    secondsPerLitre: 1,
+    tyreSeconds: 30,
+    lapsToPitBox: 5,
+    sessionFuelLimitLitres: 100,
+    fuelFillStepLitres: 1,
+    tyreEstimate: {
+      grade: "A",
+      source: "server",
+      weakest: "fl",
+      restPct: 60,
+      ratePerLap: 4,
+      marginPp: 1,
+      sigmaLaps: 1,
+      lapsToThreshold: 5,
+      lapsRange: { low: 4, high: 6 },
+      pctRange: null,
+      cause: null,
+      causeLap: null,
+      causeLaps: 10,
+      limitPct: 40,
+      samples: 10,
+    },
+    ...overrides,
+  });
+
+  it("toont 85 L uit advise() en noemt de finish alleen bewezen haalbaar", () => {
+    const { container } = render(<DecisionBand advice={advise(engineSnapshot())} />);
+
+    expect(screen.getByText("PIT OVER 5 RONDES")).toBeInTheDocument();
+    expect(screen.getByText("85 L")).toBeInTheDocument();
+    expect(
+      container
+        .querySelector("[data-pitwall-stop-projection]")
+        ?.getAttribute("data-pitwall-finish-feasible"),
+    ).toBe("true");
+    expect(container.textContent).toContain("verwacht bij aankomst 15 L");
+  });
+
+  it("toont 10,5 L uit advise() voor de laatste korte stint", () => {
+    const advies = advise(engineSnapshot({ plannedLaps: 23, fuelFillStepLitres: 0.5 }));
+    const { container } = render(<DecisionBand advice={advies} />);
+
+    expect(screen.getByText("PIT OVER 5 RONDES")).toBeInTheDocument();
+    expect(screen.getByText("10,5 L")).toBeInTheDocument();
+    expect(container.textContent).toContain("doel na service 25,5 L");
   });
 });
 

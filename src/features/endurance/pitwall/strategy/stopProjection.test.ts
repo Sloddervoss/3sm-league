@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { advise } from "./advise";
-import { projectStop } from "./stopProjection";
+import { formatLitres, projectStop } from "./stopProjection";
 import type { StopProjectionInput } from "./stopProjection";
 import type { StrategySnapshot } from "./types";
 
@@ -69,7 +69,150 @@ describe("projectStop — verplicht proefgeval", () => {
     const projectie = projectStop(
       input({ fuelLitres: 10, allowedMaxLitres: 20, lapsToBox: 1, lapsToFinish: 60, remainingFillStops: 1 }),
     );
-    expect(projectie.totalShortfallLitres).toBe(151.5);
+    expect(projectie.totalShortfallLitres).toBe(157);
+  });
+});
+
+describe("projectStop — meerstops-simulatie per stint", () => {
+  it("simuleert alle stints en de laatste korte stint", () => {
+    // 80 rondes, 3 stops: 5 + 33 + 33 + 9. De laatste stint is kort.
+    const projectie = projectStop(
+      input({ lapsToFinish: 80, remainingFillStops: 3, fillStepLitres: 0.5 }),
+    );
+    const race = projectie.race!;
+
+    expect(race.stints.map((stint) => stint.laps)).toEqual([5, 33, 33, 9]);
+    expect(race.stints.map((stint) => stint.fuelToAddLitres)).toEqual([85, 99, 27.5, 0]);
+    expect(race.stints[0].arrivalLitres).toBe(15);
+    expect(race.stints[3].toFinish).toBe(true);
+    // De laatste stint eindigt met precies één reserve (0,5 ronde × 3 L).
+    expect(race.stints[3].arrivalLitres).toBeCloseTo(1.5, 6);
+    expect(race.stopsUsed).toBe(3);
+    expect(race.plannedStops).toBe(3);
+    expect(race.finishFeasible).toBe(true);
+    expect(projectie.totalShortfallLitres).toBe(0);
+
+    // Totaal: start 30 + 85 + 99 + 27,5 = 241,5; 80 rondes × 3 = 240;
+    // er blijft dus precies één reserve van 1,5 L over, niet twee.
+    const totaalGetankt = race.stints.reduce(
+      (som, stint) => som + (stint.fuelToAddLitres ?? 0),
+      0,
+    );
+    expect(totaalGetankt + 30 - 80 * 3).toBeCloseTo(1.5, 6);
+  });
+
+  it("noemt de finish niet haalbaar als het geplande aantal stops tekortschiet", () => {
+    // Twee stops: na de tweede is er nog 42 rondes, maar de tank haalt er 33.
+    const projectie = projectStop(input({ lapsToFinish: 80, remainingFillStops: 2 }));
+    const race = projectie.race!;
+
+    expect(race.finishFeasible).toBe(false);
+    expect(race.reasonCode).toBe("plan_shortfall");
+    expect(race.totalShortfallLitres).toBe(26);
+    expect(race.stints.map((stint) => stint.laps)).toEqual([5, 33, 42]);
+    expect(race.stints[2].arrivalLitres).toBe(-26);
+    // Geen extra stop verzinnen om er alsnog een groen oordeel van te maken.
+    expect(race.stopsUsed).toBe(2);
+  });
+
+  it("geeft zonder bewezen instelstap geen haalbaarheidsoordeel", () => {
+    const projectie = projectStop(
+      input({ lapsToFinish: 80, remainingFillStops: 3, fillStepLitres: null }),
+    );
+    expect(projectie.fuelToAddLitres).toBeNull();
+    expect(projectie.totalShortfallLitres).toBeNull();
+    expect(projectie.race!.finishFeasible).toBeNull();
+    expect(projectie.race!.reasonCode).toBe("unknown");
+    expect(projectie.race!.stints[0].fuelToAddLitres).toBeNull();
+    expect(projectie.race!.stints[1].fuelToAddLitres).toBeNull();
+  });
+
+  it("simuleert niet zonder bewezen aantal resterende stops", () => {
+    const projectie = projectStop(input({ lapsToFinish: 80, remainingFillStops: null }));
+    expect(projectie.race).toBeNull();
+    expect(projectie.totalShortfallLitres).toBeNull();
+  });
+});
+
+describe("projectStop — marge vóór de box", () => {
+  it("weigert een lege aankomst als de auto nog moet rijden", () => {
+    const projectie = projectStop(input({ fuelLitres: 3, lapsToBox: 1 }));
+    expect(projectie.arrivalLitres).toBe(0);
+    expect(projectie.boxReachable).toBe(false);
+    expect(projectie.reasonCode).toBe("no_arrival_margin");
+    expect(projectie.fuelToAddLitres).toBeNull();
+  });
+
+  it("accepteert een lege tank alleen als de auto al in de box staat", () => {
+    const projectie = projectStop(
+      input({ fuelLitres: 0, lapsToBox: 0, lapsBoxToTarget: 20, reserveLaps: 0, inBox: true }),
+    );
+    expect(projectie.arrivalLitres).toBe(0);
+    expect(projectie.boxReachable).toBe(true);
+    expect(projectie.fuelToAddLitres).toBe(60);
+  });
+
+  it("wijst nul aankomst op de boxafstand zonder inBox af", () => {
+    const projectie = projectStop(input({ fuelLitres: 0, lapsToBox: 0, inBox: false }));
+    expect(projectie.reasonCode).toBe("no_arrival_margin");
+    expect(projectie.boxReachable).toBe(false);
+    expect(projectie.fuelToAddLitres).toBeNull();
+  });
+});
+
+describe("projectStop — tegenstrijdige afstanden", () => {
+  it("weigert een box voorbij de finish", () => {
+    const projectie = projectStop(input({ lapsToFinish: 60, lapsToBox: 70 }));
+    expect(projectie.reasonCode).toBe("contradictory_distance");
+    expect(projectie.fuelToAddLitres).toBeNull();
+    expect(projectie.arrivalLitres).toBeNull();
+  });
+
+  it("weigert een box plus doel voorbij de finish", () => {
+    const projectie = projectStop(
+      input({ lapsToFinish: 60, lapsToBox: 5, lapsBoxToTarget: 60 }),
+    );
+    expect(projectie.reasonCode).toBe("contradictory_distance");
+    expect(projectie.fuelToAddLitres).toBeNull();
+  });
+
+  it("weigert een stop die later ligt dan het laatste pitmoment", () => {
+    const projectie = projectStop(input({ lapsToBox: 9, latestStopLaps: 5 }));
+    expect(projectie.reasonCode).toBe("contradictory_distance");
+    expect(projectie.reason).toContain("gewijzigd of gemist");
+    expect(projectie.fuelToAddLitres).toBeNull();
+  });
+
+  it("behandelt een bandenstop zonder geplande brandstofstop niet als tegenspraak", () => {
+    // De tank haalt de finish; de stop is er voor de banden. Geen brandstofstop
+    // gepland, maar de boxafstand bestaat wel.
+    const projectie = projectStop(
+      input({
+        fuelLitres: 70,
+        lapsToFinish: 20,
+        lapsToBox: 5,
+        lapsBoxToTarget: 15,
+        remainingFillStops: 0,
+      }),
+    );
+    expect(projectie.reasonCode).toBe("ok");
+    expect(projectie.fuelToAddLitres).toBe(0);
+    expect(projectie.race!.finishFeasible).toBe(true);
+    expect(projectie.race!.stopsUsed).toBe(1);
+  });
+});
+
+describe("projectStop — instelstap kleiner dan 0,1 L", () => {
+  it("rondt de opdracht op de fijne stap af en toont die precisie", () => {
+    // 8,01 rondes + 0,5 reserve = 8,51 × 3 = 25,53; aankomst 15 → 10,53 nodig.
+    const projectie = projectStop(
+      input({ lapsBoxToTarget: 8.01, fillStepLitres: 0.05 }),
+    );
+    expect(projectie.neededLitres).toBe(10.53);
+    expect(projectie.fuelToAddLitres).toBe(10.55);
+    expect(formatLitres(projectie.fuelToAddLitres!, 0.05)).toBe("10,55");
+    expect(formatLitres(85, 0.05)).toBe("85");
+    expect(formatLitres(10.53, 0.1)).toBe("10,5");
   });
 });
 
@@ -121,7 +264,14 @@ describe("projectStop — grensgevallen", () => {
 
   it("vult een exact passende tank tot de limiet", () => {
     const projectie = projectStop(
-      input({ fuelLitres: 0, lapsToBox: 0, lapsBoxToTarget: 50, reserveLaps: 0, fuelPerLap: 2 }),
+      input({
+        fuelLitres: 0,
+        lapsToBox: 0,
+        lapsBoxToTarget: 50,
+        reserveLaps: 0,
+        fuelPerLap: 2,
+        inBox: true,
+      }),
     );
     expect(projectie.arrivalLitres).toBe(0);
     expect(projectie.roomAtArrivalLitres).toBe(100);
@@ -133,7 +283,7 @@ describe("projectStop — grensgevallen", () => {
 
   it("rekent vanuit een lege tank bij de box", () => {
     const projectie = projectStop(
-      input({ fuelLitres: 0, lapsToBox: 0, lapsBoxToTarget: 20, reserveLaps: 0 }),
+      input({ fuelLitres: 0, lapsToBox: 0, lapsBoxToTarget: 20, reserveLaps: 0, inBox: true }),
     );
     expect(projectie.arrivalLitres).toBe(0);
     expect(projectie.roomNowLitres).toBe(100);
@@ -176,6 +326,16 @@ describe("projectStop — grensgevallen", () => {
   it("tankt niet voor een laatste korte stint die de tank al haalt", () => {
     const projectie = projectStop(input({ lapsBoxToTarget: 4 }));
     expect(projectie.arrivalLitres).toBe(15);
+    expect(projectie.neededLitres).toBe(0);
+    expect(projectie.fuelToAddLitres).toBe(0);
+  });
+
+  it("vraagt geen reserve als de box op de finish ligt", () => {
+    const projectie = projectStop(
+      input({ fuelLitres: 16, lapsToBox: 5, lapsBoxToTarget: 0, reserveLaps: 0.5 }),
+    );
+    expect(projectie.arrivalLitres).toBe(1);
+    expect(projectie.neededFromBoxLitres).toBe(0);
     expect(projectie.neededLitres).toBe(0);
     expect(projectie.fuelToAddLitres).toBe(0);
   });
@@ -243,8 +403,8 @@ describe("projectStop — weigert zonder bewijs", () => {
 
   it("wijst negatieve invoer af in plaats van ermee te rekenen", () => {
     expect(projectStop(input({ fuelLitres: -1 })).reasonCode).toBe("unknown_fuel");
-    expect(projectStop(input({ lapsToBox: -1 })).reasonCode).toBe("unknown_distance");
-    expect(projectStop(input({ lapsBoxToTarget: -1 })).reasonCode).toBe("unknown_target");
+    expect(projectStop(input({ lapsToBox: -1 })).reasonCode).toBe("contradictory_distance");
+    expect(projectStop(input({ lapsBoxToTarget: -1 })).reasonCode).toBe("contradictory_distance");
     expect(projectStop(input({ allowedMaxLitres: 0 })).reasonCode).toBe("unknown_limit");
   });
 });
@@ -312,5 +472,108 @@ describe("advise — stopprojectie in de echte motor", () => {
     expect(advies.decision).toBe("NO_ADVICE");
     expect(advies.stopProjection).toBeNull();
     expect(advies.fuelToAddLitres).toBeNull();
+  });
+
+  /** Een bandengrens op 5 rondes, zodat de motor de stop op 5 naam geeft. */
+  const tyreVijf = () =>
+    ({
+      grade: "A" as const,
+      source: "server" as const,
+      weakest: "fl" as const,
+      restPct: 60,
+      ratePerLap: 4,
+      marginPp: 1,
+      sigmaLaps: 1,
+      lapsToThreshold: 5,
+      lapsRange: { low: 4, high: 6 },
+      pctRange: null,
+      cause: null,
+      causeLap: null,
+      causeLaps: 10,
+      limitPct: 40,
+      samples: 10,
+    });
+
+  it("geeft 85 L bij de stop van 5 rondes en simuleert de rest", () => {
+    const advies = advise(snapshot({ lapsToPitBox: 5, tyreEstimate: tyreVijf() }));
+
+    expect(advies.decision).toBe("PIT_IN_LAPS");
+    expect(advies.lapsUntilPit).toBe(5);
+    expect(advies.stopProjection!.arrivalLitres).toBe(15);
+    expect(advies.fuelToAddLitres).toBe(85);
+    expect(advies.stopProjection!.race!.finishFeasible).toBe(true);
+    expect(advies.stopProjection!.race!.stints.map((stint) => stint.laps)).toEqual([5, 33, 22]);
+  });
+
+  it("geeft 10,5 L bij een laatste korte stint van 8 rondes", () => {
+    const advies = advise(
+      snapshot({
+        plannedLaps: 23,
+        lapsToPitBox: 5,
+        fuelFillStepLitres: 0.5,
+        tyreEstimate: tyreVijf(),
+      }),
+    );
+
+    expect(advies.decision).toBe("PIT_IN_LAPS");
+    expect(advies.lapsUntilPit).toBe(5);
+    expect(advies.fuelToAddLitres).toBe(10.5);
+    expect(advies.stopProjection!.race!.finishFeasible).toBe(true);
+    expect(advies.stopProjection!.race!.stints.map((stint) => stint.laps)).toEqual([5, 8]);
+    expect(advies.stopProjection!.race!.stints[1].arrivalLitres).toBeCloseTo(1.5, 6);
+  });
+
+  it("noemt de finish niet haalbaar als het toegestane maximum onbekend is", () => {
+    const advies = advise(
+      snapshot({
+        lapsToPitBox: 5,
+        sessionFuelLimitLitres: null,
+        tyreEstimate: tyreVijf(),
+      }),
+    );
+
+    expect(advies.decision).toBe("PIT_IN_LAPS");
+    expect(advies.lapsUntilPit).toBe(5);
+    expect(advies.fuelToAddLitres).toBeNull();
+    expect(advies.stopProjection!.reasonCode).toBe("unknown_limit");
+    expect(advies.stopProjection!.race).toBeNull();
+  });
+
+  it("noemt de finish niet haalbaar als de instelstap onbekend is", () => {
+    const advies = advise(
+      snapshot({
+        lapsToPitBox: 5,
+        fuelFillStepLitres: null,
+        tyreEstimate: tyreVijf(),
+      }),
+    );
+
+    expect(advies.decision).toBe("PIT_IN_LAPS");
+    expect(advies.fuelToAddLitres).toBeNull();
+    expect(advies.stopProjection!.reasonCode).toBe("unknown_fill_step");
+    expect(advies.stopProjection!.race!.finishFeasible).toBeNull();
+    expect(advies.stopProjection!.race!.reasonCode).toBe("unknown");
+  });
+
+  it("weigert een gewijzigde stop zonder het pitmoment te verliezen", () => {
+    const advies = advise(snapshot({ lapsToPitBox: 9, tyreEstimate: tyreVijf() }));
+
+    expect(advies.decision).toBe("PIT_IN_LAPS");
+    expect(advies.lapsUntilPit).toBe(5);
+    expect(advies.fuelToAddLitres).toBeNull();
+    expect(advies.stopProjection!.reasonCode).toBe("contradictory_distance");
+    expect(advies.stopProjection!.race).toBeNull();
+  });
+
+  it("weigert een box voorbij de finish", () => {
+    const advies = advise(
+      snapshot({ plannedLaps: 16, lapsToPitBox: 7, tyreEstimate: tyreVijf() }),
+    );
+
+    expect(advies.decision).toBe("PIT_IN_LAPS");
+    expect(advies.lapsUntilPit).toBe(5);
+    expect(advies.fuelToAddLitres).toBeNull();
+    expect(advies.stopProjection!.reasonCode).toBe("contradictory_distance");
+    expect(advies.stopProjection!.race).toBeNull();
   });
 });

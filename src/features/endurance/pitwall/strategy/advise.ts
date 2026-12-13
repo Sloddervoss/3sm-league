@@ -293,12 +293,24 @@ export function advise(snapshot: StrategySnapshot): Advice {
     lapsCompleted: snapshot.lapsCompleted,
   });
 
+  if (voorraad == null) {
+    return leeg("no_range", "Brandstofvoorraad in rondes is niet te bepalen.");
+  }
+
+  // De tankgrens: één ronde marge op wat de tank meegaat, en nooit negatief.
+  const tankLaps = Math.max(0, voorraad - 1);
+  const binding = bindingConstraint({ tyreLaps, fuelLaps: tankLaps });
+
   /**
-   * De stopprojectie voor de stop die dit advies noemt.
+   * De stopprojectie voor de stop die dit advies noemt, plus de simulatie van
+   * alle resterende stints.
    *
    * De afstand tot de box, het toegestane maximum en de instelstap moeten
    * bewezen zijn. Ontbreekt er één, dan blijft het pitmoment staan en vervalt
    * alleen het volume — nooit een getal dat bij aankomst niet meer klopt.
+   * `latestStopLaps` is het moment dat de motor zelf als laatste haalbare stop
+   * noemt; een opgegeven box die daar meer dan een ronde voorbij ligt, is een
+   * gewijzigde of gemiste stop en wordt geweigerd.
    */
   const lapsToBox = snapshot.lapsToPitBox ?? null;
   const lapsBoxToTarget =
@@ -312,7 +324,10 @@ export function advise(snapshot: StrategySnapshot): Advice {
     reserveLaps: reserve,
     fillStepLitres: snapshot.fuelFillStepLitres ?? null,
     lapsToFinish: resterend,
-    remainingFillStops: window?.stopsRequired ?? null,
+    remainingFillStops:
+      window?.stopsRequired != null ? Math.max(1, window.stopsRequired) : null,
+    inBox: snapshot.onPitRoad === true,
+    latestStopLaps: binding.laps,
   });
 
   // Alleen een bewezen servicevrije basis mag hier binnen. De servermediaan
@@ -351,14 +366,6 @@ export function advise(snapshot: StrategySnapshot): Advice {
     inBox,
     stopProjection,
   } as const;
-
-  if (voorraad == null) {
-    return leeg("no_range", "Brandstofvoorraad in rondes is niet te bepalen.");
-  }
-
-  // De tankgrens: één ronde marge op wat de tank meegaat, en nooit negatief.
-  const tankLaps = Math.max(0, voorraad - 1);
-  const binding = bindingConstraint({ tyreLaps, fuelLaps: tankLaps });
 
   // Het bereik op de tank: dezelfde σ die de zekerheid bepaalt, in rondes.
   const fuelRange =

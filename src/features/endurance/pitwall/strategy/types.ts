@@ -162,6 +162,10 @@ export interface StopProjection {
   boxReachable: boolean | null;
   /** Is de toevoeging op de bewezen instelstap afgerond? */
   roundedToStep: boolean;
+  /** Bewezen instelstap, zodat de UI niet fijner afrondt dan de tank kan. */
+  fillStepLitres?: number | null;
+  /** De simulatie van alle resterende stints; null als die niet te maken is. */
+  race?: RaceProjection | null;
   reasonCode: StopProjectionReason;
   /** Eén zin die de UI letterlijk kan tonen als het volume onbekend is. */
   reason: string;
@@ -175,7 +179,52 @@ export type StopProjectionReason =
   | "unknown_target"
   | "unknown_limit"
   | "unknown_fill_step"
-  | "box_unreachable";
+  | "box_unreachable"
+  | "no_arrival_margin"
+  | "contradictory_distance";
+
+/** Eén stint in de meerstops-simulatie. */
+export interface StintProjection {
+  /** 1 = de stint die nu begint. */
+  index: number;
+  /** Afstand in deze stint, in rondes. */
+  laps: number;
+  /** Brandstof bij het begin van de stint (nu of na de vorige service). */
+  startLitres: number;
+  /** Brandstof bij aankomst aan het einde (box of finish). */
+  arrivalLitres: number;
+  /**
+   * Toevoegen aan het einde van deze stint. 0 voor de laatste stint (geen stop
+   * na de finish), null als de instelstap of het maximum niet bewezen is.
+   */
+  fuelToAddLitres: number | null;
+  /** Niveau na service; null voor de laatste stint of zonder bewijs. */
+  targetAfterServiceLitres: number | null;
+  /** Liters die ontbreken om deze stint te voltooien; 0 als hij past. */
+  shortfallLitres: number | null;
+  /** Eindigt deze stint bij de finish in plaats van bij een box? */
+  toFinish: boolean;
+}
+
+/**
+ * De simulatie van alle resterende stints.
+ *
+ * `finishFeasible` is alleen `true` als de finish met het bewezen aantal stops,
+ * het bewezen maximum en de bewezen instelstap wordt gehaald. `false` betekent
+ * "niet binnen dit plan", niet "fysiek onmogelijk": een extra stop kan helpen.
+ * Zonder bewijs is het `null`, nooit een groene claim.
+ */
+export interface RaceProjection {
+  stints: StintProjection[];
+  /** Brandstofstops uit het pitwindow; 0 betekent geen brandstofstop nodig. */
+  plannedStops: number | null;
+  /** Werkelijk gesimuleerde service-stops, inclusief de genoemde (ook banden)stop. */
+  stopsUsed: number | null;
+  finishFeasible: boolean | null;
+  totalShortfallLitres: number | null;
+  reasonCode: "ok" | "plan_shortfall" | "physical_shortfall" | "unknown" | "contradictory_distance";
+  reason: string;
+}
 
 export interface TyreEvaluation {
   /** Helling van brandstofgecorrigeerde rondetijd tegen bandleeftijd, s/ronde. */
