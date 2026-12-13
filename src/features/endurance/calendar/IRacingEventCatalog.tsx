@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ExpectedSpecials, expectedMonth } from "./ExpectedSpecials";
 import { InterestPanel, RoundHeart } from "./RoundInterest";
 import { matchRound, useRoundInterest, type Interest, type Round } from "../repository/roundInterest";
 import { useNavigate } from "react-router-dom";
@@ -12,6 +11,14 @@ import PreviewModal from "@/components/preview/PreviewModal";
 import { Field, inputClass, Panel, PrimaryButton, SecondaryButton, StatusPill } from "../shared/ui";
 import { preliminaryCatalogCards, usePreliminaryEnduranceFeed } from "./preliminaryEndurance";
 import { InviteePicker } from "./InviteePicker";
+import {
+  expectedMonthLabel,
+  expectedSearchText,
+  expectedVisualEvent,
+  isExpectedRoundShadowed,
+  sortCalendarEntries,
+  type CalendarEntry,
+} from "./expectedCalendar";
 import {
   catalogDateWindow,
   catalogTodayAmsterdam,
@@ -274,6 +281,10 @@ function PreviewDates({ event, language }: { event: IRacingCatalogEvent; languag
   </span>;
 }
 
+/** Eén kaartvorm voor verwacht, voorlopig én officieel. */
+const catalogCardClass = "group flex h-full w-full min-w-0 flex-col overflow-hidden rounded-[1.75rem] bg-[#111318] text-left shadow-2xl shadow-black/30 ring-1 ring-white/[0.07] transition hover:-translate-y-0.5 hover:ring-orange-400/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400";
+const catalogVisualClass = "relative aspect-video w-full overflow-hidden border-b border-white/[0.07] bg-[radial-gradient(circle_at_center,_#24104d_0%,_#0a0711_62%,_#050506_100%)] p-4 sm:p-6";
+
 const CompactEventCard = ({ event, onOpen, canManage, interestedCount, preview = false, registrationOpen = false }: { event: IRacingCatalogEvent; onOpen: () => void; canManage: boolean; interestedCount: number; preview?: boolean; registrationOpen?: boolean }) => {
   const { language } = useLanguage();
   const c = copy[language];
@@ -284,9 +295,9 @@ const CompactEventCard = ({ event, onOpen, canManage, interestedCount, preview =
     aria-haspopup="dialog"
     aria-label={c.detailsAria(event.name)}
     onClick={onOpen}
-    className="group flex h-full w-full min-w-0 flex-col overflow-hidden rounded-[1.75rem] bg-[#111318] text-left shadow-2xl shadow-black/30 ring-1 ring-white/[0.07] transition hover:-translate-y-0.5 hover:ring-orange-400/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
+    className={catalogCardClass}
   >
-    <div className="relative aspect-video w-full overflow-hidden border-b border-white/[0.07] bg-[radial-gradient(circle_at_center,_#24104d_0%,_#0a0711_62%,_#050506_100%)] p-4 sm:p-6">
+    <div className={catalogVisualClass}>
       <EventVisual event={event} className="h-full w-full object-contain opacity-100 transition duration-300 group-hover:scale-[1.02]" />
       {selected && <span className="absolute left-3 top-3"><StatusPill tone="orange">{c.selectedBy3sm}</StatusPill></span>}
       {canManage && <span aria-label={c.managerInterest(interestedCount)} title={c.managerInterest(interestedCount)} className="absolute right-3 top-3 inline-flex min-h-9 items-center gap-1.5 rounded-full bg-black/75 px-3 text-sm font-black text-white shadow-lg ring-1 ring-white/15 backdrop-blur"><Users className="h-4 w-4 text-orange-400" /><span>{interestedCount}</span></span>}
@@ -304,6 +315,37 @@ const CompactEventCard = ({ event, onOpen, canManage, interestedCount, preview =
         {!preview && <p className="flex gap-2"><Gauge className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" />{event.class_ids.join(" · ") || "Klassen nog niet gepubliceerd"}</p>}
       </div>
       <p className="mt-auto pt-1 text-sm font-bold text-orange-300 group-hover:text-orange-200">{registrationOpen ? (language === "nl" ? "Bekijk inschrijving →" : "View registration →") : preview ? (language === "nl" ? "Bekijk details →" : "View details →") : c.cardDetails}</p>
+    </div>
+  </button>;
+};
+
+const ExpectedEventCard = ({ round, onOpen }: { round: Round; onOpen: () => void }) => {
+  const { language } = useLanguage();
+  const nl = language === "nl";
+  const label = nl ? "Verwacht" : "Expected";
+  const month = expectedMonthLabel(round, language);
+  const visual = useMemo(() => expectedVisualEvent(round), [round]);
+  return <button
+    type="button"
+    aria-haspopup="dialog"
+    aria-label={`${label} · ${month} ${round.track}`}
+    onClick={onOpen}
+    className={catalogCardClass}
+  >
+    <div className={catalogVisualClass}>
+      <EventVisual event={visual} className="h-full w-full object-contain opacity-100 transition duration-300 group-hover:scale-[1.02]" />
+    </div>
+    <div className="flex w-full flex-1 flex-col gap-3 p-5">
+      <div className="flex flex-wrap gap-2">
+        <StatusPill>{label}</StatusPill>
+        <StatusPill>Special Event</StatusPill>
+      </div>
+      <h3 className="font-heading text-xl font-black leading-tight text-white">{round.track}</h3>
+      <div className="space-y-1.5 text-xs text-gray-400">
+        <p className="flex gap-2"><CalendarDays className="mt-0.5 h-4 w-4 shrink-0 text-orange-400" /><span className="capitalize">{month}</span></p>
+        <p className="flex gap-2"><Flag className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" />{nl ? "Datum en starttijden volgen" : "Date and starts to follow"}</p>
+      </div>
+      <p className="mt-auto pt-1 text-sm font-bold text-orange-300 group-hover:text-orange-200">{nl ? "Bekijk details →" : "View details →"}</p>
     </div>
   </button>;
 };
@@ -443,37 +485,52 @@ export const IRacingEventCatalog = ({ races = [], mineOnly = false }: { races?: 
     return () => window.clearInterval(timer);
   }, []);
   const [openEventId, setOpenEventId] = useState<string | null>(null);
+  const [openExpectedKey, setOpenExpectedKey] = useState<string | null>(null);
   const today = catalogTodayAmsterdam(now);
+  const todayMonth = today.slice(0, 7);
   const { data: previewFeed } = usePreliminaryEnduranceFeed();
-  const rounds = useMemo(() => preliminaryCatalogCards(events, today, previewFeed), [events, today, previewFeed]);
-  const previews = useMemo(() => rounds.flatMap((event) => {
+  const preliminaryEvents = useMemo(() => preliminaryCatalogCards(events, today, previewFeed).filter(e => !interest.covered?.has(e.id)), [events, today, previewFeed, interest.covered]);
+  const previews = useMemo(() => preliminaryEvents.flatMap((event) => {
     if (!event.previewStarts?.length) return [event];
     const previewStarts = event.previewStarts.filter((iso) => Date.parse(iso) > now.getTime());
     return previewStarts.length ? [{ ...event, previewStarts }] : [];
-  }), [rounds, now]);
+  }), [preliminaryEvents, now]);
   const previewIds = useMemo(() => new Set(previews.map((event) => event.id)), [previews]);
   const all = useMemo(() => sortCatalogByNextStart([
     ...events.filter((event) => isRaceableCatalogEvent(event, today, now)), ...previews,
   ], now), [events, now, today, previews]);
 
   const visible = mineOnly ? all.filter(event => matchRound(interest.rounds, event)?.mine) : all;
-  const expected = interest.rounds.filter(r => r.expectedMonth && !r.event && (!mineOnly || r.mine))
-    .sort((a,b) => a.expectedMonth!.localeCompare(b.expectedMonth!) || a.track.localeCompare(b.track));
+  // Verwachte maand-races zijn alleen de rounds zonder officieel event. Zodra de
+  // database (of een verouderde cache) een officieel event koppelt, verdwijnt de
+  // verwachte tegel zodat er nooit een dubbele kaart of verkeerd tijdslot staat.
+  const expected = useMemo(() => interest.rounds
+    .filter((round) => Boolean(round.expectedMonth && !round.event)
+      && (round.expectedMonth as string).slice(0, 7) >= todayMonth
+      && (!mineOnly || round.mine)
+      && !isExpectedRoundShadowed(round, events))
+    .sort((a, b) => (a.expectedMonth as string).localeCompare(b.expectedMonth as string) || a.track.localeCompare(b.track)),
+  [interest.rounds, mineOnly, todayMonth, events]);
+  const expectedEntries = useMemo<CalendarEntry[]>(() => expected.map((round) => ({ kind: "expected", round })), [expected]);
   if (mineOnly && !expected.length && !visible.length && !isError && !interest.unavailable) return null;
   if (isLoading) return <Panel><p role="status" className="text-sm text-gray-400">{c.loading}</p></Panel>;
   if (!expected.length && !visible.length && !isError && !interest.unavailable) return null;
 
   const openEvent = openEventId ? visible.find((event) => event.id === openEventId) ?? null : null;
+  const openExpected = !openEventId && openExpectedKey ? expected.find((round) => round.key === openExpectedKey) ?? null : null;
   const openPreview = openEvent && previewIds.has(openEvent.id) ? openEvent : null;
   const currentRound = openEvent ? matchRound(interest.rounds, openEvent) : undefined;
-  const close = () => setOpenEventId(null);
+  const close = () => { setOpenEventId(null); setOpenExpectedKey(null); };
   const nl = language === "nl";
   const normalize = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
   const term = normalize(query);
-  const matches = term ? visible.filter(event => normalize([event.name, event.circuit, event.configuration].join(" ")).includes(term)) : [];
-  const specials = expected.filter(r => !term || normalize(`${r.track} ${expectedMonth(r,nl)} special events`).includes(term));
-  const specialList = <ExpectedSpecials items={specials} interest={interest} showAll={mineOnly || Boolean(term)} />;
-  const results = matches.length + specials.length;
+  const eventMatches = term ? visible.filter(event => normalize([event.name, event.circuit, event.configuration].join(" ")).includes(term)) : [];
+  const expectedMatches = term ? expected.filter(round => normalize(expectedSearchText(round, language)).includes(term)) : [];
+  const matches = sortCalendarEntries<CalendarEntry>([
+    ...eventMatches.map((event): CalendarEntry => ({ kind: "event", event })),
+    ...expectedMatches.map((round): CalendarEntry => ({ kind: "expected", round })),
+  ], now);
+  const results = matches.length;
   const cutoff = new Date(Date.parse(today) + 28 * 86_400_000).toISOString().slice(0, 10);
   const open: IRacingCatalogEvent[] = [], selected: IRacingCatalogEvent[] = [];
   const soon: IRacingCatalogEvent[] = [], later: IRacingCatalogEvent[] = [];
@@ -488,9 +545,24 @@ export const IRacingEventCatalog = ({ races = [], mineOnly = false }: { races?: 
     if (day && day >= cutoff) later.push(event);
     else soon.push(event);
   }
-  const grid = (items: IRacingCatalogEvent[]) => (
+  // Eén expansie: verwachte races zitten in dezelfde "Later dit seizoen"-grid en
+  // sorteren per maand direct na de getimede races van die maand.
+  const laterEntries = sortCalendarEntries<CalendarEntry>([
+    ...later.map((event): CalendarEntry => ({ kind: "event", event })),
+    ...expectedEntries,
+  ], now);
+  const mineEntries = sortCalendarEntries<CalendarEntry>([
+    ...visible.map((event): CalendarEntry => ({ kind: "event", event })),
+    ...expectedEntries,
+  ], now);
+  const grid = (items: CalendarEntry[]) => (
     <div className="grid gap-5 md:grid-cols-2 2xl:grid-cols-3">
-      {items.map((event) => {
+      {items.map((entry) => {
+        if (entry.kind === "expected") return <div key={`expected:${entry.round.key}`} className="relative min-w-0">
+          <ExpectedEventCard round={entry.round} onOpen={() => { setOpenEventId(null); setOpenExpectedKey(entry.round.key); }} />
+          <div className="absolute right-3 top-3"><RoundHeart round={entry.round} interest={interest} /></div>
+        </div>;
+        const event = entry.event;
         const round = matchRound(interest.rounds, event);
         return <div key={event.id} className="relative min-w-0">
         <CompactEventCard
@@ -508,7 +580,7 @@ export const IRacingEventCatalog = ({ races = [], mineOnly = false }: { races?: 
   );
   const section = (title: string, items: IRacingCatalogEvent[]) => items.length ? <div className="space-y-4">
     <h3 className="font-heading text-xl font-black text-white">{title} <span className="ml-2 text-orange-400">{items.length}</span></h3>
-    {grid(items)}
+    {grid(items.map((event): CalendarEntry => ({ kind: "event", event })))}
   </div> : null;
   const alerts = visible.filter(event => {
     const r = matchRound(interest.rounds, event);
@@ -524,7 +596,7 @@ export const IRacingEventCatalog = ({ races = [], mineOnly = false }: { races?: 
       </button>
     </div>)}
     {isError && <Panel><p role="alert" className="text-sm text-red-300">Officiële kalender kon niet worden geladen: {(error as Error).message}</p></Panel>}
-    {mineOnly ? <>{grid(visible)}{specialList}</> : <>
+    {mineOnly ? grid(mineEntries) : <>
     <div className="relative max-w-lg">
       <Search aria-hidden className="pointer-events-none absolute left-4 top-3.5 h-4 w-4 text-orange-400" />
       <input type="search" value={query} onChange={(e) => setQuery(e.target.value)}
@@ -535,27 +607,37 @@ export const IRacingEventCatalog = ({ races = [], mineOnly = false }: { races?: 
     {term ? <>
       <div role="status" className="text-sm text-gray-300">{nl ? "Hele seizoen" : "Entire season"} · {results} {nl ? "gevonden" : "found"}</div>
       {!results && <button type="button" className="font-bold text-orange-300" onClick={() => setQuery("")}>{nl ? "Wis zoekopdracht" : "Clear search"}</button>}
-      {specialList}
       {grid(matches)}
     </> : <>
       {section(nl ? "Inschrijving open" : "Registration open", open)}
       {section(nl ? "Gekozen door 3SM" : "Selected by 3SM", selected)}
-      {specialList}
       {section(nl ? "Komende vier weken" : "Next four weeks", soon)}
-      {later.length > 0 && !soon.length && !open.length && !selected.length && <p className="text-sm text-gray-300">
+      {laterEntries.length > 0 && !soon.length && !open.length && !selected.length && <p className="text-sm text-gray-300">
         {nl ? "Geen races in de komende vier weken. Bekijk hieronder de rest van het seizoen." : "No races in the next four weeks. Explore the rest of the season below."}
       </p>}
-      {later.length > 0 && <div className="space-y-4">
+      {laterEntries.length > 0 && <div className="space-y-4">
         <button type="button" aria-expanded={expanded} aria-controls="calendar-later" onClick={() => setExpanded(!expanded)}
           className="flex w-full items-center justify-between gap-3 rounded-2xl bg-white/5 px-5 py-4 text-left font-heading text-lg font-black text-white ring-1 ring-white/10 hover:ring-orange-400/50 focus-visible:outline-orange-400">
-          <span>{nl ? "Later dit seizoen" : "Later this season"} <span className="ml-2 text-orange-400">{later.length}</span></span>
+          <span>{nl ? "Later dit seizoen" : "Later this season"} <span className="ml-2 text-orange-400">{laterEntries.length}</span></span>
           <ChevronDown aria-hidden className={`h-5 w-5 shrink-0 text-orange-400 transition-transform ${expanded ? "rotate-180" : ""}`} />
         </button>
-        <div id="calendar-later" hidden={!expanded}>{expanded && grid(later)}</div>
+        <div id="calendar-later" hidden={!expanded}>{expanded && grid(laterEntries)}</div>
       </div>}
     </>}
     </>}
-    {openPreview ? <PreviewModal open onClose={close} ariaLabel={`${openPreview.name} details`} maxWidth="720px">
+    {openExpected ? <PreviewModal open onClose={close} ariaLabel={`${openExpected.track} ${nl ? "verwacht" : "expected"} details`} maxWidth="620px">
+      <div className="space-y-4 p-6 sm:p-8">
+        <div className="flex flex-wrap gap-2">
+          <StatusPill>{nl ? "Verwacht" : "Expected"}</StatusPill>
+          <StatusPill>{expectedMonthLabel(openExpected, language)}</StatusPill>
+        </div>
+        <h3 className="font-heading text-2xl font-black text-white sm:text-3xl">{openExpected.track}</h3>
+        <p className="text-sm text-gray-300">{nl ? "Maanden zijn gebaseerd op 2026. iRacing heeft deze edities nog niet bevestigd." : "Months are based on 2026. iRacing has not confirmed these editions yet."} {nl ? "Datum en starttijden volgen." : "Date and starts to follow."}</p>
+        {/* Geen tijden of klassen doorgeven: een verwachte race mag nooit een
+            verouderd of verzonnen slot tonen. Het hart bewaart alleen interesse. */}
+        <InterestPanel round={{ ...openExpected, options: [], classes: [], changed: false, drivers: canManage ? openExpected.drivers?.map(d => ({ ...d, times: [], choice: null })) ?? null : null }} interest={interest} />
+      </div>
+    </PreviewModal> : openPreview ? <PreviewModal open onClose={close} ariaLabel={`${openPreview.name} details`} maxWidth="720px">
       <div className="space-y-4 p-6 sm:p-8">
         <StatusPill>{language === "nl" ? "Voorlopig" : "Preliminary"}</StatusPill>
         <h3 className="font-heading text-2xl font-black text-white">{openPreview.name}</h3>

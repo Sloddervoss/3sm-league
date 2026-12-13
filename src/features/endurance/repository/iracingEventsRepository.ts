@@ -40,9 +40,12 @@ export type ActivateIRacingSlotInput = {
 export async function listIRacingEnduranceCatalog(): Promise<IRacingCatalogEvent[]> {
   assertEnduranceTable("endurance_iracing_events");
   assertEnduranceTable("endurance_iracing_event_slots");
+  // Keep the entire current week, including starts already passed, so an exhausted
+  // event cannot fall back to date-only and hide newer slots at the REST row cap.
+  const since = new Date(Date.now() - 8 * 86400_000).toISOString();
   const [eventsResult, slotsResult, linksResult] = await Promise.all([
-    enduranceClient().from("endurance_iracing_events").select(EVENT_COLUMNS).eq("active", true).neq("availability_status", "tbd").order("event_start_date", { ascending: true }),
-    enduranceClient().from("endurance_iracing_event_slots").select(SLOT_COLUMNS).eq("active", true).order("session_start_at", { ascending: true }),
+    enduranceClient().from("endurance_iracing_events").select(EVENT_COLUMNS).eq("active", true).neq("availability_status", "tbd").eq("team_event", true).or(`event_end_date.is.null,event_end_date.gte.${since.slice(0,10)}`).order("event_start_date", { ascending: true }),
+    enduranceClient().from("endurance_iracing_event_slots").select(SLOT_COLUMNS).eq("active", true).gte("session_start_at", since).order("session_start_at", { ascending: true }),
     enduranceClient().from("endurance_events").select(LOCAL_LINK_COLUMNS).not("iracing_catalog_event_id", "is", null),
   ]);
   if (eventsResult.error) throw new Error(`iRacing endurancecatalogus laden mislukt: ${eventsResult.error.message}`);
