@@ -42,10 +42,12 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
   const samples = advice ? advice.fuel.samples : strategy.valid_fuel_sample_count;
   const isLowSample = advice ? advice.confidence === "low" : strategy.strategy_status === "low_sample" || samples < 5;
   const isInsufficient = advice ? advice.decision === "NO_ADVICE" : strategy.strategy_status === "insufficient_data";
-  const fuel = currentLitres !== undefined ? currentLitres : strategy.current_fuel_litres;
+  const fuel = advice?.fuel.tankLitres !== undefined ? advice.fuel.tankLitres
+    : currentLitres !== undefined ? currentLitres : strategy.current_fuel_litres;
   const laps = advice ? isInsufficient ? null : advice.lapsOnFuel : strategy.fuel_laps_remaining;
   const perLap = advice ? isInsufficient ? null : advice.fuel.perLap : strategy.fuel_per_lap_litres;
-  const raceAvg = strategy.race_fuel_per_lap_litres;
+  const average = strategy.race_fuel_per_lap_litres;
+  const raceAvg = finiteNonNegative(average) && average >= .2 && average <= 15 ? average : null;
   // Never mix a fractional clock estimate with the band’s full-lap horizon.
   const toFinish = advice ? (perLap != null && advice.lapsToFinish != null ? perLap * advice.lapsToFinish : null)
     : strategy.fuel_to_finish_litres;
@@ -183,7 +185,7 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
           : advice?.fuel.basis === "learned" ? "Persoonlijke bovengrens · voorzichtigere schatting"
           : advice?.fuel.source === "prior" ? `Voorlopige schatting · ${advice.fuel.basis === "connector" ? "connector" : advice.fuel.basis === "team" ? "teamverbruik" : "startwaarde"} · geen eigen meetreeks`
           : `Meetbasis: ${samples} geldige samples${isLowSample ? " — weinig data" : ""}`}
-        {advice?.fuel.source === "measured" && advice.fuel.sigma != null && ` · spreiding ${advice.fuel.sigma.toFixed(3)} L/ronde`}
+        {!isInsufficient && advice?.fuel.source === "measured" && advice.fuel.sigma != null && ` · spreiding ${advice.fuel.sigma.toFixed(3)} L/ronde`}
       </p>
     </PitwallPanel>
   );

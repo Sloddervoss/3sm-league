@@ -17,6 +17,7 @@ export type Decision = "STAY_OUT" | "PIT_THIS_LAP" | "PIT_IN_LAPS" | "NO_ADVICE"
 export type FuelBasis = "connector" | "team" | "prior" | "measured" | "learned" | "none";
 export interface FuelEstimate {
   basis?: FuelBasis;
+  tankLitres?: number | null;
   reserveLaps?: number;
   /** Liter per ronde, pessimistisch (mediaan + 2σ/√n). */
   perLap: number | null;

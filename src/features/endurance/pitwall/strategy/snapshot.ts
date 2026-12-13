@@ -58,11 +58,12 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
       ? updatedAt
       : null;
 
-  const fuelLitres =
-    firstNumber(v3?.fuel?.fuelLitres, strategy?.current_fuel_litres) ?? null;
-
-  const tankCapacity =
-    firstNumber(v3?.fuel?.fuelCapacityLitres) ?? null;
+  const recentTeam = !v3 || (Number.isFinite(capturedAt) && Math.abs(capturedAt - updatedAt) < 10000);
+  const capacity = v3?.fuel?.fuelCapacityLitres;
+  const tankCapacity = typeof capacity === "number" && Number.isFinite(capacity) && capacity > 0 ? capacity : null;
+  const reading = v3?.fuel?.fuelLitres ?? (recentTeam ? strategy?.current_fuel_litres : null);
+  const fuelLitres = typeof reading === "number" && Number.isFinite(reading) && reading >= 0 &&
+    (tankCapacity == null || reading <= tankCapacity) ? reading : null;
 
   const lapsCompleted =
     firstNumber(v3?.timing?.completedLaps, strategy?.last_completed_laps) ?? 0;
@@ -71,7 +72,6 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
   const plausible = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0.2 && v <= 15;
   const connector = v3?.fuel?.fuelPerLapLitres;
   const team = strategy?.fuel_per_lap_litres;
-  const recentTeam = !v3 || (Number.isFinite(capturedAt) && Math.abs(capturedAt - updatedAt) < 10000);
   const prior = plausible(connector) ? connector : recentTeam && plausible(team) ? team : null;
 
   const resterendeSeconden = firstNumber(v3?.session?.sessionTimeRemainingSeconds);

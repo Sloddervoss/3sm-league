@@ -70,6 +70,14 @@ describe("buildStrategySnapshot", () => {
     expect(snapshot.sampleAgeSeconds).toBe(9);
   });
 
+  it("verbergt een oude tankstand en verwerpt fysiek onmogelijke waarden",()=>{
+    const stale=strategy({updated_at:"2026-10-24T13:00:00Z"});
+    for (const fuelLitres of [undefined,NaN,-1,101]) {
+      const snap=buildStrategySnapshot({strategy:stale,v3:{...v3,fuel:{fuelLitres,fuelCapacityLitres:100,fuelPerLapLitres:3}},nowMs:Date.parse(v3.capturedAt!)});
+      expect(snap.fuelLitres).toBeNull();
+      expect(advise(snap).decision).toBe("NO_ADVICE");
+    }
+  });
   it("gebruikt racegemiddelde uitsluitend als vergelijking", () => {
     const snapshot = buildStrategySnapshot({ strategy: strategy(), v3 });
     expect(snapshot.fuelPerLapPrior).toBe(2.95);

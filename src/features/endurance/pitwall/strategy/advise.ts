@@ -166,7 +166,7 @@ export function advise(snapshot: StrategySnapshot): Advice {
       source: measuredFuel.source === "none" ? "prior" as const : measuredFuel.source }
     : measuredFuel;
   const fuel: Advice["fuel"] = {
-    ...adjusted, reserveLaps: reserve,
+    ...adjusted, reserveLaps: reserve, tankLitres: snapshot.fuelLitres,
     basis: adjusted.perLap !== measuredFuel.perLap ? "learned" : measuredFuel.source === "prior"
       ? snapshot.fuelPriorSource ?? "prior" : measuredFuel.source,
   };
