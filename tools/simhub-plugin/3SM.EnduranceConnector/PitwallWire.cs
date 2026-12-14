@@ -54,6 +54,7 @@ namespace ThreeSM.EnduranceConnector
         private long _lastSequence;
         private double _lastTime;
         private int _lastCompletedLaps;
+        private double _lastPosition;
 
         private bool _inLane;
         private double? _laneStart;
@@ -200,9 +201,14 @@ namespace ThreeSM.EnduranceConnector
                 || !string.Equals(contextKey, _contextKey, StringComparison.Ordinal);
             if (!reset)
             {
-                // Older sequence, backwards time or laps are stale state, not a new lap.
-                if (frame.Sequence <= _lastSequence
+                // Unwrap with completed laps: a real line crossing is continuous,
+                // a changed lap counter at the same position is not.
+                var progress = (double)lapsValue.Value - _lastCompletedLaps + lapDistValue.Value - _lastPosition;
+                if (frame.Sequence != _lastSequence + 1
                     || timeValue.Value < _lastTime
+                    || timeValue.Value - _lastTime > PitVisitLearner.MaxJumpSeconds
+                    || Math.Abs(progress) > PitVisitLearner.MaxJumpPct
+                    || (timeValue.Value == _lastTime && progress != 0)
                     || lapsValue.Value < _lastCompletedLaps)
                 {
                     reset = true;
@@ -241,6 +247,7 @@ namespace ThreeSM.EnduranceConnector
             _lastSequence = frame.Sequence;
             _lastTime = timeValue.Value;
             _lastCompletedLaps = lapsValue.Value;
+            _lastPosition = lapDistValue.Value;
 
             var evidence = new V3StopEvidence
             {
