@@ -263,3 +263,43 @@ describe("Pitwall stop evidence, from V3 to the announced stop", () => {
     expect(frames.stops).toHaveLength(2);
   });
 });
+
+// Isolated schema-only clone. No production credentials, network or live RPC.
+const engine = process.env.PGLITE_MODULE;
+it.skipIf(!frames || !engine)("persists and projects the C# passage, then drops it on an old sender", async () => {
+  const { PGlite } = await import(/* @vite-ignore */ engine!);
+  const { createRoles, loadProductionClone } = await import("../../supabase/tests/support/production-clone.mjs");
+  const db = await PGlite.create();
+  try {
+    await createRoles(db);
+    await loadProductionClone(db, "supabase/tests/fixtures/simhub-production-schema-20261121.sql.gz");
+    const token = "a".repeat(64);
+    await db.exec(`SET request.jwt.claim.role='service_role';
+      INSERT INTO auth.users (id, email) VALUES ('11111111-1111-4111-8111-111111111111','qa@example.test');
+      INSERT INTO public.simhub_devices(id,owner_user_id,token_hash,connector_id,device_name,device_status)
+      VALUES(gen_random_uuid(),'11111111-1111-4111-8111-111111111111','${token}','conn-1','QA','inactive');`);
+    const input = frames.stops[1];
+    const legacy = { ...input, sequence: input.sequence + 1 };
+    delete legacy.stopEvidence;
+    for (const [i, event] of [input, legacy].entries()) {
+      const capturedAt = new Date(Date.now() + i * 1000).toISOString();
+      const ctx = await resolve({ ...event, capturedAt });
+      expect(ctx.result).toBe("accepted_device_context");
+      const dto = snapshotDto(ctx.normalized!);
+      await db.exec("UPDATE public.simhub_devices SET last_seen_at=now()-interval '2 seconds'");
+      const response = await db.query(`SELECT result FROM public.simhub_persist_v3(
+        $1,$2,$3,$4,$5::jsonb,$6,null,null)`,
+        [token,event.transportSessionId,event.sequence,capturedAt,JSON.stringify(dto),"0.7.6.4"]);
+      expect(response.rows[0].result).toBe("accepted");
+      const latest = await db.query("SELECT public.simhub_pace_project_v1(v3_normalized) AS data FROM public.simhub_telemetry_latest");
+      expect(latest.rows).toHaveLength(1);
+      const v3 = latest.rows[0].data;
+      expect(v3.sequence).toBe(event.sequence);
+      expect(v3.stopEvidence ?? null).toEqual(event.stopEvidence ?? null);
+      const result = advise(buildStrategySnapshot({ v3, strategy: null, nowMs: Date.parse(capturedAt) }));
+      if (!i) expect(result.stopProjection?.arrivalLitres).toBeCloseTo(7.05);
+      else expect(result.stopProjection?.arrivalLitres).toBeNull();
+      expect(result.fuelToAddLitres).toBeNull();
+    }
+  } finally { await db.close(); }
+}, 60000);
