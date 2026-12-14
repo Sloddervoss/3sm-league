@@ -426,18 +426,16 @@ namespace ThreeSM.EnduranceConnector
             return n.HasValue && !double.IsNaN(n.Value) && !double.IsInfinity(n.Value) ? n : null;
         }
 
-        // The host may expose a Single via its decimal text in NewData. Accept only
-        // that representation or the exact widened reading, never a tolerance band.
+        // Widen typed SDK numbers directly, without formatting them on the host runtime.
+        internal static double? CaptureNumber(object value)
+        {
+            var number = value is bool ? null : ToDouble(value);
+            return number.HasValue && number.Value >= 0 && !double.IsInfinity(number.Value) ? number : null;
+        }
+
         internal bool MatchesStopReading(string name, double? normalized)
         {
-            if (!normalized.HasValue || double.IsNaN(normalized.Value) || double.IsInfinity(normalized.Value)) return false;
-            var value = ReadValue(name);
-            if (value is bool) return false;
-            if (ToDouble(value) == normalized) return true;
-            if (!(value is float) || (float)normalized.Value != (float)value) return false;
-            double parsed;
-            return double.TryParse(((float)value).ToString(CultureInfo.InvariantCulture),
-                NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) && parsed == normalized.Value;
+            return normalized.HasValue && CaptureNumber(ReadValue(name)) == normalized;
         }
 
         internal bool? StopFlag(string name, bool driver = false)

@@ -106,9 +106,21 @@ internal static class PitwallWireTests
         check("boolean ICE", wire.Observe(f, Raw(f, electric: false), null) != null);
         check("boolean EV", wire.Observe(f, Raw(f, electric: true), null) == null);
         check("invalid EV flag", wire.Observe(f, Raw(f, electric: 2), null) == null);
-        f.Fuel.FuelLitres = 30.1;
-        check("SDK float fuel", wire.Observe(f, Raw(f, fuel: 30.1f), null)?.FuelLitres == 30.1);
-        check("SDK float position", wire.Observe(f, Raw(f, position: 0.4f), null)?.LapDistancePct == 0.4);
+        f.Fuel.FuelLitres = RawChannelReader.CaptureNumber(30.1f);
+        f.Track.LapDistancePct = RawChannelReader.CaptureNumber(0.4f);
+        check("SDK float fuel", wire.Observe(f, Raw(f, fuel: 30.1f), null)?.FuelLitres == (double)30.1f);
+        check("SDK float position", wire.Observe(f, Raw(f, position: 0.4f), null)?.LapDistancePct == (double)0.4f);
+        check("not rounded to decimal", wire.Observe(f, Raw(f, position: 0.4), null) == null);
+        const float sdk = 24.732789993286133f;
+        var props = new RawChannelReader(new { RawData = new { Telemetry = new { FuelLevel = 12, PitsOpen = false } } },
+            key => key == RawChannelReader.TelemetryPropertyPrefix + "FuelLevel" ? (object)sdk :
+                key == RawChannelReader.TelemetryPropertyPrefix + "PitsOpen" ? (object)true : null);
+        check("unrounded Single", RawChannelReader.CaptureNumber(sdk) == (double)sdk);
+        check("property first", props.MatchesStopReading("FuelLevel", sdk) && props.StopFlag("PitsOpen") == true);
+        check("not reflection", !props.MatchesStopReading("FuelLevel", 12));
+        check("unrounded capacity", RawChannelReader.CaptureNumber(44.987) == 44.987);
+        foreach (object bad in new object[] { null, true, -1, double.NaN, double.PositiveInfinity })
+            check("invalid numeric reading", RawChannelReader.CaptureNumber(bad) == null);
         check("different float", wire.Observe(f, Raw(f, fuel: 30.10001f), null) == null);
         check("different double", wire.Observe(f, Raw(f, position: 0.400000001), null) == null);
         f = StopFrame();

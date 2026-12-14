@@ -1604,11 +1604,11 @@ namespace ThreeSM.EnduranceConnector
             var currentLapElapsed = GetNullableSeconds(manager, Settings.CurrentLapElapsedProperty)
                 ?? GetNullableSeconds(manager, "DataCorePlugin.GameData.NewData.CurrentLapTime");
             var bestLapTime = GetNullableSeconds(manager, Settings.BestLapTimeProperty);
-            var lapDistancePct = GetNullableDouble(manager, Settings.LapDistancePctProperty, false)
+            var lapDistancePct = RawChannelReader.CaptureNumber(GetRaw(manager, Settings.LapDistancePctProperty))
                 ?? (player == null ? null : Clamp01(NullableSeconds(player.TrackPositionPercent)));
             // Ontbrekende brandstof is null, geen 0. 0 is een echte meting (lege tank in
             // de garage) en blijft 0. Zie CaptureValueRules en CaptureNullSemanticsTests.
-            var fuel = CaptureValueRules.FuelLitres(GetNullableDouble(manager, Settings.FuelProperty, false));
+            var fuel = CaptureValueRules.FuelLitres(RawChannelReader.CaptureNumber(GetRaw(manager, Settings.FuelProperty)));
             var fuelCapacity = ResolveFuelCapacity(manager);
             if (fuel.HasValue) UpdateFuelStint(fuel.Value, completedLaps);
             var incidents = NonNegativeOrNull(GetNullableInt(manager, Settings.IncidentsProperty));
@@ -1797,7 +1797,7 @@ namespace ThreeSM.EnduranceConnector
             };
             foreach (var path in paths)
             {
-                var value = GetNullableDouble(manager, path, true);
+                var value = RawChannelReader.CaptureNumber(GetRaw(manager, path));
                 if (value.HasValue && value.Value > 0 && value.Value <= 300)
                     return value; // Preserve the measured denominator; round only for display.
             }
