@@ -1,6 +1,6 @@
 /* Only the existing strip; never resize the map, timing or sector slots. */
 [data-pitwall-decision-band][data-pitwall-call^="PIT_"] {
-  border-left: 4px solid #ff903d;
+  box-shadow: inset 3px 0 #ff903d;
   background: linear-gradient(110deg, #281b13, #11161e 70%);
 }
 [data-pitwall-decision-band][data-pitwall-call="NO_ADVICE"] { background: #131923; }
@@ -15,6 +15,19 @@
 [data-pitwall-call] .pitwall-call-context > span { min-width: 0; }
 [data-pitwall-call] .pitwall-call-context b { color: #f1f5f9; }
 [data-pitwall-call] [data-pitwall-stop-arrival] > span { font-size: 15px; }
-@media (max-width: 1080px) {
-  [data-pitwall-test-premium] [data-pitwall-call] .pitwall-decision-content > .pitwall-call-context { grid-column: 1 / -1; }
+/* Keep metadata below the two existing stats, outside the strategy grid.
+   A long name may wrap, but cannot take width from the call. */
+[data-pitwall-call] .pitwall-call-stats {
+  display: grid;
+  grid-template-columns: minmax(0, max-content);
+  max-width: 100%;
+  align-content: start;
+}
+[data-pitwall-call] .pitwall-call-stats .pitwall-call-context {
+  width: 0;
+  min-width: 100%;
+  justify-content: space-between;
+  column-gap: 6px;
+  font-size: 12px;
+  line-height: 16px;
 }

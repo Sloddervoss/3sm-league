@@ -116,6 +116,13 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
   const measurement = Date.parse(capturedAt ?? "");
   const stamp = Number.isFinite(measurement) ? new Date(measurement).toISOString().slice(11, 19) + " UTC" : null;
   const litres = (n: number, step?: number | null) => en ? formatLitres(n, step).replace(",", ".") : formatLitres(n, step);
+  const context = (stamp || (live && !stale && currentDriver) || nextDriver) ? (
+    <div className="pitwall-call-context mt-1 flex flex-wrap gap-x-3 text-sm text-slate-300">
+      {stamp && <span>{stale ? (en ? "Last sample" : "Laatste meting") : (en ? "Sample" : "Meting")} {stamp}</span>}
+      {live && !stale && currentDriver && <span>{en ? "Now" : "Nu"}: <b>{currentDriver}</b></span>}
+      {nextDriver && <span>{en ? "Planned" : "Gepland"}: <b>{nextDriver}</b></span>}
+    </div>
+  ) : null;
   const rustig = advice.decision === "NO_ADVICE";
   const naarBinnen = pit;
   const banden = advice.tyres ?? null;
@@ -162,13 +169,6 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
         <p className="mt-1 max-w-2xl text-sm leading-5 text-gray-400">{en && (advice.reasonCode === "in_window" || advice.reasonCode === "fuel_based")
           ? "Fuel limits this stint." : en && building ? "Not enough reliable laps yet."
           : en && stale ? "No current telemetry." : advice.reason}</p>
-        {(live != null || stamp) && (
-          <div className="pitwall-call-context mt-1 flex flex-wrap gap-x-3 text-sm text-slate-300">
-            {stamp && <span>{stale ? (en ? "Last sample" : "Laatste meting") : (en ? "Sample" : "Meting")} {stamp}</span>}
-            {live && !stale && currentDriver && <span>{en ? "Now" : "Nu"}: <b>{currentDriver}</b></span>}
-            {nextDriver && <span>{en ? "Planned" : "Gepland"}: <b>{nextDriver}</b></span>}
-          </div>
-        )}
 
         {/* De stopprojectie: alleen het volume voor de genoemde stop. De andere
             vier grootheden staan als data-attribuut klaar en niet als tweede
@@ -297,25 +297,28 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
         </div>
       </div>
 
-      {!rustig && (
-        <div className="flex shrink-0 items-stretch gap-2">
-          <Stat
-            icon={<Fuel className="h-4 w-4" />}
-            label={en ? "Fuel to add" : "bijtanken"}
-            waarde={
-              advice.fuelToAddLitres == null
-                ? "—"
-                : `${litres(advice.fuelToAddLitres, projectie?.fillStepLitres)} L`
-            }
-            onbekend={advice.fuelToAddLitres == null}
-          />
-          <div className="flex min-w-[104px] flex-col justify-center rounded-xl border border-white/5 bg-black/20 px-3 py-2">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500">{en ? "Fuel confidence" : "zekerheid tank"}</span>
-            <span className="mt-0.5 flex items-center gap-1.5 text-sm font-bold text-gray-200">
-              {advice.confidence === "none" && <TriangleAlert className="h-3.5 w-3.5 text-amber-300" />}
-              {en ? ({ high: "high", medium: "medium", low: "provisional", none: "insufficient" })[advice.confidence] : confidenceLabel[advice.confidence]}
-            </span>
+      {rustig ? context : (
+        <div className="pitwall-call-stats shrink-0">
+          <div className="flex items-stretch gap-2">
+            <Stat
+              icon={<Fuel className="h-4 w-4" />}
+              label={en ? "Fuel to add" : "bijtanken"}
+              waarde={
+                advice.fuelToAddLitres == null
+                  ? "—"
+                  : `${litres(advice.fuelToAddLitres, projectie?.fillStepLitres)} L`
+              }
+              onbekend={advice.fuelToAddLitres == null}
+            />
+            <div className="flex min-w-[104px] flex-col justify-center rounded-xl border border-white/5 bg-black/20 px-3 py-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500">{en ? "Fuel confidence" : "zekerheid tank"}</span>
+              <span className="mt-0.5 flex items-center gap-1.5 text-sm font-bold text-gray-200">
+                {advice.confidence === "none" && <TriangleAlert className="h-3.5 w-3.5 text-amber-300" />}
+                {en ? ({ high: "high", medium: "medium", low: "provisional", none: "insufficient" })[advice.confidence] : confidenceLabel[advice.confidence]}
+              </span>
+            </div>
           </div>
+          {context}
         </div>
       )}
     </section>
