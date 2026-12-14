@@ -217,23 +217,30 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
   }));
   const sourceKey = source.key;
 
+  // The team/event-bound RPC can return a fresh car without an active race.
+  // Only the explicit telemetry-only view may bypass the race-context check.
+  const context = rpcData?.context;
+  const telemetryOnly = context?.view === "none" && !context.race_run_id &&
+    (context.status === "inactive_run" || (context.status === "unlinked_telemetry" && !context.telemetry_run_id));
   const receivedAt = rpcData?.telemetry?.received_at;
   const telemetryState = useTelemetryState({scope:rpcContext,identity:sourceKey,received:receivedAt,
     captured:rpcData?.v3_normalized?.capturedAt ?? rpcData?.telemetry?.captured_at,
-    failed:Boolean(rpcQuery.error),wrongSource: wrongSource || Boolean(rpcData?.context && (
+    failed:Boolean(rpcQuery.error),wrongSource: wrongSource || Boolean(!telemetryOnly && rpcData?.context && (
       rpcData.context.status !== "live" || (rpcData.context.view && rpcData.context.view !== "live") ||
       (rpcData.context.race_run_id && rpcData.context.telemetry_run_id !== rpcData.context.race_run_id)
     ))});
   const isLive = telemetryState.canAdvise;
+  const canAdvise = isLive && !telemetryOnly;
   const loading = rpcQuery.isLoading;
   const error = rpcQuery.error;
 
   /* Extract data from RPC response */
-  const strategy = rpcData?.strategy ?? null;
-  const events = rpcData?.timeline ?? [];
+  const strategy = telemetryOnly ? null : rpcData?.strategy ?? null;
+  const events = telemetryOnly ? [] : rpcData?.timeline ?? [];
   const teams = rpcData ? extractTeams(rpcData) : [];
   // Optional learning must never delay or fail the existing telemetry query.
-  const learningEnabled = Boolean(eventId && selectedTeamId && actorId && isLive);
+  const learningEnabled = Boolean(eventId && selectedTeamId && actorId && canAdvise && source.verified &&
+    v3?.identity?.currentDriverId?.trim());
   const learningQuery = useQuery({
     // De persoonlijke reeks hangt aan de rijder; de voertuighistorie aan
     // sourceKey. Een korte leemte in het rijdersveld houdt de oude reeks,
@@ -254,7 +261,7 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
   const position = extractPosition(v3);
   const pace = extractPace(v3);
   const raceClock = extractRaceClock(v3);
-  const plannedStints = rpcData?.planned_stints ?? [];
+  const plannedStints = telemetryOnly ? [] : rpcData?.planned_stints ?? [];
 
   /* S4: het bandenbeeld met zijn graad. De RPC levert één jsonb-blok; wat er
    * niet in staat wordt niet verzonnen. Ontbreekt het blok, dan valt de motor
@@ -316,7 +323,7 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
   }, [strategy, isLive]);
 
   return {
-    telemetryState, sourceKey,
+    telemetryState: { ...telemetryState, canAdvise }, sourceKey, canAdvise,
     now: new Date(now).toISOString(),
     strategy,
     events,
@@ -338,11 +345,11 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
      * componenttests zouden dan groen blijven terwijl de keten stuk is. */
     context: rpcData?.context ?? null,
     isLive,
-    tyreEstimate,
+    tyreEstimate: telemetryOnly ? null : tyreEstimate,
     learnedFuelUpper: learnedFuel?.upper ?? null,
     learnedFuelVersion: learnedFuel?.modelVersion ?? null,
     // No stint, driver or interval evidence in this RPC. Comparisons only.
-    fuelSamples: isLive ? teamFuelComparison(rpcData?.fuel_samples, v3?.timing?.completedLaps, Date.parse(v3?.capturedAt ?? "")) : [],
+    fuelSamples: canAdvise ? teamFuelComparison(rpcData?.fuel_samples, v3?.timing?.completedLaps, Date.parse(v3?.capturedAt ?? "")) : [],
     pitStopMeasurement,
     pitLaneSeconds: pitStopMeasurement.pitLaneSeconds,
   };

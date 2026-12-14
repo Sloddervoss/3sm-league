@@ -293,3 +293,17 @@ describe("zero clock is not independent pace confirmation",()=>{
   });
  }
 });
+it("keeps the provisional clock horizon with an empty optional history, never a rejected pit lap", () => {
+  const input = { strategy: null, nowMs: Date.parse(v3.capturedAt!), v3: { ...v3,
+    timing: { lastLapTimeSeconds: 90 }, session: { sessionTimeRemainingSeconds: 3600 },
+    fuel: { fuelLitres: 50, fuelPerLapLitres: 3 } } };
+  const team = advise(buildStrategySnapshot(input));
+  const device = advise(buildStrategySnapshot({ ...input, lapTimeSamples: [] }));
+  expect(team.lapsToFinish).toBe(40);
+  expect(device.lapsToFinish).toBe(team.lapsToFinish);
+  expect(device.decision).not.toBe("STAY_OUT");
+  expect(device.decision).toBe("PIT_IN_LAPS");
+  expect(device.stopProjection?.reasonCode).toBe("unknown_distance");
+  expect(device.fuelToAddLitres).toBeNull();
+  expect(buildStrategySnapshot({ ...input, lapTimeSamples: [], excludeLastLap: true }).currentLapSeconds).toBeNull();
+});

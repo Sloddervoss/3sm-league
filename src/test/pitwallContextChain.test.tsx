@@ -25,6 +25,7 @@ const Harness = () => {
   return (
     <>
       <span data-testid="melding">{notice ? notice.message : "geen"}</span>
+      <span data-testid="access">{String(real.isLive)}:{String(real.canAdvise)}:{String(Boolean(real.strategy))}</span>
       <span data-testid="bron">{real.sourceKey}</span>
       <span data-testid="ronde">{real.v3?.timing?.completedLaps ?? "-"}</span>
     </>
@@ -99,6 +100,25 @@ describe("pitwall-contextketen", () => {
     sequence = 0;
   });
 
+  it.each(["inactive_run", "unlinked_telemetry"])("keeps fresh telemetry but not race advice for %s", async status => {
+    fetchPitwallData.mockResolvedValue({ ...frame(), strategy: { team_id: "team-1" }, context: { status, view: "none" } });
+    renderHarness();
+    await wachtOpRonde("1");
+    expect(screen.getByTestId("access")).toHaveTextContent("true:false:false");
+    expect(fetchPersonalFuelLearning).not.toHaveBeenCalled();
+  });
+  it("never promotes archived telemetry to a live view", async () => {
+    fetchPitwallData.mockResolvedValue({ ...frame(), context: { status: "inactive_run", view: "history" } });
+    renderHarness();
+    await wachtOpRonde("1");
+    expect(screen.getByTestId("access")).toHaveTextContent("false:false:false");
+  });
+  it("does not start personal learning on a missing driver", async () => {
+    fetchPitwallData.mockResolvedValue(frame({ driver: null }));
+    renderHarness();
+    await wachtOpRonde("1");
+    expect(fetchPersonalFuelLearning).not.toHaveBeenCalled();
+  });
   it("toont de melding wanneer de server geen gekoppelde race ziet", async () => {
     fetchPitwallData.mockResolvedValue(
       antwoord({ status: "unlinked_telemetry", view: "none", event_status: "completed" }),

@@ -33,6 +33,7 @@ export interface SnapshotInput {
   learnedFuelUpper?: number | null;
   /** Gemeten rondetijden; de mediaan daarvan is de gemiddelde rondetijd. */
   lapTimeSamples?: number[];
+  excludeLastLap?: boolean;
   /** Al berekende gemiddelde rondetijd, als de aanroeper die zelf heeft. */
   averageLapSeconds?: number | null;
   /** Bandenslijtage per ronde, oud naar nieuw; leeg als er nog geen reeks is. */
@@ -124,7 +125,7 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
     raceClockSeconds: firstNumber(v3?.session?.sessionTimeSeconds) ?? 0,
     lapsCompleted,
     // Rejected evidence must not return through the last-lap fallback.
-    currentLapSeconds: slowLastLap || (input.lapTimeSamples != null && gemiddeldeRonde == null) || v3?.track?.onPitRoad === true
+    currentLapSeconds: slowLastLap || input.excludeLastLap || (Boolean(input.lapTimeSamples?.length) && gemiddeldeRonde == null) || v3?.track?.onPitRoad === true
       ? null : lastLap ?? null,
     // De klok die de connector zelf meestuurt is de enige bron die ook bij een
     // tijdrace zonder geplande duur bestaat.

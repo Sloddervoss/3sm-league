@@ -17,6 +17,7 @@ import { usePitwallStrategy } from "./usePitwallStrategy";
 import { PitStrategyBlock } from "./PitStrategyBlock";
 import { useLearnedPitLoss } from "./useLearnedPitLoss";
 import { FuelPanel } from "./FuelPanel";
+import { PitSectorClockLine } from "./PitSectorClockLine";
 import { PitStopAnchor } from "./PitStopAnchor";
 import { StintDriverPanel } from "./StintDriverPanel";
 import { PacePanel } from "./PacePanel";
@@ -190,10 +191,13 @@ export const PitwallTab = ({ event }: Props) => {
   }
   const referenceTimes = [...timedLaps].sort(([a],[b])=>b-a).slice(0,20)
     .flatMap(([,seconds])=>seconds == null ? [] : [seconds]);
+  const canAdvise = isDemo ? isLive : real.canAdvise;
   const advice = usePitwallStrategy({
     sourceKey: isDemo ? `demo:${demoScenario}` : real.sourceKey,
     strategy,
-    v3: isDemo || !isLive ? null : real.v3 ?? null,
+    v3: isDemo || !canAdvise ? null : real.v3 ?? null,
+    excludeLastLap: !isDemo && ((completed != null && (pitLaps.has(completed) || timedLaps.get(completed) === null)) ||
+      (referenceTimes.length === 0 && events.some(e => e.event_type === "lap_completed"))),
     tyreEstimate: isDemo ? null : real.tyreEstimate,
     learnedFuelVersion: isDemo ? null : real.learnedFuelVersion,
     learnedFuelUpper: isDemo ? null : real.learnedFuelUpper,
@@ -213,7 +217,7 @@ export const PitwallTab = ({ event }: Props) => {
   const ownBestLap = (isDemo ? null : real.v3?.timing?.bestLapTimeSeconds) ?? pace?.bestLapSeconds ?? null;
 
   const connectionState = isLive ? "live" : real.telemetryState?.status === "delayed" || real.context?.status === "stale_telemetry" ? "stale" : "offline";
-  const statusNote = isLive ? (strategy?.strategy_status === "low_sample" ? "Advies in opbouw" : undefined)
+  const statusNote = isLive && !canAdvise ? "Alleen telemetrie · geen raceadvies" : isLive ? (strategy?.strategy_status === "low_sample" ? "Advies in opbouw" : undefined)
     : isDemo ? "Planning blijft beschikbaar" : real.telemetryState?.message;
   const sourceKey = isDemo ? `demo:${demoScenario}` : real.sourceKey;
 
@@ -356,13 +360,13 @@ export const PitwallTab = ({ event }: Props) => {
         <div className="min-w-0 space-y-3 2xl:col-start-1 2xl:row-start-1">
           <PitwallDashboard key={sourceKey}
             kpi={<RaceTelemetryStrip contextKey={isLive || real.telemetryState?.status === "delayed" ? sourceKey : undefined} plannedLaps={event.plannedLaps} plannedDurationMinutes={event.plannedDurationMinutes} v3={isDemo ? null : real.v3 ?? null} live={isLive} />}
-            decision={strategy ? <DecisionBand advice={isLive ? advice : withoutLiveTelemetry(advice)}
+            decision={strategy ? <DecisionBand advice={canAdvise ? advice : withoutLiveTelemetry(advice)}
               live={isDemo ? undefined : isLive} capturedAt={isDemo ? null : real.v3?.capturedAt}
               currentDriver={isDemo ? null : real.v3?.identity?.currentDriverName} nextDriver={nextDriverName} /> : undefined}
-            notice={
+            notice={isLive && !canAdvise ? <PitSectorClockLine raw={real.v3?.sectorProgress} /> :
               <PitStopAnchor
                 source={isDemo ? null : { eventId: event.id, teamId: selectedTeamId }}
-                enabled={!isDemo && isLive}
+                enabled={!isDemo && canAdvise}
                 showExample={isDemo}
               />
             }
@@ -398,7 +402,7 @@ export const PitwallTab = ({ event }: Props) => {
             panels={
               strategy
                 ? [
-                    <PacePanel paceSource={isDemo ? undefined : {eventId:event.id,teamId:selectedTeamId}} v3={isDemo ? null : real.v3} live={isLive} key="pace" strategy={strategy} pace={pace} lapTimes={lapTimes} points={pacePoints} />,
+                    <PacePanel paceSource={isDemo || !canAdvise ? undefined : {eventId:event.id,teamId:selectedTeamId}} v3={isDemo ? null : real.v3} live={isLive} key="pace" strategy={strategy} pace={pace} lapTimes={lapTimes} points={pacePoints} />,
                     <StintDriverPanel
                       carNumber={isLive ? real.v3?.opponents?.find(c => c.isPlayer)?.carNumber : null}
                       nowMs={Date.parse(real.now)}
@@ -451,7 +455,7 @@ export const PitwallTab = ({ event }: Props) => {
           {!isDemo && (teamQuery.error || real.error) && (
             <p role="alert" className="text-[12px] text-red-300">Pitwall laden mislukt. Controleer je toegang en probeer opnieuw.</p>
           )}
-          {!loading && !strategy && !isDemo && !teamQuery.error && !real.error && (
+          {!loading && !strategy && !isLive && !isDemo && !teamQuery.error && !real.error && (
             <p className="text-[12px] text-slate-500">
               Geen pitwall-data beschikbaar. {!selectedTeamId && "Er is nog geen toegankelijk team voor deze race."}
             </p>

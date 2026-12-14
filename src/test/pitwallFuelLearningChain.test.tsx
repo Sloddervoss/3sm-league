@@ -175,3 +175,15 @@ it("withholds the last-lap finish claim in both panels without a session referen
  expect(band()).not.toHaveTextContent("BLIJF BUITEN");
  expect(panel()).not.toHaveTextContent("Tot finish excl. reserve");
 });
+it.each(["inactive_run", "unlinked_telemetry"])("keeps sector timing, not a race recommendation, in %s", async status => {
+  mocks.fetch.mockImplementation(async () => {
+    const data = response();
+    return { ...data, context: { status, view: "none" }, v3_normalized: { ...data.v3_normalized,
+      sectorProgress: { index: 2, count: 3, elapsedSeconds: 14.7, progressPct: 41.3, learned: true } } };
+  });
+  const view = mount();
+  expect(await screen.findByText("Sector 2/3")).toBeInTheDocument();
+  expect(view.container.querySelector("[data-pitwall-decision-band]")).toBeNull();
+  expect(view.container).not.toHaveTextContent(/Andere bron|PIT OVER|BLIJF BUITEN|Geen pitwall-data/);
+  expect(mocks.learning).not.toHaveBeenCalled();
+});
