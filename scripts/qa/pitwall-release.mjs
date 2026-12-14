@@ -584,7 +584,8 @@ async function measureCell(browser, route, lang, viewport) {
       ]).catch(() => {});
     }
     // Synthetic scenario: first visible, actionable decision, not just the shell.
-    const usable = page.locator("[data-pitwall-decision-band]").filter({hasText: /PIT OVER 16 RONDES/i}).first();
+    const expectedCall = lang === "en" ? /PIT IN 16 LAPS\b/i : /PIT OVER 16 RONDES\b/i;
+    const usable = page.locator("[data-pitwall-decision-band]").filter({hasText: expectedCall}).first();
     await usable.waitFor({state:"visible", timeout: 8000});
     const firstUsableMs = Math.round(await page.evaluate(() => performance.now()));
     await page.waitForTimeout(route.id === "endurance" ? 600 : 400);
@@ -659,7 +660,7 @@ async function measureCell(browser, route, lang, viewport) {
         const decision = await band.innerText();
         const fuel = await page.locator('[data-pitwall-slot="fuel"]').first().innerText();
         cell.transitions.push({label,decision,fuel});
-        if (!/GEEN ADVIES/i.test(decision) || /PIT OVER|PIT DEZE RONDE|55[.,]4|voldoende tot/i.test(decision+fuel)) throw Error(label+": stale advice");
+        if (!(lang === "en" ? /NO ADVICE/i : /GEEN ADVIES/i).test(decision) || /PIT IN \d|PIT THIS LAP|PIT OVER|PIT DEZE RONDE|55[.,]4|voldoende tot/i.test(decision+fuel)) throw Error(label+": stale advice");
       };
       cell.transitions = [];
       const fuelPanel = page.locator('[data-pitwall-slot="fuel"]').first();
@@ -670,7 +671,7 @@ async function measureCell(browser, route, lang, viewport) {
         await summary.click();
         cell.analysis = await page.locator('[data-pitwall-extra]').innerText();
         await summary.click();
-        if (/PIT DEZE RONDE|PIT OVER|\+72|Banden\s+wisselen/i.test(cell.analysis)) throw Error("Secondary instruction");
+        if (/PIT THIS LAP|PIT IN \d|PIT DEZE RONDE|PIT OVER|\+72|Banden\s+wisselen/i.test(cell.analysis)) throw Error("Secondary instruction");
       }
       mode = "failure";
       await record("error", /Verbinding onderbroken/);
@@ -690,7 +691,7 @@ async function measureCell(browser, route, lang, viewport) {
         await select("QA Tweede team");
         const pending = await dashboard.innerText();
         releaseTeam();
-        if (/Vincent QA|PIT OVER|55[.,]4|1:57[.,]700/i.test(pending)) throw Error("Previous team during handoff");
+        if (/Vincent QA|PIT IN \d|PIT OVER|55[.,]4|1:57[.,]700/i.test(pending)) throw Error("Previous team during handoff");
         await dashboard.getByText(/Advies in opbouw/i).first().waitFor({state:"visible",timeout:5000});
         const current = await dashboard.innerText();
         if (!/LIVE/.test(current) || !/QA Tweede rijder/i.test(current) || /Vincent QA|55[.,]4/i.test(current)) throw Error("Wrong second team or low sample status");
@@ -754,7 +755,7 @@ async function measureCell(browser, route, lang, viewport) {
       endurance: ["get_pitwall_teams", "get_pitwall_data"],
     };
     cell.ok = !cell.blocker && focus.focusAttrPresent && normal.panels > 0 &&
-      [normal, focus].every(view => view.markerVisible && view.decisionRect?.height > 0 && view.decisionText) &&
+      [normal, focus].every(view => view.markerVisible && view.decisionRect?.height > 0 && expectedCall.test(view.decisionText)) &&
       endpoints[route.id].every(name => cell.requests.dataEndpoints.includes(`rpc/${name}`));
   } catch (error) {
     cell.errors.push(`meting mislukt: ${error instanceof Error ? error.message : String(error)}`);
