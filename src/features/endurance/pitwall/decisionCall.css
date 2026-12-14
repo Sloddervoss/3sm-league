@@ -57,3 +57,10 @@
     display: block;
   }
 }
+@media (max-width: 900px) {
+  [data-ptp-focus="true"] .ptp-kpi [data-pitwall-kpi-group="sectoren"] > p:first-child:has(.pitwall-jump-call) {
+    white-space: normal;
+    letter-spacing: .06em;
+    overflow-wrap: anywhere;
+  }
+}

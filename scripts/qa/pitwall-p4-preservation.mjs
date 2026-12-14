@@ -796,6 +796,10 @@ async function collectDom(page, markerSelector) {
 
     const kpi = root.querySelector("[data-pitwall-kpi]");
     const kpiGroup = kpi?.querySelector('[data-pitwall-kpi-group="sectoren"]') ?? null;
+    const heading = kpiGroup?.querySelector("p");
+    const shortcut = heading?.querySelector(".pitwall-jump-call");
+    const jumpFits = innerWidth > 900 || Boolean(shortcut && shortcut.getBoundingClientRect().width > 0 &&
+      heading.scrollWidth <= heading.clientWidth + 1 && heading.scrollHeight <= heading.clientHeight + 1);
     const kpiSectorCells = kpiGroup
       ? [...kpiGroup.querySelectorAll(":scope > div > div")].map((el) => {
           const ps = el.querySelectorAll("p");
@@ -820,7 +824,8 @@ async function collectDom(page, markerSelector) {
       present: Boolean(kpi),
       sectorCount: Number(kpi?.getAttribute("data-sector-count") ?? 0),
       sectorSource: kpi?.getAttribute("data-sector-source") ?? null,
-      sectorGroupLabel: norm(kpiGroup?.querySelector("p")?.textContent),
+      jumpFits,
+      sectorGroupLabel: norm(heading?.textContent),
       sectorCells: kpiSectorCells,
       cells: kpi ? [...kpi.querySelectorAll(":scope > div > div")].map((group) => ({
         group: group.getAttribute("data-pitwall-kpi-group"),
@@ -1220,6 +1225,7 @@ function computeIssues(route, cell, normal, focus) {
     }
     if (view.map.lapBadgeCount !== 3) issues.push(`${label}: ${view.map.lapBadgeCount}/3 rondebalk-badges`);
     if (view.map.renderedLapBadges !== 3) issues.push(`${label}: ${view.map.renderedLapBadges}/3 rondebalk-badges gerenderd`);
+    if (!view.kpi.jumpFits) issues.push(`${label}: sector label or pit advice shortcut clipped`);
     if (view.kpi.sectorCount !== 3) issues.push(`${label}: KPI sectortelling ${view.kpi.sectorCount} != 3`);
     if (view.kpi.sectorSource !== "live") issues.push(`${label}: KPI sectorbron ${view.kpi.sectorSource} != live`);
     const kpiCells = view.kpi.sectorCells;
