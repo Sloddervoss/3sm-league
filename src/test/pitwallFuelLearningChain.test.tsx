@@ -4,11 +4,12 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PitwallTab } from "@/features/endurance/pitwall/PitwallTab";
 import type { EnduranceEvent } from "@/features/endurance/core/types";
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), learning: vi.fn() }));
+const mocks = vi.hoisted(() => ({ fetch: vi.fn(), learning: vi.fn(), pitLoss: vi.fn() }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ isSuperAdmin: true }) }));
 vi.mock("@/features/endurance/core/ActorContext", () => ({ useEnduranceActor: () => ({ actorId: "owner", displayName: (id: string) => id }) }));
 vi.mock("@/integrations/supabase/client", () => ({supabase:{
  async rpc(name:string, args:{p_event_id:string;p_team_id:string}) {
+  if(name==="pitwall_pit_loss_learned_v1") mocks.pitLoss();
   if(name==="get_pitwall_teams") return {data:[{id:"team",name:"Team"}],error:null};
   if(name==="get_pitwall_data") return {data:await mocks.fetch(args.p_event_id,args.p_team_id),error:null};
   if(name==="pitwall_fuel_learning_for_team_v1") return {data:await mocks.learning(args.p_event_id,args.p_team_id),error:null};
@@ -176,14 +177,17 @@ it("withholds the last-lap finish claim in both panels without a session referen
  expect(panel()).not.toHaveTextContent("Tot finish excl. reserve");
 });
 it.each(["inactive_run", "unlinked_telemetry"])("keeps sector timing, not a race recommendation, in %s", async status => {
+  mocks.pitLoss.mockClear();
   mocks.fetch.mockImplementation(async () => {
     const data = response();
     return { ...data, context: { status, view: "none" }, v3_normalized: { ...data.v3_normalized,
+      identity: { ...data.v3_normalized.identity, trackName: "Spa" },
       sectorProgress: { index: 2, count: 3, elapsedSeconds: 14.7, progressPct: 41.3, learned: true } } };
   });
   const view = mount();
   expect(await screen.findByText("Sector 2/3")).toBeInTheDocument();
   expect(view.container.querySelector("[data-pitwall-decision-band]")).toBeNull();
   expect(view.container).not.toHaveTextContent(/Andere bron|PIT OVER|BLIJF BUITEN|Geen pitwall-data/);
+  expect(mocks.pitLoss).not.toHaveBeenCalled();
   expect(mocks.learning).not.toHaveBeenCalled();
 });

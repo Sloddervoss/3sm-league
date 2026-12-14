@@ -99,8 +99,8 @@ export const PitwallTab = ({ event }: Props) => {
     | { carId?: string | null; trackName?: string | null; trackConfig?: string | null }
     | undefined;
   const learnedPitLoss = useLearnedPitLoss({
-    car: identity?.carId ?? null,
-    track: identity?.trackName ?? null,
+    car: real.canAdvise ? identity?.carId ?? null : null,
+    track: real.canAdvise ? identity?.trackName ?? null : null,
     config: identity?.trackConfig ?? null,
   });
   /* Fase 1: geen geldige racekoppeling? Dan zegt de pitwall waarom, in plaats van
