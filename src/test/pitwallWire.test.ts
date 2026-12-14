@@ -1,0 +1,233 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { parseTelemetryV3Envelope } from "../../supabase/functions/_shared/simhub";
+import { snapshotDto } from "../../supabase/functions/_shared/simhubAggregates";
+import { resolveTelemetryContext } from "../../supabase/functions/simhub-ingest-v3/context";
+import { buildStrategySnapshot } from "../features/endurance/pitwall/strategy/snapshot";
+import { advise } from "../features/endurance/pitwall/strategy/advise";
+import type { V3Normalized } from "../features/endurance/pitwall/pitwallHelpers";
+
+const envelope = () => ({
+  protocolVersion: 3,
+  sequence: 1,
+  capturedAt: "2026-10-25T12:00:00Z",
+  transportSessionId: "test-session",
+  identity: {
+    currentDriverId: null,
+    currentDriverName: "Driver QA",
+    carId: null,
+    carName: null,
+    trackName: "Spa-Francorchamps",
+    trackConfig: "Grand Prix",
+  },
+  session: {
+    isInCar: true,
+    sessionTimeSeconds: 10,
+    sessionTimeRemainingSeconds: 100,
+    sessionLapsRemaining: null,
+    flags: ["green"],
+    sessionState: "racing",
+  },
+  timing: { currentLapElapsedSeconds: 10, lastLapTimeSeconds: null, bestLapTimeSeconds: null, completedLaps: 0 },
+  position: { position: null, classPosition: null, gapToLeaderSeconds: null },
+  track: { lapDistancePct: 0, trackSurface: "on_track", onPitRoad: false },
+  fuel: { fuelLitres: 50, fuelPct: null },
+  raceState: { incidents: 0 },
+  pitService: { pitServiceFlagsRaw: null, requiredRepairSeconds: null, optionalRepairSeconds: null },
+});
+const deviceRow = {
+    id: "device-1",
+    owner_user_id: "user-1",
+    race_id: null,
+    team_id: null,
+    endurance_event_id: null,
+    endurance_team_id: null,
+    device_status: null,
+    device_role: null,
+    revoked_at: null,
+    connector_id: null,
+    device_name: null,
+  };
+const fakeClient = {
+    from: (_table: string) => ({
+      select: (_cols: string) => ({
+        eq: (_col: string, _value: unknown) => ({
+          maybeSingle: async () => ({ data: deviceRow as unknown, error: null as unknown }),
+        }),
+      }),
+    }),
+    rpc: async (_fn: string, _params: Record<string, unknown>) => ({ data: null as unknown, error: null as unknown }),
+  };
+const resolve = (payload: unknown) =>
+    resolveTelemetryContext("t".repeat(48), payload, fakeClient, async () => "token-hash");
+
+const read = (wire: unknown) => {
+  const v3 = snapshotDto(parseTelemetryV3Envelope(wire)) as V3Normalized;
+  const snapshot = buildStrategySnapshot({ v3, strategy: null, nowMs: Date.parse(v3.capturedAt!) });
+  return { v3, snapshot, result: advise(snapshot) };
+};
+const plugin = () => readFileSync("tools/simhub-plugin/3SM.EnduranceConnector/EnduranceConnectorPlugin.cs", "utf8");
+const exportPath = process.env.PITWALL_CSHARP_FRAMES;
+const frames = exportPath ? JSON.parse(readFileSync(exportPath, "utf8")) : null;
+
+describe("Pitwall V3 — session to ordinary reader", () => {
+  it.each([["ended", "cool_down"], ["garage", "not_in_world"], ["gridding", "warmup"],
+    ["formation", "parade_laps"], ["countdown", "parade_laps"], ["fullcourseyellow", "unknown"],
+    ["checkered", "checkered"], ["racing", "racing"], ["cool_down", "cool_down"]])("maps %s", (state, expected) => {
+    const event = envelope();
+    event.session.sessionState = state;
+    const { v3, result } = read(event);
+    expect(v3.session?.sessionState).toBe(expected);
+    if (expected === "cool_down") expect(result.reasonCode).toBe("race_finished");
+    if (expected === "checkered") expect(result.reasonCode).toBe("finish_pending");
+    if (["not_in_world", "parade_laps", "warmup"].includes(expected)) expect(result.reasonCode).toBe("pre_race");
+  });
+  it.each([null, "finished", "end", "coolDown", "constructor", 6, true])("rejects undeclared state %s", state => {
+    const e = envelope();
+    expect(() => read({ ...e, session: { ...e.session, sessionState: state } })).toThrow(/sessionState/);
+  });
+  it("a bare flag with a racing state cannot confirm a finish or issue another stop", () => {
+    const e = envelope();
+    e.session.flags = ["checkered"];
+    expect(read(e).result).toMatchObject({reasonCode: "finish_pending", fuelToAddLitres: null});
+  });
+  it("wires CaptureV3 directly to the tested reader", () => {
+    expect(plugin()).toMatch(/^\s*SessionState = rawChannels\.ReadSessionPhase\(\),/m);
+  });
+  it.skipIf(!frames)("ingests full C# frames, including checkered then cool down", async () => {
+    expect(frames.states).toHaveLength(7);
+    const reasons = [];
+    for (const event of frames.states) {
+      const ctx = await resolve(event);
+      expect(ctx.result).toBe("accepted_device_context");
+      expect(ctx.normalized?.session.sessionState).toBe(event.session.sessionState);
+      reasons.push(read(event).result.reasonCode);
+    }
+    expect(reasons.slice(-2)).toEqual(["finish_pending", "race_finished"]);
+  });
+});
+
+const race = () => {
+  const base = envelope();
+  return {
+    ...base,
+    identity: { ...base.identity, trackId: 42, carId: "gt3", currentDriverId: "qa" },
+    session: { ...base.session, sessionType: "Race", observedSessionId: "sim-sub20-s1", pitLaneOpen: true,
+      sessionTimeRemainingSeconds: null, sessionLapsRemaining: 60 },
+    timing: { ...base.timing, completedLaps: 10, lastLapTimeSeconds: 90 },
+    track: { ...base.track, lapDistancePct: 0.4 },
+    fuel: { ...base.fuel, fuelLitres: 30, fuelCapacityLitres: 100, fuelPerLapLitres: 3 },
+    stopEvidence: {
+      revision: 1, transportSessionId: base.transportSessionId, sequence: 1, observedSessionId: "sim-sub20-s1",
+      trackId: 42, carId: "gt3", currentDriverId: "qa", sessionTimeSeconds: 10, completedLaps: 10,
+      lapDistancePct: 0.4, fuelLitres: 30, fuelLevelPct: 0.3, driverCarFuelMaxLtr: 100,
+      driverCarMaxFuelPct: 0.5, classMaxFuelPct: 0.5, driverPitTrkPct: 0.05,
+      entryPct: 0.95, stallPct: 0.0501, exitPct: 0.1, visitEndSeconds: 9,
+    },
+  };
+};
+
+describe("Pitwall stop evidence, from V3 to the announced stop", () => {
+  it("uses the physical denominator once, never presents a quantity without an increment", () => {
+    const {snapshot, result} = read(race());
+    expect(snapshot.sessionFuelLimitLitres).toBe(50);
+    expect(snapshot.tankCapacityLitres).toBe(100);
+    expect(result).toMatchObject({ decision: "PIT_IN_LAPS", lapsUntilPit: 8, fuelToAddLitres: null });
+    expect(result.stopProjection).toMatchObject({ reasonCode: "unknown_fill_step", lapsToBox: 7.65,
+      roomNowLitres: 20, roomAtArrivalLitres: 42.95, boxReachable: true, targetAfterServiceLitres: null });
+    expect(result.stopProjection?.arrivalLitres).toBeCloseTo(7.05);
+    expect(result.stopProjection?.race?.finishFeasible).not.toBe(true);
+  });
+  it("updates the passage with the plan, handles a box before the line and rejects a missed entry", () => {
+    const e = race();
+    e.fuel.fuelPerLapLitres = 4;
+    expect(read(e).result.stopProjection?.lapsToBox).toBeCloseTo(5.65);
+    e.fuel.fuelLitres = e.stopEvidence.fuelLitres = 4;
+    e.stopEvidence.fuelLevelPct = 0.04;
+    expect(read(e).result).toMatchObject({ decision: "PIT_THIS_LAP", stopProjection: {lapsToBox: 0.65} });
+    Object.assign(e.stopEvidence, { entryPct: 0.88, driverPitTrkPct: 0.96, stallPct: 0.96, exitPct: 0.99 });
+    expect(read(e).result.stopProjection?.lapsToBox).toBeCloseTo(0.56);
+    e.track.lapDistancePct = e.stopEvidence.lapDistancePct = 0.91;
+    expect(read(e).result.stopProjection?.reasonCode).toBe("unknown_distance");
+    e.track.onPitRoad = true;
+    expect(read(e).result).toMatchObject({reasonCode:"pit_lane",stopProjection:null});
+    e.track.onPitRoad = false;
+    e.fuel.fuelLitres = e.stopEvidence.fuelLitres = 40;
+    e.stopEvidence.fuelLevelPct = 0.4;
+    e.track.lapDistancePct = e.stopEvidence.lapDistancePct = 0.25;
+    expect(read(e).result.stopProjection?.lapsToBox).toBeCloseTo(7.71);
+  });
+  it("never rolls a late box back one lap to make it fit", () => {
+    const e = race();
+    e.track.lapDistancePct = e.stopEvidence.lapDistancePct = 0.01;
+    expect(read(e).result.stopProjection?.reasonCode).toBe("contradictory_distance");
+  });
+  it("separates no margin and physical shortfall from an unknown step", () => {
+    const e = race();
+    for (const [fuel, code] of [[1.95,"no_arrival_margin"], [0.9,"box_unreachable"]] as const) {
+      e.fuel.fuelLitres = e.stopEvidence.fuelLitres = fuel;
+      e.stopEvidence.fuelLevelPct = fuel / 100;
+      expect(read(e).result.stopProjection).toMatchObject({reasonCode:code, boxReachable:false, fuelToAddLitres:null});
+    }
+  });
+  it.each([{driverCarMaxFuelPct:0.8},{classMaxFuelPct:null},{fuelLevelPct:0.6},
+    {driverCarFuelMaxLtr:50},{driverCarMaxFuelPct:0.25,classMaxFuelPct:0.25}])("no fallback to physical volume %j", change => {
+    const e = race(); Object.assign(e.stopEvidence, change);
+    expect(read(e).result.stopProjection?.reasonCode).toBe("unknown_limit");
+  });
+  it.each([{entryPct:null}, {visitEndSeconds:11}, {exitPct:0.01}, {stallPct:0.09}, {driverPitTrkPct:null}])(
+    "preserves the independent limit without a valid passage %j", change => {
+      const e=race(); Object.assign(e.stopEvidence, change);
+      const {result,snapshot}=read(e);
+      expect(snapshot.sessionFuelLimitLitres).toBe(50);
+      expect(result.stopProjection?.reasonCode).toBe("unknown_distance");
+    });
+  it.each([{revision:2},{transportSessionId:"other"},{sequence:2},{observedSessionId:"sim-sub20-s0"},
+    {carId:"other"},{currentDriverId:"other"},{trackId:99},{completedLaps:11},{lapDistancePct:0.3},
+    {sessionTimeSeconds:11},{fuelLitres:29},{fuelFillStepLitres:1},{ownerUserId:"forged"},{lapsToPitBox:8}])(
+    "drops foreign or injected evidence, not the frame %j", change => {
+      const e=race(); Object.assign(e.stopEvidence, change);
+      const {v3,result} = read(e);
+      expect(v3.stopEvidence).toBeNull();
+      expect(result).toMatchObject({lapsUntilPit:8,fuelToAddLitres:null,stopProjection:{reasonCode:"unknown_distance"}});
+    });
+  it("does not revive a stale block on a later read or in a different context", () => {
+    const {v3}=read(race());
+    const now=Date.parse(v3.capturedAt!);
+    for (const x of [{...v3,sequence:2},{...v3,identity:{...v3.identity,carId:"other"}},
+      {...v3, session:{...v3.session, sessionType:"Practice"}}, {...v3, session:{...v3.session,pitLaneOpen:false}},
+      {...v3,track:{...v3.track,onPitRoad:null}},{...v3, session:{...v3.session,isInCar:false}}]) {
+      expect(advise(buildStrategySnapshot({v3:x as V3Normalized,strategy:null,nowMs:now})).stopProjection?.arrivalLitres).toBeNull();
+    }
+    for (const dt of [-1,3000,5001]) {
+      expect(buildStrategySnapshot({v3,strategy:null,nowMs:now+dt}).sessionFuelLimitLitres).toBeNull();
+    }
+  });
+  it("ignores arbitrary optional data and needs no extension to read old frames", () => {
+    for(const block of [undefined,null,{},2,[],"text",{...race().stopEvidence,entryPct:NaN}]) {
+      const {result,v3}=read({...race(),stopEvidence:block});
+      expect(v3.stopEvidence).toBeNull();
+      expect(result.fuelToAddLitres).toBeNull();
+      expect(result.lapsUntilPit).toBe(8);
+    }
+  });
+  it("wires both actual senders after pace and measurements", () => {
+    expect(plugin()).toMatch(/frame\.StopEvidence = _pitwallWire\.Observe\(frame, rawChannels, evidence\);/);
+    expect(plugin().match(/PitwallWire\.AppendWithinBudget\(/g)).toHaveLength(2);
+  });
+  it.skipIf(!frames)("consumes the exact producer JSON, capability and real context normalization", async () => {
+    for (const [i,event] of frames.stops.entries()) {
+      const ctx = await resolve(event);
+      expect(ctx.result).toBe("accepted_device_context");
+      expect(ctx.normalized?.capabilities?.supported.stopEvidence).toBe(1);
+      const v3 = snapshotDto(ctx.normalized!) as V3Normalized;
+      const snap = buildStrategySnapshot({v3,strategy:null,nowMs:Date.parse(v3.capturedAt!)});
+      const result = advise(snap);
+      expect(snap.sessionFuelLimitLitres).toBe(50);
+      expect(result.stopProjection?.reasonCode).toBe(i===0?"unknown_distance":"unknown_fill_step");
+      if (i===1) expect(result.stopProjection?.arrivalLitres).toBeCloseTo(7.05);
+      expect(result.fuelToAddLitres).toBeNull();
+    }
+    expect(frames.stops).toHaveLength(2);
+  });
+});
