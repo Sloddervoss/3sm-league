@@ -61,5 +61,6 @@ inject('    if (route.focusKind === "unsupported") {', `
     if (route.focusKind === "unsupported") {`);
 try {
   await writeFile(file, harness, { flag: "wx" });
-  await import(file.href);
+  const { main } = await import(file.href);
+  await main();
 } finally { await unlink(file); }

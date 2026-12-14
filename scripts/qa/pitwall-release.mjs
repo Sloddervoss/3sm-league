@@ -890,7 +890,10 @@ async function main() {
   if (failures) process.exitCode = 1;
 }
 
-main().catch((error) => {
+// Shared, local-only transport fixtures for the continuous race rehearsal.
+export { main, BASE, CHROME, ROUTES, eventRow, session, startVite, rpcFixture, handleRest, fulfillJson };
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch((error) => {
   console.error(error);
   process.exit(1);
 });
