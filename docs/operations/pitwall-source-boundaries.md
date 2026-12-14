@@ -2,7 +2,16 @@
 
 Basis fd89ab187eeb851fdcbc17fda1befe7895f863ed. Dit is een nulmeting, geen wijziging aan live advies. Bestanden met P/ liggen in src/features/endurance/pitwall/.
 
-## Scheiding van ingangen
+## Releasekandidaat — verschillen met de nulmeting
+
+- Persoonlijke en beheer-detailqueries zijn per apparaat én account gescheiden. Bij uitloggen of een ander account worden de Pitwall-querygroepen gewist.
+- De looptijd van het frame is gebaseerd op de meettijd: live <3 s, vertraagd vanaf 3 s, oud vanaf 10 s. Een toekomstige of ongeldige meettijd geeft geen advies. De ontvangsttijd maakt oude telemetrie niet opnieuw geldig.
+- Alleen een geautoriseerd vers teamframe in weergave `none` zonder actieve race met status `inactive_run` of `unlinked_telemetry` mag als losse telemetrie zichtbaar blijven. Geen raceplan, leerquery of opdracht uit dat frame. Een archief of een strijdige bron is nooit live.
+- De laatste bruikbare ronde kan een voorlopige klokhorizon geven wanneer de optionele geschiedenis ontbreekt. Een verworpen pitronde geeft die niet. Een onbevestigde referentie volstaat niet voor een positieve finishclaim op tijd.
+- De live adapter bewijst geen afstand tot de box, toegestaan sessiemaximum of instelstap. `fuelToAddLitres` bij een pitopdracht blijft daarom onbekend. De rekenproef 15/85 L is géén bewijs voor de live keten.
+- Herstel: bouw dezelfde SHA met `VITE_PITWALL_ADVICE=off` vóór Vite compileert. Alleen de strategieopdracht wordt ingetrokken. Controleer ook bestaande tabs: die moeten de nieuwe bundel laden, de instelling is geen afstandsbediening. Geen productie zonder afzonderlijke GO.
+
+## Scheiding van ingangen (oorspronkelijke basis fd89ab18)
 
 - /pitwall → PersonalPitwallPage → loadOwnerDeviceDetail → pitwall_owner_device_detail_v2(uuid). Eigenaar via auth.uid(), geselecteerd vers device, één seconde detailpoll. De aanroep van usePitwallStrategy geeft learnedFuelUpper: null; geen personeelstoegang toevoegen. Premiumweergave en persoonlijk pitduurpaneel zijn contextgebonden. Controleer expliciet logout/login bij gelijk device: detail-querykey bevat alleen device als variabele.
 - /admin/pitwall-test → PitwallDeviceTestPage → get_simhub_device_details(uuid). De SQL-poort is can_manage_simhub(). Eén seconde polling zonder Realtime; newestDeviceTelemetry vergelijkt de binnenkomende snapshot met de cache. Niet hergebruiken voor leden. Normale en premiumvariant afzonderlijk beoordelen.
