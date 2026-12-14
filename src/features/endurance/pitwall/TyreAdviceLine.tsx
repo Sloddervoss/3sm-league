@@ -1,3 +1,4 @@
+import { gradeEn, tyreCauseEn } from "./decisionEnglish";
 import { Disc3 } from "lucide-react";
 import type { TyreEstimate } from "./strategy/tyreGrade";
 import { adviceLine, causeLine, gradeWord, lapsAdvice, rangeAria } from "./tyreCopy";
@@ -23,10 +24,11 @@ import { adviceLine, causeLine, gradeWord, lapsAdvice, rangeAria } from "./tyreC
  * punt 7). Kleur is nooit de enige drager: de letter en het woord staan in de kop
  * van het paneel, de regel zelf zegt het met rondes of met een oorzaak.
  */
-export function TyreAdviceLine({ estimate }: { estimate: TyreEstimate | null }) {
+export function TyreAdviceLine({ estimate, en = false }: { estimate: TyreEstimate | null; en?: boolean }) {
   if (!estimate) return null;
 
   const { grade } = estimate;
+  const gradeText = en ? gradeEn[grade] : gradeWord(grade);
   const metRondes = grade === "A" || grade === "B";
 
   // Een experimenteel bereik staat niet in het advies. Het getal blijft in het
@@ -37,13 +39,13 @@ export function TyreAdviceLine({ estimate }: { estimate: TyreEstimate | null }) 
       <div
         className="flex items-baseline gap-2 text-[12px] leading-5 text-gray-400"
         data-pitwall-tyre-grade={grade}
-        data-pitwall-tyre-confidence={gradeWord(grade)}
+        data-pitwall-tyre-confidence={gradeText}
         data-pitwall-tyre-line="experimenteel"
       >
         <Disc3 className="h-3.5 w-3.5 shrink-0 text-gray-500" aria-hidden />
         <p className="min-w-0 flex-1 font-mono italic">
-          <span className="sr-only">{`Banden: ${gradeWord(grade)}, geen advies. `}</span>
-          geen advies · experimenteel bereik
+          <span className="sr-only">{en ? `Tyres: ${gradeText}, no advice. ` : `Banden: ${gradeText}, geen advies. `}</span>
+          {en ? "No advice · experimental range" : "geen advies · experimenteel bereik"}
         </p>
       </div>
     );
@@ -53,16 +55,16 @@ export function TyreAdviceLine({ estimate }: { estimate: TyreEstimate | null }) 
     <div
       className={`flex items-baseline gap-2 text-[12px] leading-5 ${toonKleur(grade)}`}
       data-pitwall-tyre-grade={grade}
-      data-pitwall-tyre-confidence={gradeWord(grade)}
+      data-pitwall-tyre-confidence={gradeText}
       data-pitwall-tyre-line={adviceLine(estimate)}
     >
       <Disc3 className={`h-3.5 w-3.5 shrink-0 ${grade === "D" ? "text-gray-600" : "text-gray-400"}`} aria-hidden />
       <p
         className={`min-w-0 flex-1 font-mono tabular-nums ${grade === "C" ? "italic" : ""}`}
-        title={grade === "D" ? causeLine(estimate) : undefined}
+        title={grade === "D" ? (en ? tyreCauseEn(estimate) : causeLine(estimate)) : undefined}
       >
-        <span className="sr-only">{`Banden: ${gradeWord(grade)}. `}</span>
-        {metRondes ? <RondesRegel estimate={estimate} /> : adviceLine(estimate)}
+        <span className="sr-only">{en ? `Tyres: ${gradeText}. ` : `Banden: ${gradeText}. `}</span>
+        {metRondes ? <RondesRegel estimate={estimate} en={en} /> : !en ? adviceLine(estimate) : grade === "C" ? "Laps unknown · wait for stop" : `— · ${tyreCauseEn(estimate)}`}
       </p>
     </div>
   );
@@ -73,9 +75,13 @@ export function TyreAdviceLine({ estimate }: { estimate: TyreEstimate | null }) 
  * rondes" hoort en niet als "elf en veertien". De rest van de regel is gewone
  * tekst: daar valt niets te verwarren.
  */
-function RondesRegel({ estimate }: { estimate: TyreEstimate }) {
+function RondesRegel({ estimate, en }: { estimate: TyreEstimate; en: boolean }) {
   const { rangeText, range, limit } = lapsAdvice(estimate);
 
+  if (en) return <>
+    {rangeText == null ? "Laps unknown" : <span aria-label={range ? `${range.low} to ${range.high} laps` : undefined}>{rangeText} {rangeText === "1" ? "lap" : "laps"}</span>}
+    {estimate.limitPct != null && ` to ${estimate.limitPct}%`}
+  </>;
   return (
     <>
       {rangeText == null ? (

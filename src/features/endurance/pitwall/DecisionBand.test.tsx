@@ -38,7 +38,13 @@ it("suppresses old action, litres and driver even when a stale view receives the
 it("localises the main call and distinguishes missing consumption from missing telemetry", () => {
   const view = (a: Advice) => <LanguageContext.Provider value={{ language: "en", setLanguage: () => {}, toggleLanguage: () => {}, t: x => x }}>
     <DecisionBand live advice={a} /></LanguageContext.Provider>;
-  const { rerender } = render(view(advice()));
+  const { rerender, container } = render(view(advice()));
+  rerender(view(advice({ fuelToAddLitres: null, stopProjection: projection({ reasonCode: "unknown_distance", reason: "Tankvolume onbekend", fuelToAddLitres: null }),
+    tyres: tyres({ action: "NO_ADVICE", reasonCode: "too_few_samples", reason: "Onvoldoende metingen" }) })));
+  expect(container).toHaveTextContent("Distance to the pit box is unconfirmed");
+  expect(container).toHaveTextContent("Not enough laps with tyre readings");
+  expect(container).toHaveTextContent("Fuel is the limit");
+  expect(container).not.toHaveTextContent(/banden|rondes|Tankvolume|Onvoldoende|de grens/i);
   expect(screen.getByRole("status")).toHaveTextContent("PIT IN 5 LAPS · Fuel");
   rerender(view(advice({ decision: "NO_ADVICE", reasonCode: "no_consumption", reason: "" })));
   expect(screen.getByRole("status")).toHaveTextContent("Learning fuel use");

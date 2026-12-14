@@ -1,3 +1,4 @@
+import { gradeEn, lapsEn, projectionEn, reasonEn, tyreReasonEn } from "./decisionEnglish";
 import { useContext, type ReactNode } from "react";
 import "./decisionCall.css";
 import { LanguageContext } from "@/i18n/languageContextCore";
@@ -166,9 +167,7 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
           <span>{action}</span>{cause && <span className="pitwall-call-reason"> · {cause}</span>}
           {building && <span className="pitwall-call-reason"> · {en ? "Learning fuel use" : "Verbruik in opbouw"}</span>}
         </p>
-        <p className="mt-1 max-w-2xl text-sm leading-5 text-gray-400">{en && (advice.reasonCode === "in_window" || advice.reasonCode === "fuel_based")
-          ? "Fuel limits this stint." : en && building ? "Not enough reliable laps yet."
-          : en && stale ? "No current telemetry." : advice.reason}</p>
+        <p className="mt-1 max-w-2xl text-sm leading-5 text-gray-400">{en ? reasonEn(advice) : advice.reason}</p>
 
         {/* De stopprojectie: alleen het volume voor de genoemde stop. De andere
             vier grootheden staan als data-attribuut klaar en niet als tweede
@@ -220,7 +219,7 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
             )}
             {projectie.fuelToAddLitres == null && (
               <p className="text-amber-300/90" data-pitwall-stop-unknown>
-                {projectie.reason}
+                {en ? projectionEn[projectie.reasonCode] : projectie.reason}
               </p>
             )}
           </div>
@@ -235,16 +234,16 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
           >
             <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider">
               <Wrench className="h-3 w-3" aria-hidden />
-              in de box
+              {en ? "In the box" : "in de box"}
             </span>
-            <span className="text-[12px] font-bold">{repairLabel[inBox.repair]}</span>
+            <span className="text-[12px] font-bold">{en ? ({ mandatory: "Repairs required", optional: "Repairs optional", unknown: "Repair status unknown" })[inBox.repair] : repairLabel[inBox.repair]}</span>
             <span
               className="ml-auto font-mono text-[12px] tabular-nums"
               data-pitwall-repair-seconds={inBox.repairSeconds == null ? "unknown" : Math.round(inBox.repairSeconds)}
               aria-label={
                 inBox.repairSeconds == null
-                  ? "reparatietijd onbekend"
-                  : `reparatietijd ${Math.round(inBox.repairSeconds)} seconden`
+                  ? (en ? "Repair time unknown" : "reparatietijd onbekend")
+                  : en ? `Repair time ${Math.round(inBox.repairSeconds)} seconds` : `reparatietijd ${Math.round(inBox.repairSeconds)} seconden`
               }
             >
               {inBox.repairSeconds == null ? "—" : `${Math.round(inBox.repairSeconds)} s`}
@@ -259,28 +258,32 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
                 className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${tyreTone[banden.action]}`}
               >
                 <Disc3 className="h-3 w-3" />
-                {tyreLabel[banden.action]}
+                {en ? ({ NO_CHANGE: "Tyres OK", CHANGE_AT_PLANNED_STOP: "Change at stop", CHANGE_BEFORE_PLANNED_STOP: "Change before stop", NO_ADVICE: "No tyre advice" })[banden.action] : tyreLabel[banden.action]}
               </span>
               {estimate ? (
                 <span
                   className="text-[10px] font-bold uppercase tracking-wider text-gray-500"
                   data-pitwall-tyre-grade-label={estimate.grade}
                 >
-                  {estimate.grade} · {gradeWord(estimate.grade)}
+                  {estimate.grade} · {en ? gradeEn[estimate.grade] : gradeWord(estimate.grade)}
                 </span>
               ) : (
                 <span className={banden.action === "NO_ADVICE" ? "text-gray-500" : "text-gray-300"}>
-                  {banden.reason}
+                  {en ? tyreReasonEn(banden) : banden.reason}
                 </span>
               )}
             </p>
-            {estimate && <TyreAdviceLine estimate={estimate} />}
+            {estimate && <TyreAdviceLine en={en} estimate={estimate} />}
           </div>
         )}
 
         {advice.decision === "STAY_OUT" && (
           <p className="mt-3 font-mono text-[12px] tabular-nums text-gray-300" data-pitwall-stay-out>
-            {stayOutLine({
+            {en ? [
+              estimate?.restPct != null && `Tyres ${Math.floor(estimate.restPct)}%`,
+              advice.tyreFuel?.fuel.laps != null && `Fuel ${lapsEn(advice.tyreFuel.fuel.laps)}`,
+              advice.lapsToFinish == null ? "No stop needed" : `${lapsEn(advice.lapsToFinish)} to finish`,
+            ].filter(Boolean).join(" · ") : stayOutLine({
               restPct: estimate?.restPct ?? null,
               fuelLaps: advice.tyreFuel?.fuel.laps ?? null,
               lapsToFinish: advice.lapsToFinish,
@@ -290,6 +293,7 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
 
         <div className="pitwall-decision-compare mt-3">
           <TyreFuelCompare
+            en={en}
             comparison={advice.tyreFuel ?? null}
             binding={advice.binding ?? null}
             laps={advice.lapsUntilPit}
