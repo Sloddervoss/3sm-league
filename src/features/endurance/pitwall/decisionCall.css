@@ -31,3 +31,29 @@
   font-size: 12px;
   line-height: 16px;
 }
+/* Keep the sectors in place. Only offer the shortcut when a band exists. */
+.pitwall-jump-call { display: none; }
+@media (max-width: 900px) {
+  :is(.ptp-root, [data-pitwall-look]):has(> [data-pitwall-decision-band]) .pitwall-jump-call {
+    display: inline-block;
+    margin-inline-start: 8px;
+    font: 700 12px/1.1 sans-serif;
+    text-transform: none;
+    letter-spacing: normal;
+    color: #ffcb99;
+    text-decoration: underline;
+  }
+  [data-pitwall-decision-band] { scroll-margin-block-start: 72px; }
+  [data-pitwall-test-premium] [data-pitwall-decision-band][data-pitwall-call] .pitwall-decision-content {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  [data-pitwall-test-premium] [data-pitwall-decision-band][data-pitwall-call] .pitwall-decision-content > p:nth-of-type(2) {
+    grid-column: 1;
+    grid-row: 2;
+    font-size: 12px;
+    line-height: 15px;
+    overflow: visible;
+    display: block;
+  }
+}

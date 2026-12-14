@@ -150,6 +150,7 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
   return (
     <section
       className={`flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-start sm:justify-between ${rand}`}
+      tabIndex={-1}
       data-pitwall-decision-band="true"
       data-pitwall-call={advice.decision}
       data-fuel-source={advice.fuel?.basis}
