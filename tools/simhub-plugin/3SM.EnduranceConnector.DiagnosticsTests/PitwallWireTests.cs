@@ -73,11 +73,15 @@ internal static class PitwallWireTests
             if (visit != null && reject) visit.Jumped = true;
             wire.Observe(f, Raw(f, stall: confirm && i == 11), visit);
         }
-        f.Sequence++;
-        f.Timing.CompletedLaps = 10;
-        f.Session.SessionTimeSeconds = 823;
-        f.Track.LapDistancePct = 0.4;
-        f.StopEvidence = wire.Observe(f, Raw(f), null);
+        // Continue through the line without teleporting from exit to the decision.
+        for (int i = 1; i <= 130; ++i)
+        {
+            f.Sequence++;
+            f.Timing.CompletedLaps = i >= 90 ? 10 : 9;
+            f.Session.SessionTimeSeconds = 716 + i;
+            f.Track.LapDistancePct = (10 + i) % 100 / 100d;
+            f.StopEvidence = wire.Observe(f, Raw(f), null);
+        }
         return f;
     }
 
@@ -98,6 +102,18 @@ internal static class PitwallWireTests
             check("not an active race reading", wire.Observe(invalid, Raw(invalid), null) == null);
         }
         var prior = Visit(wire);
+        foreach (Action<TelemetryEnvelopeV3> interrupt in new Action<TelemetryEnvelopeV3>[] {
+            x => x.Session.SessionTimeSeconds += 3, x => x.Track.LapDistancePct = 0.8,
+            x => x.Sequence++, x => x.Timing.CompletedLaps++, x => x.Track.LapDistancePct = 0.35 }) {
+            var after = Visit(wire);
+            after.Sequence++; after.Session.SessionTimeSeconds++;
+            interrupt(after);
+            var reading = wire.Observe(after, Raw(after), null);
+            check("break invalidates geometry only", reading != null && reading.EntryPct == null && reading.ClassMaxFuelPct == 0.5);
+            after.Sequence++; after.Session.SessionTimeSeconds++;
+            check("no resurrection", wire.Observe(after, Raw(after), null)?.EntryPct == null);
+        }
+        prior = Visit(wire);
         prior.Sequence++;
         wire.Observe(prior, Raw(prior, player: 3), null);
         prior.Sequence++;
