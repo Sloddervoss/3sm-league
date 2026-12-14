@@ -32,3 +32,34 @@ it("keeps the ordinary live path enabled by default", () => {
   const { result } = renderHook(() => usePitwallStrategy({ v3, strategy: null, nowMs }));
   expect(result.current.decision).toBe("PIT_IN_LAPS");
 });
+
+it("keeps repair and tank readings through service but releases the next call only at exit", () => {
+  const {result,rerender} = renderHook(({pit,tank}) => usePitwallStrategy({strategy:null,nowMs,
+    v3:{...v3,track:{onPitRoad:pit},fuel:{...v3.fuel,fuelLitres:tank},pitService:{requiredRepairSeconds:42}}}),
+    {initialProps:{pit:false,tank:4}});
+  expect(result.current.decision).toBe("PIT_THIS_LAP");
+  for (const tank of [4,100,16]) {
+    rerender({pit:true,tank});
+    expect(result.current).toMatchObject({decision:"NO_ADVICE",reasonCode:"pit_lane",fuel:{tankLitres:tank},
+      inBox:{repair:"mandatory",repairSeconds:42}, window:null,stopProjection:null,fuelToAddLitres:null});
+  }
+  rerender({pit:false,tank:16});
+  expect(result.current).toMatchObject({decision:"PIT_IN_LAPS",inBox:null,lapsUntilPit:3});
+});
+
+it("does not turn last-available percentages into a tyre command or move the fuel stop", () => {
+  const {result,rerender} = renderHook((lap:number) => {
+    const wheel = {wearPercent:12-lap};
+    const vehicle = {tyreDataMode:"last_available",frontLeft:wheel,frontRight:wheel,rearLeft:wheel,rearRight:wheel};
+    return usePitwallStrategy({strategy:null,nowMs,v3:{...v3,timing:{completedLaps:lap},
+      vehicle:vehicle as unknown as V3Normalized["vehicle"]}});
+  },{initialProps:1});
+  for(let n=2;n<=10;n++) rerender(n);
+  expect(result.current).toMatchObject({decision:"PIT_IN_LAPS",lapsUntilPit:15,binding:"fuel",tyres:{action:"NO_ADVICE"}});
+});
+
+it("recognises the own finish even when the last fuel sample is missing", () => {
+  const {result} = renderHook(() => usePitwallStrategy({strategy:null,nowMs,
+    v3:{...v3,fuel:{},session:{sessionState:"checkered"},track:{onPitRoad:true}}}));
+  expect(result.current).toMatchObject({decision:"NO_ADVICE",reasonCode:"race_finished",fuelToAddLitres:null});
+});

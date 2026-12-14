@@ -274,3 +274,10 @@ it("requires proof beyond a zero counter, lap edge or leader crossing",()=>{
  expect(horizon({plannedLaps:40,lapsCompleted:38,leaderLapsCompleted:40}).laps).toBe(1);
  expect(horizon({sessionTimeRemainingSeconds:604800,sessionLapsRemaining:32767,averageLapSeconds:90}).laps).toBeNull();
 });
+
+it("does not round away a live final crossing close to the line", () => {
+  for (const lapDistancePct of [0.9999999999,1]) {
+    expect(horizon({sessionTimeRemainingSeconds:0,lapDistancePct,fuelPerLap:3}))
+      .toMatchObject({laps:1,finished:false,phase:"last_lap",fuelLitres:3});
+  }
+});

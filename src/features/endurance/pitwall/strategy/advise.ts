@@ -303,17 +303,7 @@ export function advise(snapshot: StrategySnapshot): Advice {
     );
   }
 
-  if (snapshot.fuelLitres == null) {
-    return leeg("no_fuel_reading", "De auto meldt geen brandstofniveau.");
-  }
-
-  if (perLap == null || perLap <= 0) {
-    return leeg("no_consumption", "Nog geen betrouwbaar verbruik per ronde gemeten.");
-  }
-
-  // De finish is echt bereikt: geen tank- of bandenadvies meer. Dit is het
-  // enige pad dat nul liters mag zeggen, en het rust op een direct
-  // contractsignaal (finishvlag of voltooide raceafstand).
+  // Session end is authoritative even when the last fuel frame is incomplete.
   if (finish.finished) {
     return leeg(
       "race_finished",
@@ -321,6 +311,20 @@ export function advise(snapshot: StrategySnapshot): Advice {
       "none",
       geenBandAdvies("race_finished", "De race is gefinisht; er is geen bandenadvies meer nodig."),
     );
+  }
+
+  // Pit road covers entry, service and exit. It is not proof of a completed
+  // fill. Keep the tank and repair strip, not a second call during service.
+  if (snapshot.onPitRoad === true) {
+    return { ...leeg("pit_lane", "In de pitstraat. Nieuw advies na het uitrijden."), tyres: null };
+  }
+
+  if (snapshot.fuelLitres == null) {
+    return leeg("no_fuel_reading", "De auto meldt geen brandstofniveau.");
+  }
+
+  if (perLap == null || perLap <= 0) {
+    return leeg("no_consumption", "Nog geen betrouwbaar verbruik per ronde gemeten.");
   }
 
   const window = computePitWindow({

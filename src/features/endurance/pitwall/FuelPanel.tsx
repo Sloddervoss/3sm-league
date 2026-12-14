@@ -185,7 +185,9 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
         </ol>
       </div>}
       <p className={`mt-1 text-[11px] ${isLowSample ? "text-amber-300/90" : "text-slate-500"}`} data-pitwall-fuel-basis="true">
-        {isInsufficient
+        {advice?.reasonCode === "pit_lane" ? "Tankstand tijdens de stop. Nieuw advies na het uitrijden."
+          : advice?.reasonCode === "race_finished" ? "Finish bereikt. Geen nieuw stopadvies."
+          : isInsufficient
           ? advice ? "Alleen tankinhoud; nog geen betrouwbaar verbruik of bereik." : "Alleen tankinhoud; verbruik en bereik vereisen een gebonden race."
           : advice?.fuel.basis === "learned" ? `Persoonlijke bovengrens · ${advice.fuel.modelVersion ?? "voorzichtigere schatting"} · ${samples} eigen rondes${advice.fuel.sigma == null ? " · spreiding onbekend" : ""}`
           : advice?.fuel.source === "prior" ? `Voorlopige schatting · ${advice.fuel.basis === "connector" ? "connector" : advice.fuel.basis === "team" ? "teamverbruik" : "startwaarde"} · geen eigen meetreeks · 0 eigen rondes · spreiding onbekend`

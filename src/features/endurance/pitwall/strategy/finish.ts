@@ -166,7 +166,8 @@ export function resolveFinishHorizon(input: FinishHorizonInput): FinishHorizon {
     }
 
     const exact = Math.max(0, kandidaat.exactLaps);
-    const laps = exact <= 0 ? 0 : Math.ceil(exact - EPSILON);
+    // Rounding near the line is not evidence that we crossed it.
+    const laps = kandidaat.finished ? 0 : Math.max(1, Math.ceil(exact - EPSILON));
     const nodig = fuelPerLap == null ? null : rond(laps * fuelPerLap);
     const nodigMetReserve = fuelPerLap == null ? null : kandidaat.finished ? 0 : rond((laps + reserveLaps) * fuelPerLap);
     const capaciteit = input.stintCapacityLaps;

@@ -1,10 +1,9 @@
-import { useMemo, useRef } from "react";
+import { useMemo } from "react";
 import type { PitwallStrategyRow, V3Normalized } from "./pitwallHelpers";
 import { advise, buildStrategySnapshot } from "./strategy";
 import type { Advice } from "./strategy/types";
 import { recordTyreSample, type TyreSample } from "./strategy/tyreWear";
 import type { TyreEstimate } from "./strategy/tyreGrade";
-import { sourceInputFromV3, useSourceIdentity } from "./sourceIdentity";
 
 /**
  * Dunne laag tussen de bestaande pitwalldata en de rekenkern.
@@ -26,7 +25,7 @@ export interface PitwallStrategyInput {
   tyreSeconds?: number | null;
   learnedFuelVersion?: string | null;
   learnedFuelUpper?: number | null;
-  /** Bandenslijtage per ronde uit de server, als die er al is. */
+  /** Only independently qualified measurements, never last_available snapshots. */
   tyreSamples?: TyreSample[];
   /** Het bandenbeeld uit de pitwall-RPC (`tyre_estimate`, S2); null als het er niet is. */
   tyreEstimate?: TyreEstimate | null;
@@ -48,17 +47,10 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
   } = input;
   const learnedFuelUpper = input.learnedFuelUpper;
 
-  // De bandenslijtage per ronde komt uit de live stroom: één meting per ronde.
-  // De reeks hoort bij deze sessie; een andere transport-sessie begint opnieuw.
-  const recorder = useRef<{ key: string; samples: TyreSample[] }>({ key: "", samples: [] });
-  // Zonder expliciete, al gehouden sourceKey (bijvoorbeeld de deelbare
-  // meekijkpagina) bouwen we hier dezelfde korte hold uit het frame. Zo wisselt
-  // ook daar een ontbrekend veld de reeks niet.
-  const fallbackSource = useSourceIdentity("tyre-recorder", sourceInputFromV3(v3));
-  const recorderKey = input.sourceKey && input.sourceKey.length > 0 ? input.sourceKey : fallbackSource.key;
-
   return useMemo(() => {
-    const samples = tyreSamples ?? recordLiveTyreSample(recorder.current, v3, recorderKey);
+    // A lap crossing is not an immutable, refreshed four-wheel observation.
+    // Keep last_available readings in the telemetry panels, not the decision.
+    const samples = tyreSamples ?? [];
 
     const result = advise(
       buildStrategySnapshot({
@@ -103,12 +95,11 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
     input.lapTimeSamples,
     input.excludeLastLap,
     input.learnedFuelVersion,
-    recorderKey,
   ]);
 }
 
 /**
- * De live lezing als meting van deze ronde vastleggen. Zonder rondeteller of
+ * Alleen beschrijvende historie, geen adviesbron. Zonder rondeteller of
  * zonder vier wielen is er niets om vast te leggen; dan blijft de reeks zoals
  * hij was. De laatste lezing van een ronde overschrijft de eerdere, want de
  * slijtage loopt tijdens de ronde op en pas aan het eind staat er wat de ronde
