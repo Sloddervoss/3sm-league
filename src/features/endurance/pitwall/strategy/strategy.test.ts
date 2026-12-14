@@ -475,6 +475,7 @@ describe("advise — finishbeslissing", () => {
         plannedLaps: null,
         plannedDurationMinutes: null,
         sessionTimeRemainingSeconds: 0,
+        paceConfirmed: true,
         currentLapSeconds: 90,
         lapDistancePct: 0.25,
         fuelLitres: 40,

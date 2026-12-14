@@ -281,3 +281,15 @@ it("cannot confirm staying out based solely on a consistent unverified pace",()=
   expect(advise(snap).decision).not.toBe("STAY_OUT");
  }
 });
+describe("zero clock is not independent pace confirmation",()=>{
+ for(const series of [[363,364,365],[89,90,91]]) {
+  it.each([null,7])(`withholds a last-lap stay-out for ${series.join("/")} and remaining %s`, remaining=>{
+   const snap=buildStrategySnapshot({strategy:null,v3:{...v3,timing:{lastLapTimeSeconds:series[1]},
+    session:{sessionTimeRemainingSeconds:0,sessionLapsRemaining:remaining ?? undefined},fuel:{fuelLitres:50,fuelPerLapLitres:3}},
+    lapTimeSamples:series,nowMs:Date.parse(v3.capturedAt!)});
+   expect(advise(snap)).toMatchObject({decision:"NO_ADVICE",reasonCode:"unconfirmed_pace",finish:{phase:"last_lap",finished:false}});
+   expect(advise({...snap,paceConfirmed:undefined}).decision).not.toBe("STAY_OUT");
+   expect(advise({...snap,paceConfirmed:true}).decision).toBe("STAY_OUT");
+  });
+ }
+});

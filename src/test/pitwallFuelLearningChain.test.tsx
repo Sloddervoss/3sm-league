@@ -168,3 +168,10 @@ it("withholds a timed finish for two similar laps without a session reference",a
  expect(band()).not.toHaveTextContent("BLIJF BUITEN");
  expect(panel()).not.toHaveTextContent("Tot finish excl. reserve");
 });
+it("withholds the last-lap finish claim in both panels without a session reference",async()=>{
+ mocks.fetch.mockImplementation(async()=>{const r=response();return {...r,timeline:[363,364,365].map((seconds,i)=>({event_type:"lap_completed",completed_laps:i+2,lap_time_from_deltas_s:seconds})),
+   v3_normalized:{...r.v3_normalized,session:{sessionTimeRemainingSeconds:0},timing:{completedLaps:4,lastLapTimeSeconds:365}}};});
+ mount();await waitFor(()=>expect(band()).toHaveTextContent(/geen bevestigde referentieronde/i));
+ expect(band()).not.toHaveTextContent("BLIJF BUITEN");
+ expect(panel()).not.toHaveTextContent("Tot finish excl. reserve");
+});

@@ -441,8 +441,8 @@ export function advise(snapshot: StrategySnapshot): Advice {
   const blijftBuiten =
     haaltFinishOpTank && (tyreLaps == null || tyreLaps >= resterend);
 
-  // De finish halen zonder te stoppen. Geen vergelijking nodig: één feit, één regel.
-  if (blijftBuiten && snapshot.paceConfirmed === false && finish.phase === "racing" &&
+  // Ook bij klok nul is de laatste passage geen bevestiging van het tempo.
+  if (blijftBuiten && snapshot.paceConfirmed !== true &&
       (finish.basis === "clock" || finish.basis === "both")) {
     return leeg("unconfirmed_pace", "Geen bevestigde referentieronde om de finish op deze tank te garanderen.");
   }
@@ -458,7 +458,7 @@ export function advise(snapshot: StrategySnapshot): Advice {
       fuelToAddLitres: 0,
       stopProjection: null,
       reasonCode: "fuel_to_finish",
-      reason: `Deze tank haalt de finish (${resterend} rondes te gaan, ${voorraad} in de tank).`,
+      reason: `Deze tank haalt de finish (${resterend} ${resterend === 1 ? "ronde" : "rondes"} te gaan, ${voorraad} in de tank).`,
     };
   }
 
