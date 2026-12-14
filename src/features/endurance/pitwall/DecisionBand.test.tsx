@@ -15,6 +15,11 @@ it("keeps the call stable across polls and separates a planned driver from the a
   const { rerender, container } = render(show("2026-01-01T10:01:02Z"));
   const status = screen.getByRole("status");
   expect(status).toHaveTextContent("PIT OVER 5 RONDES · Brandstof");
+  // Extra grid rows used to push track markers and timing below the viewport.
+  const context = container.querySelector(".pitwall-call-context");
+  expect(context).toBeInTheDocument();
+  expect(context?.closest(".pitwall-decision-content")).toBeNull();
+  expect(context?.closest(".pitwall-call-stats")).toHaveTextContent("85 L");
   expect(container).toHaveTextContent("Nu: Alex");
   expect(container).toHaveTextContent("Gepland: Robin");
   expect(container).toHaveTextContent("15 L");
