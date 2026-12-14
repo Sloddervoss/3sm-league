@@ -59,7 +59,7 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
   return useMemo(() => {
     const samples = tyreSamples ?? recordLiveTyreSample(recorder.current, v3, recorderKey);
 
-    return advise(
+    const result = advise(
       buildStrategySnapshot({
         strategy,
         v3,
@@ -76,6 +76,16 @@ export function usePitwallStrategy(input: PitwallStrategyInput): Advice {
         learnedFuelUpper,
       }),
     );
+    // Recovery builds withdraw the recommendation on every reader, not the
+    // measured tank, pit-box repair status or a stronger stale-frame warning.
+    if (import.meta.env.VITE_PITWALL_ADVICE !== "off" || result.reasonCode === "stale_telemetry") return result;
+    return {
+      ...result, decision: "NO_ADVICE" as const, confidence: "none" as const,
+      reasonCode: "advice_disabled", reason: "Advies tijdelijk uitgeschakeld.",
+      lapsUntilPit: null, fuelToAddLitres: null, window: null, pitLoss: null,
+      lapsOnFuel: null, lapsToFinish: null, fuelToFinish: null, finish: null,
+      stopProjection: null, tyres: null, binding: null, tyreFuel: null, tyreEstimate: null,
+    };
   }, [
     strategy,
     v3,

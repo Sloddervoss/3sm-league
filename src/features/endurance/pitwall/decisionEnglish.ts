@@ -60,6 +60,7 @@ export function tyreReasonEn(t: TyreAdvice) {
 
 export function reasonEn(a: Advice) {
   switch (a.reasonCode) {
+    case "advice_disabled": return "Advice temporarily disabled.";
     case "fuel_based": case "in_window": return "Fuel limits this stint.";
     case "no_consumption": return "Not enough reliable laps yet.";
     case "stale_telemetry": return "No current telemetry.";
