@@ -1,4 +1,4 @@
-import { deviceLapTimes } from "./devicePitwallAdapters";
+import { deviceLapTimes, deviceReference } from "./devicePitwallAdapters";
 import { describe, expect, it } from "vitest";
 import type { V3Normalized } from "./pitwallHelpers";
 import { recordLiveTyreSample } from "./usePitwallStrategy";
@@ -71,6 +71,12 @@ describe("device strategy timing boundaries",()=>{
    expect(deviceLapTimes(data,"other",frame)).toEqual([]);
    expect(deviceLapTimes(data,"d",{...frame,transportSessionId:"other"})).toEqual([]);
    expect(deviceLapTimes({...data,v3_normalized:undefined},"d",frame)).toEqual([]);
+ });
+ it("distinguishes missing history from rejected same-session evidence", () => {
+   expect(deviceReference(null,"d",frame).excludeLastLap).toBe(false);
+   expect(deviceReference({...data,lap_samples:[]},"d",frame).excludeLastLap).toBe(false);
+   expect(deviceReference(data,"other",frame).excludeLastLap).toBe(false);
+   expect(deviceReference({...data,lap_samples:[lap(3,363),lap(4,364)]},"d",frame).excludeLastLap).toBe(true);
  });
  it("rejects lone, conflicting and future passages",()=>{
    expect(deviceLapTimes(data,"d",frame)).toEqual([89,90,91]);

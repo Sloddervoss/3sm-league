@@ -118,3 +118,14 @@ export function deviceLapTimes(data: {
   const values = [...laps].sort(([a],[b]) => b-a).slice(0,20).flatMap(([,s]) => s == null ? [] : [s]);
   return representativeLapTimes(values, live?.timing?.bestLapTimeSeconds);
 }
+/** An unavailable optional RPC says nothing about the live lap. A matching
+ * series that failed the pace checks must not be re-used via its last value. */
+export function deviceReference(...args: Parameters<typeof deviceLapTimes>) {
+  const [data, deviceId, live] = args;
+  const lapTimeSamples = deviceLapTimes(...args);
+  const session = live?.transportSessionId;
+  const excludeLastLap = Boolean(lapTimeSamples.length === 0 && deviceId && data?.device?.id === deviceId &&
+    session && session !== "onbekend" && data.v3_normalized?.transportSessionId === session &&
+    Array.isArray(data.lap_samples) && data.lap_samples.length > 0);
+  return { lapTimeSamples, excludeLastLap };
+}

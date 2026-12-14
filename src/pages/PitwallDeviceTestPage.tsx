@@ -15,7 +15,7 @@ import {
   devicePace,
   deviceRaceClock,
   deviceStrategyRow,
-  deviceLapTimes,
+  deviceReference,
   deviceTrackLabel,
 } from "@/features/endurance/pitwall/devicePitwallAdapters";
 import { DecisionBand } from "@/features/endurance/pitwall/DecisionBand";
@@ -295,9 +295,9 @@ export default function PitwallDeviceTestPage() {
 
   const strategy = useMemo(() => deviceStrategyRow(live ? v3 : null), [v3, live]);
   const learnedFuel = resolveFuelLearning(sandboxQuery.error ? null : sandboxQuery.data?.learningFuel, live ? v3 : null, Date.now());
-  const referenceTimes = useMemo(() => deviceLapTimes(sandboxQuery.error ? null : sandboxQuery.data, deviceId, live ? v3 : null),
+  const reference = useMemo(() => deviceReference(sandboxQuery.error ? null : sandboxQuery.data, deviceId, live ? v3 : null),
     [sandboxQuery.error, sandboxQuery.data, deviceId, live, v3]);
-  const strategyAdvice = usePitwallStrategy({ strategy, v3: live ? v3 : null, lapTimeSamples: referenceTimes,
+  const strategyAdvice = usePitwallStrategy({ strategy, v3: live ? v3 : null, ...reference,
     sourceKey: contextKey, nowMs: Date.now(), learnedFuelUpper: learnedFuel?.upper, learnedFuelVersion: learnedFuel?.modelVersion });
   // Een verversde strategierij is geen nieuw telemetrieframe. Zonder live feed
   // mag de band geen oude stop of tankinhoud blijven voorstellen.
