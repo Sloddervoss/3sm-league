@@ -38,7 +38,8 @@ const ProtectedDraft = () => {
 
 describe("auth refresh draft persistence", () => {
   it("does not unmount protected forms when the same user's token refreshes", async () => {
-    render(<AuthProvider><ProtectedDraft /></AuthProvider>);
+    const onActorExit = vi.fn();
+    render(<AuthProvider onActorExit={onActorExit}><ProtectedDraft /></AuthProvider>);
 
     const input = await screen.findByLabelText("Conceptnaam");
     fireEvent.change(input, { target: { value: "Raceconcept blijft staan" } });
@@ -47,5 +48,12 @@ describe("auth refresh draft persistence", () => {
 
     await waitFor(() => expect(screen.queryByText("Toegangsrechten laden")).not.toBeInTheDocument());
     expect((screen.getByLabelText("Conceptnaam") as HTMLInputElement).value).toBe("Raceconcept blijft staan");
+    expect(onActorExit).not.toHaveBeenCalled();
+    act(() => authHandler?.("SIGNED_IN", { user: { id: "second" } } as Session));
+    expect(onActorExit).toHaveBeenCalledTimes(1);
+    act(() => authHandler?.("SIGNED_OUT", null));
+    expect(onActorExit).toHaveBeenCalledTimes(2);
+    act(() => authHandler?.("SIGNED_OUT", null));
+    expect(onActorExit).toHaveBeenCalledTimes(2);
   });
 });

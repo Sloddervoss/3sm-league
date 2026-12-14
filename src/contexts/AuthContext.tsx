@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, ReactNode } from "react";
 import { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 
@@ -31,7 +31,8 @@ const AuthContext = createContext<AuthContextType>({
 // eslint-disable-next-line react-refresh/only-export-components
 export const useAuth = () => useContext(AuthContext);
 
-export const AuthProvider = ({ children }: { children: ReactNode }) => {
+export const AuthProvider = ({ children, onActorExit }: { children: ReactNode; onActorExit?: () => void }) => {
+  const activeActor = useRef<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
   const [rolesLoading, setRolesLoading] = useState(true);
@@ -43,7 +44,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const roleRequestRef = useRef(0);
   const resolvedRoleUserRef = useRef<string | null>(null);
 
-  const applySession = (session: Session | null) => {
+  const applySession = useCallback((session: Session | null) => {
+    const nextActor = session?.user?.id ?? null;
+    if (activeActor.current && activeActor.current !== nextActor) onActorExit?.();
+    activeActor.current = nextActor;
     setSession(session);
     const requestId = ++roleRequestRef.current;
 
@@ -90,7 +94,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         resolvedRoleUserRef.current = userId;
         setRolesLoading(false);
       });
-  };
+  }, [onActorExit]);
 
   useEffect(() => {
     // Load initial session immediately so user is available on first render
@@ -106,7 +110,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     );
 
     return () => subscription.unsubscribe();
-  }, []);
+  }, [applySession]);
 
   const signOut = async () => {
     roleRequestRef.current++;
