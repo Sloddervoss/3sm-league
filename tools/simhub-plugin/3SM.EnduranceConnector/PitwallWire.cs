@@ -125,8 +125,7 @@ namespace ThreeSM.EnduranceConnector
             }
 
             // The stop model only serves the player's own, non-electric car.
-            var electric = raw.StopNumber("DriverCarIsElectric", true);
-            if (!electric.HasValue || electric.Value != 0)
+            if (raw.StopFlag("DriverCarIsElectric", true) != false)
             {
                 return null;
             }
@@ -161,10 +160,10 @@ namespace ThreeSM.EnduranceConnector
                 return null;
             }
 
-            var fuelLitres = raw.StopNumber("FuelLevel");
-            if (!fuelLitres.HasValue || fuelLitres != frame.Fuel.FuelLitres ||
+            var fuelLitres = frame.Fuel.FuelLitres;
+            if (!raw.MatchesStopReading("FuelLevel", fuelLitres) ||
                 raw.StopNumber("LapCompleted") != lapsValue || raw.StopNumber("SessionTime") != timeValue ||
-                raw.StopNumber("LapDistPct") != lapDistValue) return null;
+                !raw.MatchesStopReading("LapDistPct", lapDistValue)) return null;
 
             var fuelLevelPct = raw.StopNumber("FuelLevelPct");
             if (fuelLevelPct.HasValue && !(fuelLevelPct.Value > 0 && fuelLevelPct.Value <= 1))

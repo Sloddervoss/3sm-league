@@ -41,27 +41,29 @@ internal static class PitwallWireTests
     }
 
     private static RawChannelReader Raw(TelemetryEnvelopeV3 f, int player = 2, object electric = null,
-        object fraction = null, object stall = null, bool active = false, double box = 0.05)
+        object fraction = null, object stall = null, bool active = false, double box = 0.05,
+        object fuel = null, object position = null)
     {
         var driver = new { DriverCarIdx = 2, DriverCarIsElectric = electric ?? 0, DriverCarFuelMaxLtr = 100,
             DriverCarMaxFuelPct = fraction ?? 0.5, DriverPitTrkPct = box,
             Drivers = new[] { new { CarIdx = 1, CarClassMaxFuelPct = "1.000 %" },
                 new { CarIdx = 2, CarClassMaxFuelPct = "0.500 %" } } };
         var raw = new { SessionNum = 1, SessionState = 4, PlayerCarIdx = player, PitSvFuel = 97,
-            FuelLevel = f.Fuel.FuelLitres, FuelLevelPct = 0.3, PitsOpen = true, PlayerCarTowTime = 0,
+            FuelLevel = fuel ?? f.Fuel.FuelLitres, FuelLevelPct = 0.3, PitsOpen = true, PlayerCarTowTime = 0,
             IsOnTrack = true, IsOnTrackCar = true, OnPitRoad = f.Track.OnPitRoad, PitstopActive = active,
-            PlayerCarInPitStall = stall ?? false, LapDistPct = f.Track.LapDistancePct,
+            PlayerCarInPitStall = stall ?? false, LapDistPct = position ?? f.Track.LapDistancePct,
             LapCompleted = f.Timing.CompletedLaps, SessionTime = f.Session.SessionTimeSeconds };
         return new RawChannelReader(new { RawData = new { Telemetry = raw, SessionData = new { DriverInfo = driver } } }, null);
     }
 
-    private static TelemetryEnvelopeV3 Visit(PitwallWire wire, bool confirm = true, bool reject = false)
+    private static TelemetryEnvelopeV3 Visit(PitwallWire wire, bool confirm = true, bool reject = false, int skipAt = -1)
     {
         var f = StopFrame();
         var learner = new PitVisitLearner();
         // Forward around start/finish; actual learner, no direct geometry injection.
         for (int i = 0; i <= 16; ++i)
         {
+            if (i == skipAt) f.Sequence++;
             var p = (94 + i) % 100 / 100d;
             var lane = i > 0 && i < 16;
             f.Sequence++;
@@ -101,17 +103,32 @@ internal static class PitwallWireTests
             var invalid = StopFrame(); mutate(invalid);
             check("not an active race reading", wire.Observe(invalid, Raw(invalid), null) == null);
         }
+        check("boolean ICE", wire.Observe(f, Raw(f, electric: false), null) != null);
+        check("boolean EV", wire.Observe(f, Raw(f, electric: true), null) == null);
+        check("invalid EV flag", wire.Observe(f, Raw(f, electric: 2), null) == null);
+        f.Fuel.FuelLitres = 30.1;
+        check("SDK float fuel", wire.Observe(f, Raw(f, fuel: 30.1f), null)?.FuelLitres == 30.1);
+        check("SDK float position", wire.Observe(f, Raw(f, position: 0.4f), null)?.LapDistancePct == 0.4);
+        check("different float", wire.Observe(f, Raw(f, fuel: 30.10001f), null) == null);
+        check("different double", wire.Observe(f, Raw(f, position: 0.400000001), null) == null);
+        f = StopFrame();
+        foreach (var skip in new[] { 1, 7, 11, 14, 16 }) {
+            var broken = Visit(new PitwallWire(), skipAt: skip).StopEvidence;
+            check("interrupted visit " + skip, broken != null && broken.EntryPct == null);
+        }
         var prior = Visit(wire);
         foreach (Action<TelemetryEnvelopeV3> interrupt in new Action<TelemetryEnvelopeV3>[] {
             x => x.Session.SessionTimeSeconds += 3, x => x.Track.LapDistancePct = 0.8,
             x => x.Sequence++, x => x.Timing.CompletedLaps++, x => x.Track.LapDistancePct = 0.35 }) {
             var after = Visit(wire);
+            check("learned before break", after.StopEvidence?.EntryPct == 0.95);
             after.Sequence++; after.Session.SessionTimeSeconds++;
             interrupt(after);
             var reading = wire.Observe(after, Raw(after), null);
             check("break invalidates geometry only", reading != null && reading.EntryPct == null && reading.ClassMaxFuelPct == 0.5);
             after.Sequence++; after.Session.SessionTimeSeconds++;
-            check("no resurrection", wire.Observe(after, Raw(after), null)?.EntryPct == null);
+            var next = wire.Observe(after, Raw(after), null);
+            check("no resurrection", next != null && next.EntryPct == null);
         }
         prior = Visit(wire);
         prior.Sequence++;
@@ -146,10 +163,13 @@ internal static class PitwallWireTests
             x => x.Session.SessionState="checkered", x => x.Session.SessionType="Practice" })
         {
             f = Visit(wire);
+            check("learned before change", f.StopEvidence?.EntryPct == 0.95);
+            f.Sequence++; f.Session.SessionTimeSeconds++;
             change(f);
             check("reset context", wire.Observe(f, Raw(f), null)?.EntryPct == null);
         }
         f = Visit(wire);
+        f.Sequence++; f.Session.SessionTimeSeconds++;
         check("box moved", wire.Observe(f, Raw(f, box: 0.06), null)?.EntryPct == null);
     }
 

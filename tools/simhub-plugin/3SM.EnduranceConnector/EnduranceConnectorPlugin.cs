@@ -1632,13 +1632,10 @@ namespace ThreeSM.EnduranceConnector
 
             int? startLights; bool isStartSequence;
             StartLightsFor(manager, out startLights, out isStartSequence);
-            bool? pitLaneOpen = null;
-            var pitsOpen = GetNullableDouble(manager, "DataCorePlugin.GameRawData.Telemetry.PitsOpen", false);
-            if (pitsOpen.HasValue) pitLaneOpen = pitsOpen.Value != 0;
-
             // 0.7.0: één lezer voor alle ruwe iRacing-kanalen (property-pad, dan reflectie).
             // Wordt pas gebruikt als het bijbehorende blok aan staat; de lezer doet zelf niets.
             var rawChannels = new RawChannelReader(snapshot, property => GetRaw(manager, property));
+            var pitLaneOpen = rawChannels.StopFlag("PitsOpen");
             var onPitRoad = CaptureValueRules.OnPitRoad(rawChannels.ReadBool("OnPitRoad"), inPitLaneProperty);
 
             var observedSession = BuildObservedSessionId(rawChannels, requireStrong: true);
@@ -1802,7 +1799,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 var value = GetNullableDouble(manager, path, true);
                 if (value.HasValue && value.Value > 0 && value.Value <= 300)
-                    return (double?)Math.Round(value.Value, 2);
+                    return value; // Preserve the measured denominator; round only for display.
             }
             return null;
         }

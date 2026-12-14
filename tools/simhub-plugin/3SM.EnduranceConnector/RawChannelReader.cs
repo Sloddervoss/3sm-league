@@ -426,9 +426,24 @@ namespace ThreeSM.EnduranceConnector
             return n.HasValue && !double.IsNaN(n.Value) && !double.IsInfinity(n.Value) ? n : null;
         }
 
-        internal bool? StopFlag(string name)
+        // The host may expose a Single via its decimal text in NewData. Accept only
+        // that representation or the exact widened reading, never a tolerance band.
+        internal bool MatchesStopReading(string name, double? normalized)
         {
+            if (!normalized.HasValue || double.IsNaN(normalized.Value) || double.IsInfinity(normalized.Value)) return false;
             var value = ReadValue(name);
+            if (value is bool) return false;
+            if (ToDouble(value) == normalized) return true;
+            if (!(value is float) || (float)normalized.Value != (float)value) return false;
+            double parsed;
+            return double.TryParse(((float)value).ToString(CultureInfo.InvariantCulture),
+                NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) && parsed == normalized.Value;
+        }
+
+        internal bool? StopFlag(string name, bool driver = false)
+        {
+            var value = driver ? GetMember(DriverRoot(), name) ?? LegacyProperty("SessionData.DriverInfo." + name)
+                               : ReadValue(name);
             if (value is bool) return (bool)value;
             var n = ToDouble(value);
             return n == 0 ? (bool?)false : n == 1 ? (bool?)true : null;
