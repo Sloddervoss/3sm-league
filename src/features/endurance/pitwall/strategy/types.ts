@@ -335,7 +335,7 @@ export interface StrategySnapshot {
   leaderLapDistancePct?: number | null;
   /** Voortgang van deze auto in de huidige ronde (0..1). */
   lapDistancePct?: number | null;
-  /** Sessiestatus uit het V3-contract; alleen de finishvlag bewijst een finish. */
+  /** Sessiestatus uit het V3-contract; de vlag alleen bewijst geen eigen finish. */
   sessionState?: string | null;
   fuelLitres: number | null;
   tankCapacityLitres: number | null;
@@ -357,9 +357,11 @@ export interface StrategySnapshot {
    * niet bewezen is: dan blijft het pitmoment staan maar vervalt het volume.
    */
   lapsToPitBox?: number | null;
+  /** Confirmed entry and box; select the passage only after fuel and tyre limits bind. */
+  pitPassage?: import("./pitPassage").PitPassage | null;
   /**
    * Toegestaan maximum per tankbeurt in liters (sessielimiet). Niet hetzelfde
-   * als de fysieke tankinhoud: de connector levert alleen die laatste, en een
+   * als de fysieke tankinhoud: zonder bevestigd sessiebewijs kan een
    * sessie kan minder toestaan. Ontbreekt dit, dan geen tankopdracht.
    */
   sessionFuelLimitLitres?: number | null;

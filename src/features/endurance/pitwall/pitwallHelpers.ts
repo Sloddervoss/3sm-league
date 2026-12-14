@@ -54,6 +54,8 @@ export interface SectorProgressRaw {
 }
 
 export interface V3Normalized {
+  sequence?: number;
+  stopEvidence?: import("../../../../supabase/functions/_shared/stopEvidence").StopEvidence | null;
   /** 0.7.6.7: live sectorklok, afgeleid uit baanpositie (geen SDK-sectortijd). */
   sectorProgress?: SectorProgressRaw | null;
   paceHistory?: PaceHistory | null;
@@ -80,6 +82,9 @@ export interface V3Normalized {
     sessionLapsRemaining?: number;
     flags?: string[];
     sessionState?: string;
+    sessionType?: string | null;
+    observedSessionId?: string | null;
+    pitLaneOpen?: boolean | null;
   };
   timing?: {
     currentLapElapsedSeconds?: number;

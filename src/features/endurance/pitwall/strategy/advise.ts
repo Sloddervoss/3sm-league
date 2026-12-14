@@ -7,6 +7,7 @@ import {
 import { computePitLoss } from "./pitLoss";
 import { pitBoxRepair } from "./pitService";
 import { computePitWindow, stintCapacityLaps } from "./pitWindow";
+import { boxDistance } from "./pitPassage";
 import { projectStop } from "./stopProjection";
 import { clientTyreEstimate, type TyreEstimate } from "./tyreGrade";
 import { adviseTyreChange, type TyreAdvice } from "./tyreWear";
@@ -239,7 +240,7 @@ export function advise(snapshot: StrategySnapshot): Advice {
     averageLapSeconds: referenceLapSeconds(snapshot),
     fuelPerLap: perLap,
     fuelLitres: snapshot.fuelLitres,
-    tankCapacityLitres: snapshot.tankCapacityLitres,
+    tankCapacityLitres: snapshot.sessionFuelLimitLitres ?? snapshot.tankCapacityLitres,
     finished: finish.finished,
     phase: finish.phase,
     lapsRange: finish.range,
@@ -306,6 +307,10 @@ export function advise(snapshot: StrategySnapshot): Advice {
     );
   }
 
+  if (["not_in_world", "warmup", "parade_laps"].includes(snapshot.sessionState ?? "")) {
+    return { ...leeg("pre_race", "Nog geen actieve race."), finish: null, lapsToFinish: null,
+      fuelToFinish: null, tyres: null };
+  }
   // Session end is authoritative even when the last fuel frame is incomplete.
   if (finish.finished) {
     return leeg(
@@ -362,7 +367,8 @@ export function advise(snapshot: StrategySnapshot): Advice {
    */
   // The committed stop can be partway through a lap, but a distance from
   // an earlier stop must not be used for a later decision.
-  const distance = snapshot.lapsToPitBox;
+  const distance = snapshot.pitPassage
+    ? boxDistance(snapshot.pitPassage, binding.laps) : snapshot.lapsToPitBox;
   const lapsToBox = distance != null && binding.laps != null && distance <= binding.laps - 1
     ? null : distance ?? null;
   const lapsBoxToTarget =

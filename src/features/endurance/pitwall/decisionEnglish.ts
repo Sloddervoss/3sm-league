@@ -61,6 +61,7 @@ export function tyreReasonEn(t: TyreAdvice) {
 export function reasonEn(a: Advice) {
   switch (a.reasonCode) {
     case "advice_disabled": return "Advice temporarily disabled.";
+    case "pre_race": return "Race not yet active.";
     case "finish_pending": return "Checkered flag. Your finish is not yet confirmed.";
     case "pit_lane": return "In pit lane. Advice resumes on exit.";
     case "fuel_based": case "in_window": return "Fuel limits this stint.";

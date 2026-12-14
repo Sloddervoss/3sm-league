@@ -1,3 +1,5 @@
+import { parseStopEvidence } from "../../../../../supabase/functions/_shared/stopEvidence";
+import { allowedFuel, qualifyPassage } from "./pitPassage";
 import { averageLapSecondsFromLaps } from "./fuelToFinish";
 import type { PitwallStrategyRow, V3Normalized } from "../pitwallHelpers";
 import type { TyreSample } from "./tyreWear";
@@ -106,6 +108,9 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
   const sessionLapsRemaining = [v3?.session?.sessionLapsRemaining, samePassage ? strategy?.session_laps_remaining : null]
     .find((n): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0 && n < 32767);
   const lapDistancePct = firstNumber(v3?.track?.lapDistancePct);
+  const phase = typeof v3?.session?.sessionState === "string" ? v3.session.sessionState : null;
+  const flagOnly = (phase === "racing" || phase === "unknown" || phase == null) &&
+    Array.isArray(v3?.session?.flags) && v3.session.flags.includes("checkered");
 
   // Voorkeur voor een aangeleverde gemiddelde rondetijd; anders de mediaan van
   // de gemeten rondetijden. Zonder beide blijft het null en rekent de motor
@@ -116,6 +121,13 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
     input.averageLapSeconds > 0
       ? input.averageLapSeconds
       : averageLapSecondsFromLaps(input.lapTimeSamples, v3?.timing?.bestLapTimeSeconds);
+
+  // RPC data must still refer to this exact reading, not a previous poll or a team fallback.
+  const ageMs = nowMs - capturedAt;
+  const stop = v3?.stopEvidence && ageMs >= 0 && ageMs < 3000 && phase === "racing" && !flagOnly &&
+    typeof v3.session?.sessionType === "string" && v3.session.sessionType.toLowerCase() === "race" && v3.session.isInCar === true &&
+    v3.session.pitLaneOpen === true && v3.track?.onPitRoad === false && fuelLitres != null
+    ? parseStopEvidence(v3.stopEvidence, v3) : null;
 
   const lastLap = firstNumber(v3?.timing?.lastLapTimeSeconds);
   const bestLap = firstNumber(v3?.timing?.bestLapTimeSeconds);
@@ -140,9 +152,13 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
     leaderLapDistancePct,
     lapDistancePct:
       lapDistancePct != null && lapDistancePct >= 0 && lapDistancePct <= 1 ? lapDistancePct : null,
-    sessionState: typeof v3?.session?.sessionState === "string" ? v3.session.sessionState : null,
+    sessionState: flagOnly ? "checkered" : phase,
     fuelLitres: fuelLitres ?? null,
     tankCapacityLitres: tankCapacity ?? null,
+    pitPassage: stop ? qualifyPassage(stop) : null,
+    sessionFuelLimitLitres: stop ? allowedFuel(stop, tankCapacity) : null,
+    // PitSvFuel is a requested amount, not the increment supported by this car.
+    fuelFillStepLitres: null,
     plannedLaps: input.plannedLaps ?? null,
     plannedDurationMinutes: input.plannedDurationMinutes ?? null,
     fuelPerLapSamples: input.fuelPerLapSamples ?? [],
