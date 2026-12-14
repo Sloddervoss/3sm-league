@@ -456,6 +456,11 @@ internal static class FaseDTests
                 Console.WriteLine("SUMMARY PASS=" + passed + " FAIL=" + failed);
                 return failed == 0 && passed > 0 ? 0 : 1;
             }
+            if (string.Equals(args[0], "--replay-pitwall-states", StringComparison.Ordinal))
+            {
+                Console.Write(PitwallWireTests.ReplayStates(File.ReadLines(args[1]).Select(int.Parse)));
+                return 0;
+            }
             if (string.Equals(args[0], "--dump-pitwall-wire", StringComparison.Ordinal))
             {
                 Console.Write(PitwallWireTests.Export());

@@ -107,6 +107,24 @@ describe("Pitwall V3 — session to ordinary reader", () => {
   });
 });
 
+// These are recorded fields in a fixture envelope, not a live SimHub race.
+const replay = process.env.PITWALL_REPLAY_DIR;
+it.skipIf(!replay)("checks recorded transitions against the C# phase reader and V3 advice", async () => {
+  const codes = readFileSync(`${replay}/phase.txt`, "utf8").trim().split(/\s+/).map(Number);
+  const events = JSON.parse(readFileSync(`${replay}/phase.json`, "utf8"));
+  expect(events).toHaveLength(codes.length);
+  expect(codes).toContain(5);
+  expect(codes).toContain(6);
+  for (const [i, event] of events.entries()) {
+    const ctx = await resolve(event);
+    expect(ctx.result).toBe("accepted_device_context");
+    expect(ctx.normalized?.session.sessionState).toBe(
+      ["unknown", "not_in_world", "warmup", "parade_laps", "racing", "checkered", "cool_down"][codes[i]]);
+    if (codes[i] === 5) expect(read(event).result.reasonCode).toBe("finish_pending");
+    if (codes[i] === 6) expect(read(event).result.reasonCode).toBe("race_finished");
+  }
+});
+
 const race = () => {
   const base = envelope();
   return {
@@ -209,6 +227,20 @@ describe("Pitwall stop evidence, from V3 to the announced stop", () => {
       expect(v3.stopEvidence).toBeNull();
       expect(result.fuelToAddLitres).toBeNull();
       expect(result.lapsUntilPit).toBe(8);
+    }
+  });
+  it.skipIf(!replay)("keeps recorded restricted capacities precise across V3", () => {
+    const samples = JSON.parse(readFileSync(`${replay}/measured.json`, "utf8"));
+    expect(samples.length).toBeGreaterThan(0);
+    for (const { driverCarFuelMaxLtr, fuelLitres, driverCarMaxFuelPct, classMaxFuelPct, fuelLevelPct } of samples) {
+      const event = race();
+      Object.assign(event.fuel, { fuelLitres, fuelCapacityLitres: driverCarFuelMaxLtr });
+      Object.assign(event.stopEvidence, { driverCarFuelMaxLtr, fuelLitres, driverCarMaxFuelPct, classMaxFuelPct, fuelLevelPct });
+      const { snapshot, result } = read(event);
+      expect(snapshot.sessionFuelLimitLitres).toBeCloseTo(driverCarFuelMaxLtr * classMaxFuelPct, 8);
+      expect(result.fuelToAddLitres).toBeNull();
+      event.fuel.fuelCapacityLitres = driverCarFuelMaxLtr * classMaxFuelPct;
+      expect(read(event).snapshot.sessionFuelLimitLitres).toBeNull();
     }
   });
   it("wires both actual senders after pace and measurements", () => {

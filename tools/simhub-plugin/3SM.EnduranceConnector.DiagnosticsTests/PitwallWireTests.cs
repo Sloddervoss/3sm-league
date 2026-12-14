@@ -173,6 +173,12 @@ internal static class PitwallWireTests
         check("box moved", wire.Observe(f, Raw(f, box: 0.06), null)?.EntryPct == null);
     }
 
+    // Only the phase comes from a recording. Never export its driver or session identity.
+    internal static string ReplayStates(IEnumerable<int> states)
+    {
+        return "[" + string.Join(",", states.Select(state => V3PayloadFixtureTests.Serialize(Frame(state)))) + "]";
+    }
+
     internal static string Export()
     {
         var states = Enumerable.Range(0, 7).Select(i => JsonDocument.Parse(V3PayloadFixtureTests.Serialize(Frame(i))).RootElement);
