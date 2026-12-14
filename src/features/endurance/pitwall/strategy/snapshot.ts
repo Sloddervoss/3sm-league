@@ -131,6 +131,8 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
     sessionTimeRemainingSeconds:
       resterendeSeconden != null && resterendeSeconden >= 0 ? resterendeSeconden : null,
     averageLapSeconds: gemiddeldeRonde,
+    paceConfirmed: (bestLap != null && bestLap > 0) ||
+      (input.averageLapSeconds != null && Number.isFinite(input.averageLapSeconds) && input.averageLapSeconds > 0),
     sessionLapsRemaining:
       sessionLapsRemaining != null && sessionLapsRemaining >= 0 ? sessionLapsRemaining : null,
     leaderLapsCompleted,

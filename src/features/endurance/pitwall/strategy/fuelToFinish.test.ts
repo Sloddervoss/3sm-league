@@ -227,7 +227,8 @@ describe("averageLapSecondsFromLaps", () => {
   });
 
   it("negeert lege en onbruikbare waarden", () => {
-    expect(averageLapSecondsFromLaps([null, undefined, 0, Number.NaN, 91, 89])).toBe(90);
+    expect(averageLapSecondsFromLaps([null, undefined, 0, Number.NaN, 91, 89])).toBeNull();
+    expect(averageLapSecondsFromLaps([null, undefined, 0, Number.NaN, 91, 89],89)).toBe(90);
   });
 
   it("geeft null zonder bruikbare rondetijd", () => {

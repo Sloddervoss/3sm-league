@@ -522,4 +522,15 @@ it("uses owner-session laps, not the last slow in-lap",async()=>{
  const view=renderPage(<PersonalPitwallPage/>);
  await waitFor(()=>expect(view.container.querySelector("[data-pitwall-decision-band]")).toHaveTextContent("PIT OVER"));
  expect(view.container.querySelector('[data-pitwall-slot="fuel"]')).not.toHaveTextContent("Tot finish excl. reserve");
+});it("withholds a timed finish without a best and only two similar laps",async()=>{
+ const detail=detailFor("dev-1","Mijn PC");
+ const capturedAt=new Date().toISOString();
+ detail.telemetry.captured_at=detail.telemetry.received_at=capturedAt;
+ detail.telemetry.v3_normalized={...v3,capturedAt,timing:{...v3.timing,bestLapTimeSeconds:0,lastLapTimeSeconds:364},fuel:{fuelLitres:50,fuelPerLapLitres:3}} as typeof v3;
+ h.detail=detail;
+ h.sandboxRpc.mockResolvedValue({data:{device:{id:"dev-1"},v3_normalized:v3,
+   lap_samples:[363,364].map((seconds,i)=>({lap:i+17,seconds,driver:"Vincent"}))},error:null});
+ const view=renderPage(<PersonalPitwallPage/>);
+ await waitFor(()=>expect(view.container.querySelector("[data-pitwall-decision-band]")).toHaveTextContent("PIT OVER"));
+ expect(view.container.querySelector('[data-pitwall-slot="fuel"]')).not.toHaveTextContent("Tot finish excl. reserve");
 });

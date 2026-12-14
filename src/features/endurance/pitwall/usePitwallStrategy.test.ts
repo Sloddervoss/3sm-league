@@ -60,9 +60,11 @@ describe("device strategy timing boundaries",()=>{
  const data={device:{id:"d"},v3_normalized:frame,lap_samples:[lap(1,89),lap(2,90),lap(3,91),lap(4,363),lap(5,100)]};
  it("rejects a slow majority, but retains a supported fast group",()=>{
    const times=(values:number[])=>deviceLapTimes({...data,lap_samples:values.map((s,i)=>lap(i+1,s))},"d",frame);
+   expect(times([363,364])).toEqual([]);
    expect(times([89,363,364])).toEqual([]);
    expect(times([364,363,89])).toEqual([]);
-   expect(times([89,91,363,364])).toEqual([89,91]);
+   expect(times([89,91,363,364])).toEqual([]);
+   expect(deviceLapTimes({...data,lap_samples:[lap(1,89),lap(2,91),lap(3,363),lap(4,364)]},"d",{...frame,timing:{completedLaps:4,bestLapTimeSeconds:89}})).toEqual([89,91]);
    expect(deviceLapTimes({...data,lap_samples:[lap(3,363),lap(4,364)]},"d",{...frame,timing:{completedLaps:4,bestLapTimeSeconds:89}})).toEqual([]);
  });
  it("requires matching transport and device",()=>{

@@ -442,6 +442,10 @@ export function advise(snapshot: StrategySnapshot): Advice {
     haaltFinishOpTank && (tyreLaps == null || tyreLaps >= resterend);
 
   // De finish halen zonder te stoppen. Geen vergelijking nodig: één feit, één regel.
+  if (blijftBuiten && snapshot.paceConfirmed === false && finish.phase === "racing" &&
+      (finish.basis === "clock" || finish.basis === "both")) {
+    return leeg("unconfirmed_pace", "Geen bevestigde referentieronde om de finish op deze tank te garanderen.");
+  }
   if (blijftBuiten) {
     return {
       ...basis,

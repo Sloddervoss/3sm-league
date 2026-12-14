@@ -161,3 +161,10 @@ it("cannot clear a timed team finish on a majority of slow laps",async()=>{
  expect(band()).not.toHaveTextContent("BLIJF BUITEN");
  expect(panel()).not.toHaveTextContent("Tot finish excl. reserve");
 });
+it("withholds a timed finish for two similar laps without a session reference",async()=>{
+ mocks.fetch.mockImplementation(async()=>{const r=response();return {...r,timeline:[363,364].map((seconds,i)=>({event_type:"lap_completed",completed_laps:i+3,lap_time_from_deltas_s:seconds})),
+   v3_normalized:{...r.v3_normalized,timing:{completedLaps:4,lastLapTimeSeconds:364}}};});
+ mount();await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-per-lap","3"));
+ expect(band()).not.toHaveTextContent("BLIJF BUITEN");
+ expect(panel()).not.toHaveTextContent("Tot finish excl. reserve");
+});

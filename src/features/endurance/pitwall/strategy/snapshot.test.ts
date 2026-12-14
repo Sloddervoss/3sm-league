@@ -130,7 +130,7 @@ describe("buildStrategySnapshot — tijdrace", () => {
   it("rekent de gemiddelde rondetijd uit de gemeten rondes", () => {
     const snapshot = buildStrategySnapshot({
       strategy: strategy(),
-      v3: tijdraceV3,
+      v3: {...tijdraceV3, timing:{...tijdraceV3.timing,bestLapTimeSeconds:90}},
       nowMs: Date.parse("2026-10-24T14:00:02.000Z"),
       lapTimeSamples: [90, 90.4, 363.6],
     });
@@ -273,4 +273,11 @@ it("does not revive a slow last lap when a session best contradicts it",()=>{
    session:{sessionTimeRemainingSeconds:3600},fuel:{fuelLitres:50,fuelPerLapLitres:3}},nowMs:Date.parse(v3.capturedAt!)});
  expect(advise(snapshot).lapsToFinish).toBeNull();
  expect(advise(snapshot).decision).not.toBe("STAY_OUT");
+});
+it("cannot confirm staying out based solely on a consistent unverified pace",()=>{
+ for(const series of [[363,364],[363,364,365],[363,364,365,364]]){
+  const snap=buildStrategySnapshot({strategy:null,v3:{...v3,timing:{lastLapTimeSeconds:364},
+   session:{sessionTimeRemainingSeconds:3600},fuel:{fuelLitres:50,fuelPerLapLitres:3}},lapTimeSamples:series,nowMs:Date.parse(v3.capturedAt!)});
+  expect(advise(snap).decision).not.toBe("STAY_OUT");
+ }
 });

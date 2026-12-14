@@ -59,7 +59,9 @@ export function representativeLapTimes(
   if (sorted.length < 2) return [];
   const fastest = positief(sessionBest) ? Math.min(sorted[0], sessionBest) : sorted[0];
   const consistent = sorted.filter(s => s <= fastest * 1.25);
-  return consistent.length >= 2 ? consistent : [];
+  // Two similar pit laps are not independent pace evidence. Without a
+  // session reference require three clean passages even for a provisional estimate.
+  return consistent.length >= (positief(sessionBest) ? 2 : 3) ? consistent : [];
 }
 
 export function averageLapSecondsFromLaps(

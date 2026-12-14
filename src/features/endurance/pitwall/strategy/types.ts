@@ -321,6 +321,8 @@ export interface StrategySnapshot {
    * zonder dit getal is er geen brandstof-tot-finish.
    */
   averageLapSeconds?: number | null;
+  /** Explicitly false for live pace without independent timing support. */
+  paceConfirmed?: boolean;
   /**
    * Resterende raceafstand volgens de connector (`sessionLapsRemaining`).
    * Leider-gebaseerd en daarom de finish voor iedereen, ook voor een auto die
