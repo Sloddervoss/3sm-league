@@ -40,6 +40,7 @@
     <Compile Include="UpdaterStateStore.cs" />
     <Compile Include="SessionTelemetryReader.cs" />
     <Compile Include="RawChannelReader.cs" />
+    <Compile Include="PitwallWire.cs" />
     <!-- Automodel per tegenstander: pure regels + YAML-lezer, net8-testbaar. -->
     <Compile Include="OpponentCarName.cs" />
     <!-- Zelfde budgetvolgorde in plugin en tests: modellen eerst, metingen nooit. -->

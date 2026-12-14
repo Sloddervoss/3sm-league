@@ -34,6 +34,49 @@ namespace ThreeSM.EnduranceConnector
             _getProperty = getProperty;
         }
 
+        // A state is a discrete SDK enum. Never round 5.9 to a finished race,
+        // or fall through to a stale terminal value after a malformed reading.
+        public string ReadSessionPhase()
+        {
+            var state = ReadValue("SessionState") ?? LegacyProperty("SessionData.SessionState");
+            if (state != null)
+            {
+                switch (ExactCode(state))
+                {
+                    case 1: return "not_in_world";
+                    case 2: return "warmup";
+                    case 3: return "parade_laps";
+                    case 4: return "racing";
+                    case 5: return "checkered";
+                    case 6: return "cool_down";
+                    default: return "unknown";
+                }
+            }
+            switch (ExactCode(LegacyProperty("GamePhase")))
+            {
+                case 0: return "not_in_world";
+                case 1: case 2: return "warmup";
+                case 3: case 4: return "parade_laps";
+                case 5: case 7: return "racing";
+                case 8: return "cool_down";
+                default: return "unknown";
+            }
+        }
+
+        private object LegacyProperty(string path)
+        {
+            try { return _getProperty == null ? null : _getProperty("DataCorePlugin.GameRawData." + path); }
+            catch { return null; }
+        }
+
+        private static int ExactCode(object value)
+        {
+            if (value is bool) return -1;
+            if (value is Enum) value = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+            var n = ToDouble(value);
+            return n.HasValue && n >= 0 && n <= 8 && n.Value == Math.Truncate(n.Value) ? (int)n.Value : -1;
+        }
+
         /// <summary>Numeriek kanaal binnen [minimum, maximum]; daarbuiten of onleesbaar = null.</summary>
         public double? ReadNumber(string channel, double minimum, double maximum)
         {
@@ -371,6 +414,45 @@ namespace ThreeSM.EnduranceConnector
                 return !string.IsNullOrWhiteSpace(driverName)
                     && string.Equals(DriverName, driverName.Trim(), StringComparison.OrdinalIgnoreCase);
             }
+        }
+
+        // This path checks fractions and discrete identities; neither is a boolean.
+        internal double? StopNumber(string name, bool driver = false)
+        {
+            var value = driver ? GetMember(DriverRoot(), name) ?? LegacyProperty("SessionData.DriverInfo." + name)
+                               : ReadValue(name);
+            if (value is bool) return null;
+            var n = ToDouble(value);
+            return n.HasValue && !double.IsNaN(n.Value) && !double.IsInfinity(n.Value) ? n : null;
+        }
+
+        internal bool? StopFlag(string name)
+        {
+            var value = ReadValue(name);
+            if (value is bool) return (bool)value;
+            var n = ToDouble(value);
+            return n == 0 ? (bool?)false : n == 1 ? (bool?)true : null;
+        }
+
+        internal double? PlayerClassFuelFraction(int player)
+        {
+            var drivers = GetMember(DriverRoot(), "Drivers") as IEnumerable;
+            if (drivers == null) return null;
+            double? result = null;
+            foreach (var row in drivers)
+            {
+                if (RatingInteger(GetMember(row, "CarIdx"), 0, 63) != player) continue;
+                if (result.HasValue) return null;
+                var value = GetMember(row, "CarClassMaxFuelPct");
+                // The SDK prints the fraction as e.g. "0.500 %", NOT "50 %".
+                if (value is string) {
+                    var text = ((string)value).Trim();
+                    if (text.EndsWith("%", StringComparison.Ordinal)) value = text.Substring(0, text.Length - 1);
+                }
+                result = value is bool ? null : ToDouble(value);
+                if (!(result > 0 && result <= 1)) return null;
+            }
+            return result;
         }
 
         // The SDK puts DriverInfo beside SessionInfo, not inside it. Keep the old
