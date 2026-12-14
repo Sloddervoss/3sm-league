@@ -524,7 +524,8 @@ export default function PitwallDeviceTestPage() {
 
                     <PitwallDashboard key={contextKey}
                       kpi={<RaceTelemetryStrip contextKey={contextKey} v3={live ? v3 : null} live={live} />}
-                      decision={<DecisionBand advice={{ ...effectiveAdvice, tyreEstimate: live ? tyreEstimate : null }} />}
+                      decision={<DecisionBand advice={{ ...effectiveAdvice, tyreEstimate: live ? tyreEstimate : null }}
+                        live={live} capturedAt={v3?.capturedAt} currentDriver={v3?.identity?.currentDriverName} />}
                       track={<><LiveTrackPanel v3={live ? v3 : null} live={live} fallbackTrack={trackLabel || detail.device.device_name} /><OwnCarPanel driverName={ownDriverName} carName={ownCarName} teamName={null} carNumber={live ? v3?.opponents?.find(c => c.isPlayer)?.carNumber : null} completedLaps={live ? v3?.timing?.completedLaps : null} lastLapSeconds={live ? v3?.timing?.lastLapTimeSeconds ?? null : null} bestLapSeconds={live ? v3?.timing?.bestLapTimeSeconds ?? null : null} gapToLeaderSeconds={live ? v3?.position?.gapToLeaderSeconds ?? null : null} /></>}
                       timing={
                         <StandingsWidget contextKey={contextKey} v3={live ? v3 : null}

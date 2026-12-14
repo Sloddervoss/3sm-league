@@ -1,4 +1,7 @@
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
+import "./decisionCall.css";
+import { LanguageContext } from "@/i18n/languageContextCore";
+import { withoutLiveTelemetry } from "./strategy/advise";
 import { Disc3, Fuel, TriangleAlert, Wrench } from "lucide-react";
 import type { Advice, RepairState } from "./strategy/types";
 import { formatLitres } from "./strategy/stopProjection";
@@ -87,9 +90,34 @@ const repairTone: Record<RepairState, string> = {
   unknown: "border-white/10 bg-white/[0.03] text-gray-400",
 };
 
-export function DecisionBand({ advice }: { advice: Advice }) {
+interface DecisionBandProps {
+  advice: Advice;
+  live?: boolean;
+  capturedAt?: string | null;
+  currentDriver?: string | null;
+  nextDriver?: string | null;
+}
+
+export function DecisionBand({ advice: source, live, capturedAt, currentDriver, nextDriver }: DecisionBandProps) {
+  const en = useContext(LanguageContext)?.language === "en";
+  const advice = live === false || source.reasonCode === "stale_telemetry"
+    ? withoutLiveTelemetry(source, source.reasonCode === "stale_telemetry" ? source.reason : undefined) : source;
+  const stale = live === false || advice.reasonCode === "stale_telemetry";
+  const building = !stale && live === true && advice.decision === "NO_ADVICE" && advice.reasonCode === "no_consumption";
+  const pit = advice.decision === "PIT_IN_LAPS" || advice.decision === "PIT_THIS_LAP";
+  const cause = !pit ? null : advice.reasonCode === "fuel_save_required" ? (en ? "Fuel saving" : "Brandstof sparen")
+    : advice.binding === "tyres" ? (en ? "Tyres" : "Banden")
+    : advice.binding === "both" ? (en ? "Fuel and tyres" : "Brandstof en banden")
+    : advice.binding === "fuel" ? (en ? "Fuel" : "Brandstof") : null;
+  const laps = advice.lapsUntilPit;
+  const action = !en ? decisionLabel(advice) : advice.decision === "STAY_OUT" ? "STAY OUT"
+    : advice.decision === "PIT_THIS_LAP" ? "PIT THIS LAP" : !pit ? "NO ADVICE"
+    : laps == null ? "PIT" : `PIT IN ${laps} ${laps === 1 ? "LAP" : "LAPS"}`;
+  const measurement = Date.parse(capturedAt ?? "");
+  const stamp = Number.isFinite(measurement) ? new Date(measurement).toISOString().slice(11, 19) + " UTC" : null;
+  const litres = (n: number, step?: number | null) => en ? formatLitres(n, step).replace(",", ".") : formatLitres(n, step);
   const rustig = advice.decision === "NO_ADVICE";
-  const naarBinnen = advice.decision === "PIT_THIS_LAP";
+  const naarBinnen = pit;
   const banden = advice.tyres ?? null;
   const estimate = advice.tyreEstimate ?? null;
   // De pitbox-fase komt uit de motor en is alleen gevuld zolang de auto binnen
@@ -97,7 +125,7 @@ export function DecisionBand({ advice }: { advice: Advice }) {
   const inBox = advice.inBox ?? null;
   // De stopprojectie hoort bij de stop die dit advies noemt. Ze is null bij
   // "blijven buiten" en bij een leeg advies; nooit een half gevuld object.
-  const projectie = advice.decision === "STAY_OUT" ? null : advice.stopProjection ?? null;
+  const projectie = pit ? advice.stopProjection ?? null : null;
 
   const rand = rustig
     ? "border-white/10 bg-white/[0.03]"
@@ -115,6 +143,7 @@ export function DecisionBand({ advice }: { advice: Advice }) {
     <section
       className={`flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-start sm:justify-between ${rand}`}
       data-pitwall-decision-band="true"
+      data-pitwall-call={advice.decision}
       data-fuel-source={advice.fuel?.basis}
       data-fuel-per-lap={advice.decision === "NO_ADVICE" ? undefined : advice.fuel?.perLap ?? undefined}
     >
@@ -127,9 +156,19 @@ export function DecisionBand({ advice }: { advice: Advice }) {
           aria-live="polite"
           aria-atomic="true"
         >
-          {decisionLabel(advice)}
+          <span>{action}</span>{cause && <span className="pitwall-call-reason"> · {cause}</span>}
+          {building && <span className="pitwall-call-reason"> · {en ? "Learning fuel use" : "Verbruik in opbouw"}</span>}
         </p>
-        <p className="mt-1 max-w-2xl text-sm leading-5 text-gray-400">{advice.reason}</p>
+        <p className="mt-1 max-w-2xl text-sm leading-5 text-gray-400">{en && (advice.reasonCode === "in_window" || advice.reasonCode === "fuel_based")
+          ? "Fuel limits this stint." : en && building ? "Not enough reliable laps yet."
+          : en && stale ? "No current telemetry." : advice.reason}</p>
+        {(live != null || stamp) && (
+          <div className="pitwall-call-context mt-1 flex flex-wrap gap-x-3 text-sm text-slate-300">
+            {stamp && <span>{stale ? (en ? "Last sample" : "Laatste meting") : (en ? "Sample" : "Meting")} {stamp}</span>}
+            {live && !stale && currentDriver && <span>{en ? "Now" : "Nu"}: <b>{currentDriver}</b></span>}
+            {nextDriver && <span>{en ? "Planned" : "Gepland"}: <b>{nextDriver}</b></span>}
+          </div>
+        )}
 
         {/* De stopprojectie: alleen het volume voor de genoemde stop. De andere
             vier grootheden staan als data-attribuut klaar en niet als tweede
@@ -163,18 +202,18 @@ export function DecisionBand({ advice }: { advice: Advice }) {
           >
             {projectie.arrivalLitres != null && (
               <p data-pitwall-stop-arrival>
-                verwacht bij aankomst{" "}
+                {en ? "On arrival" : "verwacht bij aankomst"}{" "}
                 <span className="font-bold text-gray-100">
-                  {formatLitres(projectie.arrivalLitres, projectie.fillStepLitres)} L
+                  {litres(projectie.arrivalLitres, projectie.fillStepLitres)} L
                 </span>
                 {projectie.roomAtArrivalLitres != null && (
-                  <> · ruimte {formatLitres(projectie.roomAtArrivalLitres, projectie.fillStepLitres)} L</>
+                  <> · {en ? "room" : "ruimte"} {litres(projectie.roomAtArrivalLitres, projectie.fillStepLitres)} L</>
                 )}
                 {projectie.targetAfterServiceLitres != null && (
                   <>
                     {" "}
-                    · doel na service{" "}
-                    {formatLitres(projectie.targetAfterServiceLitres, projectie.fillStepLitres)} L
+                    · {en ? "after service" : "doel na service"}{" "}
+                    {litres(projectie.targetAfterServiceLitres, projectie.fillStepLitres)} L
                   </>
                 )}
               </p>
@@ -262,19 +301,19 @@ export function DecisionBand({ advice }: { advice: Advice }) {
         <div className="flex shrink-0 items-stretch gap-2">
           <Stat
             icon={<Fuel className="h-4 w-4" />}
-            label="bijtanken"
+            label={en ? "Fuel to add" : "bijtanken"}
             waarde={
               advice.fuelToAddLitres == null
                 ? "—"
-                : `${formatLitres(advice.fuelToAddLitres, projectie?.fillStepLitres)} L`
+                : `${litres(advice.fuelToAddLitres, projectie?.fillStepLitres)} L`
             }
             onbekend={advice.fuelToAddLitres == null}
           />
           <div className="flex min-w-[104px] flex-col justify-center rounded-xl border border-white/5 bg-black/20 px-3 py-2">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500">zekerheid tank</span>
+            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500">{en ? "Fuel confidence" : "zekerheid tank"}</span>
             <span className="mt-0.5 flex items-center gap-1.5 text-sm font-bold text-gray-200">
               {advice.confidence === "none" && <TriangleAlert className="h-3.5 w-3.5 text-amber-300" />}
-              {confidenceLabel[advice.confidence]}
+              {en ? ({ high: "high", medium: "medium", low: "provisional", none: "insufficient" })[advice.confidence] : confidenceLabel[advice.confidence]}
             </span>
           </div>
         </div>

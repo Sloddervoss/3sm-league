@@ -160,7 +160,8 @@ export function PitwallPremiumView({
 
       {/* Zonder live telemetrie geen bandenbeeld uit een oude meting naast een
           "geen advies"-beslissing. De band komt uit dezelfde live staat. */}
-      <DecisionBand advice={{ ...strategyAdvice, tyreEstimate: live ? tyreEstimate : null }} />
+      <DecisionBand advice={{ ...strategyAdvice, tyreEstimate: live ? tyreEstimate : null }}
+        live={live} capturedAt={v3?.capturedAt} currentDriver={v3?.identity?.currentDriverName} />
 
       {/* De gemeten pitduur is een aparte, bruto laatste-stop-benchmark. Hij
           wordt nooit bij het model opgeteld en vervangt de modeltransit niet. */}

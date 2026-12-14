@@ -1,5 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { LanguageContext } from "@/i18n/languageContextCore";
 import { DecisionBand } from "./DecisionBand";
 import { advise } from "./strategy/advise";
 import type { Advice, RaceProjection, StopProjection, StrategySnapshot, TyreFuelComparison } from "./strategy/types";
@@ -7,6 +8,36 @@ import type { TyreAdvice } from "./strategy/tyreWear";
 import type { TyreEstimate } from "./strategy/tyreGrade";
 
 afterEach(cleanup);
+
+it("keeps the call stable across polls and separates a planned driver from the actual driver", () => {
+  const show = (capturedAt: string) => <DecisionBand advice={advice({ stopProjection: projection(), fuelToAddLitres: 85 })}
+    live capturedAt={capturedAt} currentDriver="Alex" nextDriver="Robin" />;
+  const { rerender, container } = render(show("2026-01-01T10:01:02Z"));
+  const status = screen.getByRole("status");
+  expect(status).toHaveTextContent("PIT OVER 5 RONDES · Brandstof");
+  expect(container).toHaveTextContent("Nu: Alex");
+  expect(container).toHaveTextContent("Gepland: Robin");
+  expect(container).toHaveTextContent("15 L");
+  expect(container).toHaveTextContent("85 L");
+  rerender(show("2026-01-01T10:01:03Z"));
+  expect(screen.getByRole("status")).toBe(status);
+  expect(status).not.toHaveTextContent("10:01:03");
+  expect(container).toHaveTextContent("10:01:03 UTC");
+});
+it("suppresses old action, litres and driver even when a stale view receives the previous advice", () => {
+  const { container } = render(<DecisionBand live={false} currentDriver="Alex" capturedAt="2026-01-01T10:01:02Z"
+    advice={advice({ stopProjection: projection(), fuelToAddLitres: 85 })} />);
+  expect(container).not.toHaveTextContent(/Alex|PIT OVER|85 L|15 L/);
+  expect(container).toHaveTextContent("Laatste meting 10:01:02 UTC");
+});
+it("localises the main call and distinguishes missing consumption from missing telemetry", () => {
+  const view = (a: Advice) => <LanguageContext.Provider value={{ language: "en", setLanguage: () => {}, toggleLanguage: () => {}, t: x => x }}>
+    <DecisionBand live advice={a} /></LanguageContext.Provider>;
+  const { rerender } = render(view(advice()));
+  expect(screen.getByRole("status")).toHaveTextContent("PIT IN 5 LAPS · Fuel");
+  rerender(view(advice({ decision: "NO_ADVICE", reasonCode: "no_consumption", reason: "" })));
+  expect(screen.getByRole("status")).toHaveTextContent("Learning fuel use");
+});
 
 const tyres = (overrides: Partial<TyreAdvice> = {}): TyreAdvice => ({
   action: "CHANGE_AT_PLANNED_STOP",

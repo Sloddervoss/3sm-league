@@ -1,0 +1,20 @@
+/* Only the existing strip; never resize the map, timing or sector slots. */
+[data-pitwall-decision-band][data-pitwall-call^="PIT_"] {
+  border-left: 4px solid #ff903d;
+  background: linear-gradient(110deg, #281b13, #11161e 70%);
+}
+[data-pitwall-decision-band][data-pitwall-call="NO_ADVICE"] { background: #131923; }
+[data-pitwall-call] .pitwall-call-reason { font-size: .88em; color: #ffcb99; }
+[data-pitwall-call] .pitwall-call-context {
+  grid-column: 1;
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+[data-pitwall-call] .pitwall-call-context > span { min-width: 0; }
+[data-pitwall-call] .pitwall-call-context b { color: #f1f5f9; }
+[data-pitwall-call] [data-pitwall-stop-arrival] > span { font-size: 15px; }
+@media (max-width: 1080px) {
+  [data-pitwall-test-premium] [data-pitwall-call] .pitwall-decision-content > .pitwall-call-context { grid-column: 1 / -1; }
+}
