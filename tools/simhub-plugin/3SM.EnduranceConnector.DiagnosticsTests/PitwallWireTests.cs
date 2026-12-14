@@ -1,0 +1,170 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using ThreeSM.EnduranceConnector;
+
+internal static class PitwallWireTests
+{
+    private static RawChannelReader Channels(object value, object old = null, object phase = null)
+    {
+        return new RawChannelReader(new { RawData = new { Telemetry = new { SessionState = value } } },
+            key => key == "DataCorePlugin.GameRawData.SessionData.SessionState" ? old
+                : key == "DataCorePlugin.GameRawData.GamePhase" ? phase : null);
+    }
+
+    private static TelemetryEnvelopeV3 Frame(int state)
+    {
+        var frame = V3PayloadFixtureTests.BuildMinimalFrame();
+        frame.Session.SessionState = Channels(state).ReadSessionPhase();
+        frame.Session.PrimaryFlag = null;
+        frame.Session.SessionType = "Race";
+        frame.Session.ObservedSessionId = "sim-sub20-s1";
+        frame.Track.OnPitRoad = false;
+        return frame;
+    }
+
+    private static TelemetryEnvelopeV3 StopFrame()
+    {
+        var f = Frame(4);
+        f.Capabilities = V3Capabilities.From(ConnectorCapabilities.Implemented());
+        f.Session.SessionTimeRemainingSeconds = null;
+        f.Session.SessionLapsRemaining = 60;
+        f.Session.Flags = new[] { "green" };
+        f.Fuel.FuelCapacityLitres = 100;
+        f.Fuel.FuelLitres = 30;
+        f.Fuel.FuelPct = 0.3;
+        f.Fuel.FuelPerLapLitres = 3;
+        f.Track.LapDistancePct = 0.4;
+        f.Timing.CompletedLaps = 10;
+        return f;
+    }
+
+    private static RawChannelReader Raw(TelemetryEnvelopeV3 f, int player = 2, object electric = null,
+        object fraction = null, object stall = null, bool active = false, double box = 0.05)
+    {
+        var driver = new { DriverCarIdx = 2, DriverCarIsElectric = electric ?? 0, DriverCarFuelMaxLtr = 100,
+            DriverCarMaxFuelPct = fraction ?? 0.5, DriverPitTrkPct = box,
+            Drivers = new[] { new { CarIdx = 1, CarClassMaxFuelPct = "1.000 %" },
+                new { CarIdx = 2, CarClassMaxFuelPct = "0.500 %" } } };
+        var raw = new { SessionNum = 1, SessionState = 4, PlayerCarIdx = player, PitSvFuel = 97,
+            FuelLevel = f.Fuel.FuelLitres, FuelLevelPct = 0.3, PitsOpen = true, PlayerCarTowTime = 0,
+            IsOnTrack = true, IsOnTrackCar = true, OnPitRoad = f.Track.OnPitRoad, PitstopActive = active,
+            PlayerCarInPitStall = stall ?? false, LapDistPct = f.Track.LapDistancePct,
+            LapCompleted = f.Timing.CompletedLaps, SessionTime = f.Session.SessionTimeSeconds };
+        return new RawChannelReader(new { RawData = new { Telemetry = raw, SessionData = new { DriverInfo = driver } } }, null);
+    }
+
+    private static TelemetryEnvelopeV3 Visit(PitwallWire wire, bool confirm = true, bool reject = false)
+    {
+        var f = StopFrame();
+        var learner = new PitVisitLearner();
+        // Forward around start/finish; actual learner, no direct geometry injection.
+        for (int i = 0; i <= 16; ++i)
+        {
+            var p = (94 + i) % 100 / 100d;
+            var lane = i > 0 && i < 16;
+            f.Sequence++;
+            f.Session.SessionTimeSeconds = 700 + i;
+            f.Track.LapDistancePct = p;
+            f.Timing.CompletedLaps = i >= 6 ? 9 : 8;
+            f.Track.OnPitRoad = lane;
+            var visit = learner.ObserveRace("Race", "same", "track", 700 + i, p, 60, lane);
+            if (visit != null && reject) visit.Jumped = true;
+            wire.Observe(f, Raw(f, stall: confirm && i == 11), visit);
+        }
+        f.Sequence++;
+        f.Timing.CompletedLaps = 10;
+        f.Session.SessionTimeSeconds = 823;
+        f.Track.LapDistancePct = 0.4;
+        f.StopEvidence = wire.Observe(f, Raw(f), null);
+        return f;
+    }
+
+    private static string Wire(TelemetryEnvelopeV3 f)
+    {
+        var core = V3PayloadFixtureTests.Serialize(f);
+        return PitwallWire.AppendWithinBudget(core, f.StopEvidence, 24000);
+    }
+
+    private static void StopTests(Action<string, bool> check)
+    {
+        var wire = new PitwallWire();
+        var f = StopFrame();
+        foreach (Action<TelemetryEnvelopeV3> mutate in new Action<TelemetryEnvelopeV3>[] {
+            x => x.Session.IsInCar=false, x => x.Session.PitLaneOpen=false,
+            x => x.Session.SessionState="cool_down", x => x.Session.SessionType="Practice" }) {
+            var invalid = StopFrame(); mutate(invalid);
+            check("not an active race reading", wire.Observe(invalid, Raw(invalid), null) == null);
+        }
+        var prior = Visit(wire);
+        prior.Sequence++;
+        wire.Observe(prior, Raw(prior, player: 3), null);
+        prior.Sequence++;
+        check("identity gap invalidates prior passage", wire.Observe(prior, Raw(prior), null)?.EntryPct == null);
+        var before = wire.Observe(f, Raw(f), null);
+        check("raw measurements with no inferred pit entry", before != null && before.EntryPct == null
+            && before.ClassMaxFuelPct == 0.5 && before.DriverCarMaxFuelPct == 0.5 && before.DriverPitTrkPct == 0.05);
+        check("player mismatch", wire.Observe(f, Raw(f, player: 3), null) == null);
+        check("electric", wire.Observe(f, Raw(f, electric: 1), null) == null);
+        check("not a percentage", wire.Observe(f, Raw(f, fraction: true), null)?.DriverCarMaxFuelPct == null);
+        check("no service in flight", wire.Observe(f, Raw(f, active: true), null) == null);
+        check("stall without lane", wire.Observe(f, Raw(f, stall: true), null) == null);
+        check("no stall confirmation", Visit(new PitwallWire(), false).StopEvidence?.EntryPct == null);
+        check("rejected visit", Visit(new PitwallWire(), true, true).StopEvidence?.EntryPct == null);
+        f = Visit(wire);
+        check("learnt matched passage", f.StopEvidence != null && f.StopEvidence.EntryPct == 0.95
+            && f.StopEvidence.ExitPct == 0.1 && f.StopEvidence.StallPct == 0.05);
+        var core = MeasurementJson.InjectIntoFrame(V3PayloadFixtureTests.Serialize(f),
+            "\"measurementEvents\":[],\"lapSummaries\":[],\"paceCapture\":{\"test\":\"é\"}");
+        var final = PitwallWire.AppendWithinBudget(core, f.StopEvidence, 24000);
+        check("append last", final != core && final.StartsWith(core.Substring(0,core.Length-1), StringComparison.Ordinal));
+        check("byte cap exact", PitwallWire.AppendWithinBudget(core, f.StopEvidence, MeasurementJson.Bytes(final)) == final);
+        check("no displacement", PitwallWire.AppendWithinBudget(core, f.StopEvidence, MeasurementJson.Bytes(final)-1) == core);
+        check("no duplication", PitwallWire.AppendWithinBudget(final, f.StopEvidence, 24000) == final);
+        check("no increment from service amount", !final.Contains("fuelFillStep") && !final.Contains("PitSvFuel"));
+        foreach (Action<TelemetryEnvelopeV3> change in new Action<TelemetryEnvelopeV3>[] {
+            x => x.Identity.CurrentDriverId="other", x => x.Identity.TrackId=11, x => x.Identity.CarId="other",
+            x => x.Session.ObservedSessionId="sim-sub21-s1", x => x.TransportSessionId="other",
+            x => x.Session.SessionTimeSeconds=500, x => x.Timing.CompletedLaps=2,
+            x => x.Session.SessionState="checkered", x => x.Session.SessionType="Practice" })
+        {
+            f = Visit(wire);
+            change(f);
+            check("reset context", wire.Observe(f, Raw(f), null)?.EntryPct == null);
+        }
+        f = Visit(wire);
+        check("box moved", wire.Observe(f, Raw(f, box: 0.06), null)?.EntryPct == null);
+    }
+
+    internal static string Export()
+    {
+        var states = Enumerable.Range(0, 7).Select(i => JsonDocument.Parse(V3PayloadFixtureTests.Serialize(Frame(i))).RootElement);
+        var first = StopFrame();
+        first.StopEvidence = new PitwallWire().Observe(first, Raw(first), null);
+        var stops = new[] { first, Visit(new PitwallWire()) }.Select(f => JsonDocument.Parse(Wire(f)).RootElement);
+        return JsonSerializer.Serialize(new { states, stops });
+    }
+
+    internal static int Run(Action<string, bool, string> check)
+    {
+        var n = 0;
+        void Check(string name, bool pass) { check("WIRE-" + (++n), pass, name); }
+        var expected = new[] { "unknown", "not_in_world", "warmup", "parade_laps", "racing", "checkered", "cool_down" };
+        for (var i = 0; i < expected.Length; i++)
+        {
+            Check("telemetry state " + i, Frame(i).Session.SessionState == expected[i]);
+            Check("old property " + i, Channels(null, i).ReadSessionPhase() == expected[i]);
+        }
+        foreach (object bad in new object[] { 5.9, 6.1, -1, 7, double.NaN, double.PositiveInfinity, true, "ended" })
+            Check("invalid state cannot fall through to terminal", Channels(bad, 6, 8).ReadSessionPhase() == "unknown");
+        Check("no source", Channels(null).ReadSessionPhase() == "unknown");
+        Check("old phase 8", Channels(null, null, 8).ReadSessionPhase() == "cool_down");
+        Check("do not truncate phase", Channels(null, null, 8.2).ReadSessionPhase() == "unknown");
+        Check("prefer telemetry to legacy", Channels(5, 6, 8).ReadSessionPhase() == "checkered");
+        Check("property path", new RawChannelReader(null, key => key == RawChannelReader.TelemetryPropertyPrefix + "SessionState"
+            ? (object)6 : null).ReadSessionPhase() == "cool_down");
+        StopTests(Check);
+        return n;
+    }
+}

@@ -46,7 +46,8 @@ namespace ThreeSM.EnduranceConnector
                     { "environment", 1 },
                     { "paceCapture", 1 },
                     { "pitVisits", 1 },
-                    { "sectorProgress", 1 }
+                    { "sectorProgress", 1 },
+                    { "stopEvidence", 1 }
                 });
         }
 

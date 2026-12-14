@@ -12,6 +12,8 @@ namespace ThreeSM.EnduranceConnector
     [DataContract]
     public sealed class TelemetryEnvelopeV3
     {
+        // This extension may only use bytes left after measurements and pace.
+        [IgnoreDataMember] public V3StopEvidence StopEvidence { get; set; }
         [DataMember(Name = "paceCapture", Order = 19, EmitDefaultValue = false)] public PaceCaptureFrame PaceCapture { get; set; }
         /// <summary>
         /// 0.7.4.0 — bewezen (ronde, tijd)-paren. De connector stuurt alleen wat hij zag
@@ -80,6 +82,7 @@ namespace ThreeSM.EnduranceConnector
         [DataMember(Name = "paceCapture", Order = 9, EmitDefaultValue = false)] public int? PaceCapture { get; set; }
         [DataMember(Name = "pitVisits", Order = 10, EmitDefaultValue = false)] public int? PitVisits { get; set; }
         [DataMember(Name = "sectorProgress", Order = 11, EmitDefaultValue = false)] public int? SectorProgress { get; set; }
+        [DataMember(Name = "stopEvidence", Order = 12, EmitDefaultValue = false)] public int? StopEvidence { get; set; }
         [DataMember(Name = "revision", Order = 1)] public int Revision { get; set; }
         [DataMember(Name = "pitService", Order = 2, EmitDefaultValue = false)] public int? PitService { get; set; }
         [DataMember(Name = "wearObservation", Order = 3, EmitDefaultValue = false)] public int? WearObservation { get; set; }
@@ -108,6 +111,7 @@ namespace ThreeSM.EnduranceConnector
                     case "paceCapture": result.PaceCapture = pair.Value; break;
                     case "pitVisits": result.PitVisits = pair.Value; break;
                     case "sectorProgress": result.SectorProgress = pair.Value; break;
+                    case "stopEvidence": result.StopEvidence = pair.Value; break;
                 }
             }
             return result;
