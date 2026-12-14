@@ -18,7 +18,8 @@ function sample(mode, lap, phase) {
   const stop = phase === 'entry' || service;
   const second = lap > 10 || (lap === 10 && ['full', 'exit'].includes(phase));
   const third = lap > 20 || (lap === 20 && ['partial', 'exit'].includes(phase));
-  const fuel = third ? 10.5 - (lap - 20 + (phase === 'last' ? 0.99 : 0)) * 3 : second ? 34.5 - (lap - 10) * 3 : 34.5 - lap * 3;
+  const atLine = phase === 'last' || phase === 'flag';
+  const fuel = third ? 10.5 - (lap - 20 + (atLine ? 0.99 : 0)) * 3 : second ? 34.5 - (lap - 10) * 3 : 34.5 - lap * 3;
   const ended = phase === 'finish';
   const restarted = lap >= 7;
   const driver = lap >= 6 ? 'Beta QA' : 'Alpha QA';
@@ -27,20 +28,23 @@ function sample(mode, lap, phase) {
   v.transportSessionId = body.telemetry.session_id = restarted ? 'restart' : 'initial';
   body.telemetry.sequence = (restarted ? lap - 7 : lap + 1) * 4 + ({ entry: 2, full: 3, partial: 3, exit: 4 }[phase] ?? 1);
   const remaining = Math.max(0, 22 - lap);
-  v.session = { ...v.session, sessionState: ended ? 'checkered' : 'racing',
+  v.session = { ...v.session, sessionState: ended ? 'cool_down' : phase === 'flag' ? 'checkered' : 'racing',
     sessionTimeSeconds: lap * 90, sessionTimeRemainingSeconds: mode === 'time' ? Math.max(0, remaining * 90 - 1) : null,
     sessionLapsRemaining: null };
-  if (phase === 'last' && mode === 'time') { v.session.sessionTimeSeconds = 1979; v.session.sessionTimeRemainingSeconds = 0; }
-  v.timing = {completedLaps:lap, currentLapElapsedSeconds:phase === 'last' ? 89 : 0, lastLapTimeSeconds:lap ? 90 : null, bestLapTimeSeconds:lap ? 90 : null};
-  v.track = {lapDistancePct:phase === 'last' ? 0.99 : 0, onPitRoad:stop, trackSurface:service ? 'in_pit_stall' : stop ? 'approaching_pits' : 'on_track'};
+  if (atLine && mode === 'time') { v.session.sessionTimeSeconds = 1979; v.session.sessionTimeRemainingSeconds = 0; }
+  v.timing = {completedLaps:lap, currentLapElapsedSeconds:atLine ? 89 : 0, lastLapTimeSeconds:lap ? 90 : null, bestLapTimeSeconds:lap ? 90 : null};
+  v.track = {lapDistancePct:atLine ? 0.99 : 0, onPitRoad:stop, trackSurface:service ? 'in_pit_stall' : stop ? 'approaching_pits' : 'on_track'};
   v.fuel = {fuelCapacityLitres:34.5, fuelLitres:fuel, fuelPct:fuel / 34.5, fuelPerLapLitres:lap ? 3 : null};
+  if (phase === 'flag') body.telemetry.sequence += 1;
+  if (lap === 2) body.tyre_estimate = { grade: 'A', sigma_laps: 1,
+    estimate: { weakest: 'fl', per_corner: { fl: { value: 42, rate_per_lap: -1, laps_to_threshold: 2 } } } };
   v.tyres.sets.used = third ? 2 : 1;
   v.vehicle.speedKph = service ? 0 : stop ? 60 : 195;
   for(const name of ['frontLeft','frontRight','rearLeft','rearRight']) v.vehicle[name].wearPercent = 100 - (third ? lap - 20 : lap);
   for(const car of v.opponents) {
     if(car.isPlayer) car.driverName = driver;
     car.lap = car.position === 1 && lap >= 16 ? Math.min(23,lap + 1) : lap;
-    if (car.position === 1 && phase === 'last') car.lap = 23;
+    if (car.position === 1 && atLine) car.lap = 23;
     car.lapDistancePct = car.isPlayer ? v.track.lapDistancePct : 0.1;
   }
   Object.assign(body.strategy, {last_completed_laps:lap, current_fuel_litres:fuel, fuel_per_lap_litres:lap ? 3 : null,
@@ -108,7 +112,16 @@ async function run(browser, mode) {
         assert.match(d.text,/In de pitstraat/i); assert.equal(d.box,true);
         assert.doesNotMatch(d.text,/PIT OVER|PIT DEZE RONDE|BLIJF BUITEN/i);
       }
-      if(label==='last') assert.match(d.text,/1 ronde te gaan/);
+      if(label==='last') {
+        assert.match(d.text,/1 ronde te gaan/);
+        assert.match(d.text,/tank 1 ronde/);
+        assert.doesNotMatch(d.text,/tank 0 rondes|0 rondes op deze set/);
+      }
+      if(label==='flag') {
+        assert.match(d.text,/Eigen finish nog niet bevestigd/i);
+        assert.doesNotMatch(d.text+' '+d.fuel,/race is voorbij|finish bereikt|BLIJF BUITEN/i);
+      }
+      if(body?.tyre_estimate) assert.match(d.text,/experimenteel bereik/i);
       if(label==='lapped') assert.match(d.fuel,/18\.0L/);
       if(body && expected===call.later) assert.match(d.text,new RegExp(`PIT OVER ${body.strategy.last_completed_laps < 10 ? 10-body.strategy.last_completed_laps : 20-body.strategy.last_completed_laps} RONDE`));
       if(label==='exit' && body.strategy.last_completed_laps===10) assert.match(d.text,/PIT OVER 10 RONDES/);
@@ -150,6 +163,7 @@ async function run(browser, mode) {
         const phase=({5:'recovery',6:'swap',7:'restart',16:'lapped',21:'last',22:'finish'})[lap] ?? 'lap';
         await send(lap,phase,lap===22 ? call.wait : lap>=21 ? call.stay : call.later);
       }
+      if(lap===21) await send(lap,'flag',call.wait);
       if(lap===7){
         const route=await pending(); await fulfillJson(route,old); await page.waitForTimeout(200);
         await read('old-session',call.later,previous);
