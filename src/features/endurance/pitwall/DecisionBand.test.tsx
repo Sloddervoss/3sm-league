@@ -166,8 +166,9 @@ describe("DecisionBand", () => {
           decision: "STAY_OUT",
           lapsUntilPit: null,
           lapsToFinish: 9,
+          lapsOnFuel: 9,
           binding: null,
-          tyreFuel: tyreFuel(12, 9),
+          tyreFuel: tyreFuel(12, 8),
           tyreEstimate: estimate(),
         })}
       />,
@@ -176,6 +177,14 @@ describe("DecisionBand", () => {
       "banden 62% · tank 9 rondes · beide halen de finish (9 rondes)",
     );
     expect(container.querySelector("[data-pitwall-tyre-fuel]")).toBeNull();
+  });
+
+  it("gebruikt bereik en geen pitdeadline of experimentele band als bewijs voor de finish", () => {
+    const {container} = render(<DecisionBand advice={advice({decision:"STAY_OUT", binding:null,
+      lapsUntilPit:null, lapsOnFuel:1, lapsToFinish:1, tyreFuel:tyreFuel(2,0),
+      tyreEstimate:estimate({experimenteel:true})})} />);
+    expect(container.querySelector("[data-pitwall-stay-out]")).toHaveTextContent("tank 1 ronde · haalt de finish (1 ronde)");
+    expect(container).not.toHaveTextContent(/beide halen|tank 0 rondes/);
   });
 
   it("maakt van geen advies een rustige toestand met oorzaak", () => {
@@ -600,7 +609,7 @@ describe("DecisionBand — echte motor", () => {
 /**
  * De reparatiestrook.
  *
- * Alleen bij IN_BOX (de auto staat in de pitbox) en met drie woorden die niet
+ * Alleen bij IN_BOX (pitstraat, niet per se de box) en met drie woorden die niet
  * inwisselbaar zijn. De strook is een regel in de band, geen paneel: geen extra
  * sectie, geen tabel.
  */
@@ -612,7 +621,8 @@ describe("DecisionBand — reparatiestrook in de box", () => {
     const { container } = render(<DecisionBand advice={advice({ inBox: inBox("mandatory", 42) })} />);
     const strook = container.querySelector("[data-pitwall-in-box]");
     expect(strook?.getAttribute("data-pitwall-in-box")).toBe("mandatory");
-    expect(strook?.textContent).toContain("in de box");
+    expect(strook?.textContent).toContain("pitstraat");
+    expect(strook?.textContent).not.toContain("in de box");
     expect(strook?.textContent).toContain("reparatie verplicht");
     expect(strook?.textContent).toContain("42 s");
   });
@@ -640,7 +650,7 @@ describe("DecisionBand — reparatiestrook in de box", () => {
   it("laat de strook weg buiten de pitbox", () => {
     const { container } = render(<DecisionBand advice={advice({ inBox: null })} />);
     expect(container.querySelector("[data-pitwall-in-box]")).toBeNull();
-    expect(container.textContent).not.toContain("in de box");
+    expect(container.textContent).not.toContain("pitstraat");
   });
 
   it("leest in één oogopslag: eerst de reparatie, dan de band", () => {

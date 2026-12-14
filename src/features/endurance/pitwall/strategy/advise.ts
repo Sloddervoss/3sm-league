@@ -207,7 +207,10 @@ export function advise(snapshot: StrategySnapshot): Advice {
    * Het bandenbeeld: de servermeting als die er is, anders de live reeks met
    * dezelfde vorm en een voorzichtiger graad. Nooit een getal zonder graad.
    */
-  const tyreEstimate: TyreEstimate = snapshot.tyreEstimate ?? clientTyreEstimate(tyreSamples);
+  const estimate = snapshot.tyreEstimate ?? clientTyreEstimate(tyreSamples);
+  const tyreEstimate: TyreEstimate = estimate.experimenteel
+    ? { ...estimate, lapsToThreshold: null, lapsRange: null, limitPct: null, ratePerLap: null }
+    : estimate;
 
   /**
    * De reparatiestrook. Alleen bij verse telemetrie: een reparatieverplichting
@@ -311,6 +314,10 @@ export function advise(snapshot: StrategySnapshot): Advice {
       "none",
       geenBandAdvies("race_finished", "De race is gefinisht; er is geen bandenadvies meer nodig."),
     );
+  }
+
+  if (finish.reasonCode === "finish_pending") {
+    return { ...leeg("finish_pending", finish.reason), tyres: null };
   }
 
   // Pit road covers entry, service and exit. It is not proof of a completed

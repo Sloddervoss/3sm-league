@@ -285,6 +285,9 @@ export function parseTyreEstimate(raw: unknown): TyreEstimate | null {
   return {
     grade,
     source: "server",
+    // V1 carries no independent refresh/physical-set evidence per wheel.
+    // Keep its numbers for inspection, not for choosing a stop.
+    experimenteel: grade === "A" || grade === "B",
     weakest,
     restPct: grade === "D" ? null : restPct,
     ratePerLap: grade === "A" || grade === "B" ? ratePerLap : null,
@@ -351,7 +354,7 @@ export function clientTyreEstimate(samples: TyreSample[]): TyreEstimate {
     pctRange: null,
     cause: null,
     causeLap: rate.stalledFromLap,
-    causeLaps: rate.samples,
+    causeLaps: rate.samples > 0 ? rate.samples : null,
     limitPct: null,
     samples: rate.samples,
   };

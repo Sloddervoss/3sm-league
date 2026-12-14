@@ -73,7 +73,8 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
   if (isInsufficient && fuel == null) {
     return (
       <PitwallPanel title="Brandstof & stint" slot="fuel" meta={status.label}>
-        <p className="text-[12px] text-slate-500">Geen live telemetrie</p>
+        <p className="text-[12px] text-slate-500">{advice?.reasonCode === "finish_pending" || advice?.reasonCode === "race_finished"
+          ? advice.reason : "Geen live telemetrie"}</p>
       </PitwallPanel>
     );
   }
@@ -186,6 +187,7 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
       </div>}
       <p className={`mt-1 text-[11px] ${isLowSample ? "text-amber-300/90" : "text-slate-500"}`} data-pitwall-fuel-basis="true">
         {advice?.reasonCode === "pit_lane" ? "Tankstand tijdens de stop. Nieuw advies na het uitrijden."
+          : advice?.reasonCode === "finish_pending" ? advice.reason
           : advice?.reasonCode === "race_finished" ? "Finish bereikt. Geen nieuw stopadvies."
           : isInsufficient
           ? advice ? "Alleen tankinhoud; nog geen betrouwbaar verbruik of bereik." : "Alleen tankinhoud; verbruik en bereik vereisen een gebonden race."

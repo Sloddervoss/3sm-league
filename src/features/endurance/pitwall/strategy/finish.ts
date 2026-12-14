@@ -8,8 +8,8 @@ import type { LapRange } from "./tyreGrade";
  * losse schattingen maar één horizon. Band, pitwindow, brandstof tot de finish,
  * verbruik, reserve en het aantal stops lezen allemaal hetzelfde getal.
  *
- * De regel is streng: alleen een direct contractsignaal (`sessionState` na de
- * finishvlag, of een lege raceafstand) bewijst een echte finish. Een klok die
+ * Alleen het definitieve sessie-einde of de voltooide eigen raceafstand
+ * bewijst de finish. De sessievlag kan al voor de leider gelden. Een klok die
  * op nul staat betekent dat de laatste ronde nog loopt; een geplande duur is
  * geen resterende tijd; een ontbrekende leider maakt het getal een benoemde
  * bovengrens in plaats van een schijnzekere finish.
@@ -24,6 +24,7 @@ export type FinishReason =
   | "ok"
   | "last_lap"
   | "finished"
+  | "finish_pending"
   | "no_clock"
   | "no_reference_lap"
   | "no_distance"
@@ -44,7 +45,7 @@ export interface FinishHorizonInput {
   leaderLapDistancePct?: number | null;
   /** Voortgang van deze auto in de huidige ronde (0..1). */
   lapDistancePct?: number | null;
-  /** Sessiestatus uit het V3-contract; alleen 'checkered'/'cooldown' bewijst finish. */
+  /** V3: checkered betreft de sessie, cool_down bewijst het einde. */
   sessionState?: string | null;
   /**
    * Alleen om een tijdrace van een afstandsrace te onderscheiden als de klok
@@ -111,16 +112,7 @@ const rond = (waarde: number): number => Math.round(waarde * 100) / 100;
 
 const rondesLabel = (laps: number): string => `${laps} ${laps === 1 ? "ronde" : "rondes"}`;
 
-const isFinishVlag = (state: string | null | undefined): boolean => {
-  if (typeof state !== "string") return false;
-  const genormaliseerd = state.trim().toLowerCase();
-  return (
-    genormaliseerd === "checkered" ||
-    genormaliseerd === "cooldown" ||
-    genormaliseerd === "cool down" ||
-    genormaliseerd === "cool-down"
-  );
-};
+const finalStates = new Set(["cool_down", "cooldown", "cool down", "cool-down"]);
 
 interface Kandidaat {
   basis: Exclude<FinishBasis, "both" | "none">;
@@ -141,7 +133,7 @@ export function resolveFinishHorizon(input: FinishHorizonInput): FinishHorizon {
   const clock = nietNegatief(input.sessionTimeRemainingSeconds) && input.sessionTimeRemainingSeconds < 604800 ? input.sessionTimeRemainingSeconds : null;
   const afstandStand = positief(input.sessionLapsRemaining) && Number.isSafeInteger(input.sessionLapsRemaining) && input.sessionLapsRemaining < 32767 ? input.sessionLapsRemaining : null;
   const gepland = positief(input.plannedLaps) && Number.isSafeInteger(input.plannedLaps) && input.plannedLaps < 32767 ? input.plannedLaps : null;
-  const gereden = nietNegatief(input.lapsCompleted) ? input.lapsCompleted : null;
+  const gereden = nietNegatief(input.lapsCompleted) && Number.isSafeInteger(input.lapsCompleted) ? input.lapsCompleted : null;
   const leiderRondes = nietNegatief(input.leaderLapsCompleted) ? input.leaderLapsCompleted : null;
   const rondetijd = positief(input.averageLapSeconds) ? input.averageLapSeconds : null;
 
@@ -197,8 +189,8 @@ export function resolveFinishHorizon(input: FinishHorizonInput): FinishHorizon {
     };
   };
 
-  // 1. De finishvlag is een direct contractsignaal: de race is voorbij.
-  if (isFinishVlag(input.sessionState)) {
+  const state = typeof input.sessionState === "string" ? input.sessionState.trim().toLowerCase() : "";
+  if (finalStates.has(state)) {
     return bouw(
       {
         basis: "distance",
@@ -212,6 +204,15 @@ export function resolveFinishHorizon(input: FinishHorizonInput): FinishHorizon {
       "none",
       { reasonCode: "finished", reason: "De finishvlag is gevallen; de race is voorbij." },
     );
+  }
+
+  // Checkered does not identify which car has crossed. Do not invent a
+  // remaining lap, a new stop or a positive finish claim while waiting.
+  if (state === "checkered" && (gereden == null || gepland == null || gereden < gepland || afstandStand != null)) {
+    return bouw(null, "none", {
+      reasonCode: "finish_pending",
+      reason: "Finishvlag getoond. Eigen finish nog niet bevestigd.",
+    });
   }
 
   // Een losse nul kan ook een ontbrekende limiet betekenen. Alleen de

@@ -1,6 +1,7 @@
 import { cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { usePitwallStrategy } from "./usePitwallStrategy";
+import { parseTyreEstimate } from "./strategy/tyreGrade";
 import { DecisionBand } from "./DecisionBand";
 import type { V3Normalized } from "./pitwallHelpers";
 
@@ -58,8 +59,37 @@ it("does not turn last-available percentages into a tyre command or move the fue
   expect(result.current).toMatchObject({decision:"PIT_IN_LAPS",lapsUntilPit:15,binding:"fuel",tyres:{action:"NO_ADVICE"}});
 });
 
+it("does not claim zero laps on a physical set without tyre evidence", () => {
+  const {result} = renderHook(() => usePitwallStrategy({strategy:null,nowMs,v3}));
+  const {container} = render(<DecisionBand live advice={result.current} />);
+  expect(container).not.toHaveTextContent("0 rondes op deze set");
+  expect(container).toHaveTextContent("te weinig metingen op deze set");
+});
+
+it("keeps V1 server wear descriptive: a grade and one corner cannot advance the stop", () => {
+  const tyreEstimate = parseTyreEstimate({grade:"A", sigma_laps:1, estimate:{weakest:"fl",
+    per_corner:{fl:{value:42, rate_per_lap:-1, laps_to_threshold:2}}}});
+  expect(tyreEstimate).toMatchObject({source:"server",grade:"A",restPct:42,lapsToThreshold:2});
+  const {result} = renderHook(() => usePitwallStrategy({strategy:null,nowMs,v3,tyreEstimate}));
+  expect(result.current).toMatchObject({decision:"PIT_IN_LAPS",lapsUntilPit:15,binding:"fuel",
+    tyreFuel:{tyres:{laps:null,range:null}},tyres:{action:"NO_ADVICE"}});
+  const {container} = render(<DecisionBand live advice={result.current} />);
+  expect(container).toHaveTextContent(/geen advies · experimenteel bereik/i);
+  expect(container).not.toHaveTextContent(/1–3 rondes|PIT OVER 2 RONDES/);
+});
+
+it("distinguishes a session flag from the end of our own race and keeps the tank visible", () => {
+  const {result,rerender} = renderHook((sessionState:string) => usePitwallStrategy({strategy:null,nowMs,
+    plannedLaps:23,v3:{...v3,session:{sessionState,sessionTimeRemainingSeconds:0},timing:{completedLaps:21}}}),
+    {initialProps:"checkered"});
+  expect(result.current).toMatchObject({decision:"NO_ADVICE",reasonCode:"finish_pending",fuel:{tankLitres:50},
+    fuelToAddLitres:null, lapsToFinish:null, stopProjection:null, tyres:null, finish:{finished:false}});
+  rerender("cool_down");
+  expect(result.current).toMatchObject({decision:"NO_ADVICE",reasonCode:"race_finished",finish:{finished:true}});
+});
+
 it("recognises the own finish even when the last fuel sample is missing", () => {
   const {result} = renderHook(() => usePitwallStrategy({strategy:null,nowMs,
-    v3:{...v3,fuel:{},session:{sessionState:"checkered"},track:{onPitRoad:true}}}));
+    v3:{...v3,fuel:{},session:{sessionState:"cool_down"},track:{onPitRoad:true}}}));
   expect(result.current).toMatchObject({decision:"NO_ADVICE",reasonCode:"race_finished",fuelToAddLitres:null});
 });

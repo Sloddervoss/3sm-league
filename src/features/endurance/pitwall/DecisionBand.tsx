@@ -128,8 +128,12 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
   const naarBinnen = pit;
   const banden = advice.tyres ?? null;
   const estimate = advice.tyreEstimate ?? null;
-  // De pitbox-fase komt uit de motor en is alleen gevuld zolang de auto binnen
-  // staat; buiten de stop is er geen strook en geen reparatievraag.
+  // The pit deadline includes an extra lap of margin; it is not the range.
+  // A descriptive wear percentage alone cannot prove both limits hold.
+  const finishWear = !estimate?.experimenteel && estimate?.restPct != null &&
+    advice.lapsToFinish != null && advice.tyreFuel?.tyres.laps != null &&
+    advice.tyreFuel.tyres.laps >= advice.lapsToFinish ? estimate.restPct : null;
+  // The repair strip is scoped to pit road, not proof of being in the stall.
   const inBox = advice.inBox ?? null;
   // De stopprojectie hoort bij de stop die dit advies noemt. Ze is null bij
   // "blijven buiten" en bij een leeg advies; nooit een half gevuld object.
@@ -235,7 +239,7 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
           >
             <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider">
               <Wrench className="h-3 w-3" aria-hidden />
-              {en ? "In the box" : "in de box"}
+              {en ? "Pit lane" : "pitstraat"}
             </span>
             <span className="text-[12px] font-bold">{en ? ({ mandatory: "Repairs required", optional: "Repairs optional", unknown: "Repair status unknown" })[inBox.repair] : repairLabel[inBox.repair]}</span>
             <span
@@ -281,12 +285,12 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
         {advice.decision === "STAY_OUT" && (
           <p className="mt-3 font-mono text-[12px] tabular-nums text-gray-300" data-pitwall-stay-out>
             {en ? [
-              estimate?.restPct != null && `Tyres ${Math.floor(estimate.restPct)}%`,
-              advice.tyreFuel?.fuel.laps != null && `Fuel ${lapsEn(advice.tyreFuel.fuel.laps)}`,
+              finishWear != null && `Tyres ${Math.floor(finishWear)}%`,
+              advice.lapsOnFuel != null && `Fuel ${lapsEn(advice.lapsOnFuel)}`,
               advice.lapsToFinish == null ? "No stop needed" : `${lapsEn(advice.lapsToFinish)} to finish`,
             ].filter(Boolean).join(" · ") : stayOutLine({
-              restPct: estimate?.restPct ?? null,
-              fuelLaps: advice.tyreFuel?.fuel.laps ?? null,
+              restPct: finishWear,
+              fuelLaps: advice.lapsOnFuel,
               lapsToFinish: advice.lapsToFinish,
             })}
           </p>

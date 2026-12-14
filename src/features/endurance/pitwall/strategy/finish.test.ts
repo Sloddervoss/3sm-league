@@ -188,9 +188,9 @@ describe("resolveFinishHorizon — afstandsrace", () => {
 });
 
 describe("resolveFinishHorizon — echte finish", () => {
-  it("herkent de finishvlag als echte finish", () => {
+  it.each(["cool_down", "cooldown", "cool down", "cool-down"])("herkent definitief sessie-einde %s", (sessionState) => {
     const uitkomst = horizon({
-      sessionState: "checkered",
+      sessionState,
       sessionTimeRemainingSeconds: 0,
       lapDistancePct: 0.9,
       fuelPerLap: 3,
@@ -202,6 +202,17 @@ describe("resolveFinishHorizon — echte finish", () => {
     expect(uitkomst.laps).toBe(0);
     expect(uitkomst.fuelLitres).toBe(0);
     expect(uitkomst.reasonCode).toBe("finished");
+  });
+
+  it.each([null, 40])("bewijst geen eigen finish uit de sessievlag (afstand %s)", (plannedLaps) => {
+    const result = horizon({ sessionState: "checkered", plannedLaps, lapsCompleted: 38,
+      leaderLapsCompleted: 40, lapDistancePct: 0.99, sessionTimeRemainingSeconds: 0, fuelPerLap: 3 });
+    expect(result).toMatchObject({ finished: false, reasonCode: "finish_pending", laps: null,
+      sufficient: null, fuelLitres: null, fuelLitresWithReserve: null });
+  });
+
+  it("verwerpt een gebroken eigen rondeteller als bewijs bij de vlag", () => {
+    expect(horizon({ sessionState: "checkered", plannedLaps: 40, lapsCompleted: 40.1 }).finished).toBe(false);
   });
 
   it("herkent het einde van de raceafstand als echte finish", () => {
