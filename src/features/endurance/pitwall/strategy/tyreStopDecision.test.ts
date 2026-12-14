@@ -51,7 +51,7 @@ it("rejects stale, repeated, incomplete and interrupted series", () => {
   }
 });
 it("keeps independent matched track and service evidence separate from wear", () => {
-  const pair = { scope, nextLaps: 10, stopLap: 15, fuelLitres: 20, green: true, comparable: true,
+  const pair = { scope, nextLaps: 10, stopLap: 15, fuelLitres: 20, green: true, comparable: true, confirmed: true,
     tyresChanged: false, runId: "keep", trackSeconds: 910, serviceSeconds: 12 };
   const change = { ...pair, tyresChanged: true, runId: "change", trackSeconds: 900, serviceSeconds: 16 };
   const compare = (other: typeof change) => compareTyreStop({ ...race(), pair: { keep: pair, change: other } });
@@ -59,5 +59,24 @@ it("keeps independent matched track and service evidence separate from wear", ()
   for (const bad of [{ tyresChanged: false }, { green: false }, { comparable: false }, { scope: "other" }, { nextLaps: 9 },
     { stopLap: 16 }, { runId: "keep" }, { serviceSeconds: NaN }, { trackSeconds: 1 }, { trackSeconds: 99999 }, { trackSeconds: 0 }, { fuelLitres: 21 }]) {
     expect(compare({ ...change, ...bad })).toMatchObject({ belowThreshold: true, economics: null });
+  }
+});
+const keepRun = { scope, nextLaps: 10, stopLap: 15, fuelLitres: 20, green: true, comparable: true,
+  confirmed: true, tyresChanged: false, runId: "keep", trackSeconds: 900, serviceSeconds: 32 };
+const swapRun = { ...keepRun, tyresChanged: true, runId: "swap", trackSeconds: 920, serviceSeconds: 36 };
+
+it.each([0, 2, 32])("does not credit unproven service savings at %s seconds", serviceSeconds => {
+  const pair = { keep: keepRun, change: { ...swapRun, serviceSeconds } };
+  expect(compareTyreStop({ ...race(), pair })).toMatchObject({ limiting: { atStop: 18 }, economics: null });
+});
+it("accepts equal positive durations only with confirmed parallel service in this scope", () => {
+  const parallelRule = { scope, confirmed: true };
+  const pair = { keep: keepRun, change: { ...swapRun, serviceSeconds: 32 }, parallelRule };
+  expect(compareTyreStop({ ...race(), pair })?.economics).toEqual({ trackDelta: -20, extraService: 0, netSeconds: -20 });
+  for (const change of [{ parallelRule: { scope: "other", confirmed: true } },
+    { parallelRule: { scope, confirmed: false } }, { change: { ...swapRun, serviceSeconds: 2 } },
+    { keep: { ...keepRun, serviceSeconds: 0 }, change: { ...swapRun, serviceSeconds: 0 } },
+    { keep: { ...keepRun, confirmed: false } }, { change: { ...swapRun, confirmed: false } }]) {
+    expect(compareTyreStop({ ...race(), pair: { ...pair, ...change } })?.economics).toBeNull();
   }
 });

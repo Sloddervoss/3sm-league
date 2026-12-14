@@ -24,7 +24,7 @@ type Frame = {
 // Independently matched runs at the same stop. Track excludes the stop;
 // service is measured total stationary time, not a sum of service components.
 type MatchedRun = {
-  scope: string; runId: string; green: boolean; comparable: boolean;
+  scope: string; runId: string; green: boolean; comparable: boolean; confirmed: boolean;
   stopLap: number; nextLaps: number; fuelLitres: number; tyresChanged: boolean;
   trackSeconds: number; serviceSeconds: number;
 };
@@ -37,7 +37,11 @@ export interface TyreStopInput {
   lapsToStop: number;
   threshold: number;
   frames: readonly Frame[];
-  pair?: { keep: MatchedRun; change: MatchedRun } | null;
+  pair?: {
+    keep: MatchedRun;
+    change: MatchedRun;
+    parallelRule?: { scope: string; confirmed: boolean };
+  } | null;
 }
 const id = (v: string) => typeof v === "string" && v.trim().length > 0 && v === v.trim();
 const lap = (v: number) => Number.isInteger(v) && v >= 0 && v < 32767;
@@ -53,13 +57,17 @@ function economics(input: TyreStopInput) {
   const last = input.frames[input.frames.length - 1];
   const lapSeconds = (last.measuredAtMs - first.measuredAtMs) / 1000 / (last.lap - first.lap);
   for (const run of [keep, change]) {
-    if (!id(run.runId) || run.scope !== input.scope || run.green !== true || run.comparable !== true ||
+    if (!id(run.runId) || run.scope !== input.scope || run.green !== true || run.comparable !== true || run.confirmed !== true ||
         run.stopLap !== input.currentLap + input.lapsToStop || !lap(run.nextLaps) || run.nextLaps === 0 ||
         !bounded(run.fuelLitres, 1000) || !bounded(run.serviceSeconds, 900) ||
         !bounded(run.trackSeconds, 604799) || Math.abs(run.trackSeconds / run.nextLaps - lapSeconds) > lapSeconds * 0.1) return null;
   }
   const trackDelta = keep.trackSeconds - change.trackSeconds;
   const extraService = change.serviceSeconds - keep.serviceSeconds;
+  // A shorter observed stop is not a benefit attributable to changing tyres.
+  const rule = input.pair?.parallelRule;
+  if (change.serviceSeconds <= 0 || (keep.fuelLitres > 0 && keep.serviceSeconds <= 0) || extraService < 0 ||
+      (extraService === 0 && (rule?.confirmed !== true || rule.scope !== input.scope))) return null;
   return { trackDelta, extraService, netSeconds: trackDelta - extraService };
 }
 
