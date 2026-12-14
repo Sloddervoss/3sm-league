@@ -1,3 +1,5 @@
+import { resolveFinishHorizon, type FinishHorizonInput } from "./finish";
+
 /**
  * Brandstofscenario's naast de bestaande "tot de finish"-berekening.
  *
@@ -133,4 +135,85 @@ export function fuelScenarios(input: FuelScenarioInput): FuelScenarios {
     verdict: "op_schema",
     reason: `Net voldoende: ${round2(surplus).toFixed(1)} L over, geen hele ronde extra.`,
   };
+}
+interface FuelRaceInput {
+  enabled?: boolean;
+  horizon: FinishHorizonInput;
+  paceConfirmed?: boolean;
+  sessionMaxLitres: number | null;
+  /** Net loss for comparable full fills, including service, not lane duration. */
+  measuredFullStopLossSeconds?: number | null;
+  saving?: {
+    matched: boolean;
+    measuredPerLap: number;
+    measuredPenaltySecondsPerLap?: number | null;
+    continuesAfterStop?: boolean;
+  } | null;
+}
+
+// Offline, whole laps between pit opportunities. Keep the reserve once, at finish.
+// A last splash is an alternative volume at the same stop, not a stop saved.
+function simulateFills(laps: number, reserve: number, fuel: number, capacity: number,
+  firstRate: number, laterRate: number) {
+  // Exact microlitres and thousandths of a lap. Reject finer input, don't round fuel up.
+  const scale = 1_000_000;
+  if ([fuel, capacity, firstRate, laterRate].some(x => Math.round(x * scale) / scale !== x)
+      || reserve > 1000 || Math.round(reserve * 1000) / 1000 !== reserve) return null;
+  fuel = Math.round(fuel * scale);
+  capacity = Math.round(capacity * scale);
+  firstRate = Math.round(firstRate * scale);
+  laterRate = Math.round(laterRate * scale);
+  const required = (distance: number, rate: number) =>
+    distance * rate + Math.ceil(Math.round(reserve * 1000) * rate / 1000);
+  if (required(1, laterRate) > capacity) return null;
+  if (required(laps, firstRate) <= fuel) {
+    return { stops: 0, firstLaps: laps, finalAdd: 0, splash: 0 };
+  }
+  const firstLaps = Math.min(laps - 1, Math.floor(fuel / firstRate));
+  const fullLaps = Math.floor(capacity / laterRate);
+  let remaining = laps - firstLaps;
+  let arrival = fuel - firstLaps * firstRate;
+  let stops = 1;
+  while (required(remaining, laterRate) > capacity) {
+    const stint = Math.min(remaining - 1, fullLaps);
+    if (stint < 1) return null;
+    remaining -= stint;
+    arrival = capacity - stint * laterRate;
+    stops++;
+  }
+  const splash = required(remaining, laterRate) - arrival;
+  if (arrival < 0 || splash <= 0 || splash > capacity - arrival) return null;
+  return { stops, firstLaps, finalAdd: (capacity - arrival) / scale, splash: splash / scale };
+}
+
+/** Internal paired replay. Never supplies an alternative decision to advise(). */
+export function compareFuelRace(input: FuelRaceInput | null) {
+  if (input?.enabled !== true || !input.horizon) return null;
+  const { fuelLitres: fuel, fuelPerLap: rate, reserveLaps: reserve } = input.horizon;
+  const capacity = input.sessionMaxLitres;
+  if (!pos(capacity) || capacity > 1000 || !pos(rate) || rate < 0.2 || rate > 15 ||
+      typeof fuel !== "number" || !Number.isFinite(fuel) || fuel < 0 || fuel > capacity ||
+      typeof reserve !== "number" || !Number.isFinite(reserve) || reserve < 0) return null;
+  const { laps, basis, finished } = resolveFinishHorizon(input.horizon);
+  if (finished || !pos(laps) || !Number.isSafeInteger(laps) || laps >= 32767 || basis === "none" ||
+      (basis !== "distance" && input.paceConfirmed !== true)) return null;
+  const normal = simulateFills(laps, reserve, fuel, capacity, rate, rate);
+  if (!normal) return null;
+  const targetPerLap = fuelScenarios({ fuelLitres: fuel, perLap: rate,
+    lapsRemaining: laps, reserveLaps: reserve }).targetPerLap;
+  const regime = input.saving;
+  const savingRate = regime?.measuredPerLap;
+  const saved = regime?.matched === true && pos(savingRate) && savingRate >= 0.2 && savingRate < rate
+    ? simulateFills(laps, reserve, fuel, capacity, savingRate,
+      regime.continuesAfterStop === true ? savingRate : rate) : null;
+  const savingLaps = regime?.continuesAfterStop === true ? laps : saved?.firstLaps ?? 0;
+  const cost = input.measuredFullStopLossSeconds;
+  const penalty = regime?.measuredPenaltySecondsPerLap;
+  const gain = saved && pos(cost) && typeof penalty === "number" && Number.isFinite(penalty) && penalty >= 0
+    ? (normal.stops - saved.stops) * cost - savingLaps * penalty : null;
+  return { laps, reserve, targetPerLap,
+    normal: { stops: normal.stops, finalAdd: normal.finalAdd },
+    shortFill: { stops: normal.stops, finalAdd: normal.splash },
+    saving: saved && savingLaps > 0 ? { stops: saved.stops, savingLaps,
+      fewerStops: saved.stops < normal.stops, gainSeconds: Number.isFinite(gain) ? gain : null } : null };
 }
