@@ -401,12 +401,12 @@ describe("pitwall-test premium — focusweergave is presentatie op dezelfde boom
   const enterFocus = async (view: ReturnType<typeof render>) => {
     await waitFor(() => expect(premiumShell(view)).not.toBeNull());
     const entry = screen.getByRole("button", { name: "Focus mode" });
-    enterFocus.trigger = entry;
+    expect(entry).toBeInstanceOf(HTMLButtonElement);
     fireEvent.click(entry);
     await waitFor(() => expect(view.container.querySelector('[data-ptp-focus="true"]')).not.toBeNull());
     return entry;
   };
-  enterFocus.trigger = null as HTMLButtonElement | null;
+
 
   it("houdt hetzelfde dashboard, dezelfde rijder en dezelfde telemetrie bij focus aan/uit", async () => {
     const { view } = await renderPage();
