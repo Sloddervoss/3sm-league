@@ -1,3 +1,4 @@
+import { MAX_PIT_LANE_SECONDS } from "./pitStops";
 import { resolveFinishHorizon, type FinishHorizonInput } from "./finish";
 
 /**
@@ -136,7 +137,15 @@ export function fuelScenarios(input: FuelScenarioInput): FuelScenarios {
     reason: `Net voldoende: ${round2(surplus).toFixed(1)} L over, geen hele ronde extra.`,
   };
 }
-interface FuelRaceInput {
+type FuelScope = Record<"car" | "layout" | "driver" | "conditions", string>;
+
+function sameScope(a?: FuelScope, b?: FuelScope) {
+  return (["car", "layout", "driver", "conditions"] as const).every(key =>
+    typeof a?.[key] === "string" && a[key].trim().length > 0 && a[key] === b?.[key]);
+}
+
+export interface FuelRaceInput {
+  scope: FuelScope;
   enabled?: boolean;
   horizon: FinishHorizonInput;
   paceConfirmed?: boolean;
@@ -144,7 +153,7 @@ interface FuelRaceInput {
   /** Net loss for comparable full fills, including service, not lane duration. */
   measuredFullStopLossSeconds?: number | null;
   saving?: {
-    matched: boolean;
+    scope: FuelScope;
     measuredPerLap: number;
     measuredPenaltySecondsPerLap?: number | null;
     continuesAfterStop?: boolean;
@@ -155,21 +164,27 @@ interface FuelRaceInput {
 // A last splash is an alternative volume at the same stop, not a stop saved.
 function simulateFills(laps: number, reserve: number, fuel: number, capacity: number,
   firstRate: number, laterRate: number) {
-  // Exact microlitres and thousandths of a lap. Reject finer input, don't round fuel up.
+  // Conservative fixed point: never add usable fuel or understate consumption.
+  // Round-trip check keeps exact decimals even when multiplication drifts one ulp.
   const scale = 1_000_000;
-  if ([fuel, capacity, firstRate, laterRate].some(x => Math.round(x * scale) / scale !== x)
-      || reserve > 1000 || Math.round(reserve * 1000) / 1000 !== reserve) return null;
-  fuel = Math.round(fuel * scale);
-  capacity = Math.round(capacity * scale);
-  firstRate = Math.round(firstRate * scale);
-  laterRate = Math.round(laterRate * scale);
+  function units(x: number, up: boolean) {
+    const nearest = Math.round(x * scale);
+    if (nearest / scale === x) return nearest;
+    return up ? Math.ceil(x * scale) : Math.floor(x * scale);
+  }
+  if (reserve > 1000) return null;
+  fuel = units(fuel, false);
+  capacity = units(capacity, false);
+  firstRate = units(firstRate, true);
+  laterRate = units(laterRate, true);
   const required = (distance: number, rate: number) =>
-    distance * rate + Math.ceil(Math.round(reserve * 1000) * rate / 1000);
+    distance * rate + Math.ceil(reserve * rate);
   if (required(1, laterRate) > capacity) return null;
   if (required(laps, firstRate) <= fuel) {
     return { stops: 0, firstLaps: laps, finalAdd: 0, splash: 0 };
   }
   const firstLaps = Math.min(laps - 1, Math.floor(fuel / firstRate));
+  if (firstLaps < 1) return null; // No proof of a box available before the next crossing.
   const fullLaps = Math.floor(capacity / laterRate);
   let remaining = laps - firstLaps;
   let arrival = fuel - firstLaps * firstRate;
@@ -203,17 +218,21 @@ export function compareFuelRace(input: FuelRaceInput | null) {
     lapsRemaining: laps, reserveLaps: reserve }).targetPerLap;
   const regime = input.saving;
   const savingRate = regime?.measuredPerLap;
-  const saved = regime?.matched === true && pos(savingRate) && savingRate >= 0.2 && savingRate < rate
+  const saved = sameScope(input.scope, regime?.scope) && regime && pos(savingRate) && savingRate >= 0.2 && savingRate < rate
     ? simulateFills(laps, reserve, fuel, capacity, savingRate,
       regime.continuesAfterStop === true ? savingRate : rate) : null;
   const savingLaps = regime?.continuesAfterStop === true ? laps : saved?.firstLaps ?? 0;
   const cost = input.measuredFullStopLossSeconds;
   const penalty = regime?.measuredPenaltySecondsPerLap;
-  const gain = saved && pos(cost) && typeof penalty === "number" && Number.isFinite(penalty) && penalty >= 0
+  // Offline plausibility policy: net loss cannot exceed total lane time;
+  // larger pace deltas are not classified as intentional saving in this replay.
+  const gain = saved && pos(cost) && cost <= MAX_PIT_LANE_SECONDS &&
+    typeof penalty === "number" && Number.isFinite(penalty) && penalty >= 0 && penalty <= 30
     ? (normal.stops - saved.stops) * cost - savingLaps * penalty : null;
   return { laps, reserve, targetPerLap,
     normal: { stops: normal.stops, finalAdd: normal.finalAdd },
     shortFill: { stops: normal.stops, finalAdd: normal.splash },
     saving: saved && savingLaps > 0 ? { stops: saved.stops, savingLaps,
-      fewerStops: saved.stops < normal.stops, gainSeconds: Number.isFinite(gain) ? gain : null } : null };
+      fewerStops: saved.stops < normal.stops, gainSeconds: gain != null && gain > 0 ? gain : null } : null };
 }
+export type FuelRaceComparison = ReturnType<typeof compareFuelRace>;
