@@ -68,7 +68,7 @@ const Footer = () => {
   const canUseEndurance = Boolean(user && enduranceCapabilities.can_access);
 
   return (
-    <footer className="relative overflow-hidden border-t border-orange-500/12 bg-racing-dark py-10">
+    <footer className="af-footer relative overflow-hidden border-t border-orange-500/12 bg-racing-dark py-10">
       <div className="pointer-events-none absolute -top-24 left-[24%] h-64 w-[48rem] max-w-[92vw] -translate-x-1/2 rounded-full bg-orange-500/[0.08] blur-3xl" />
       <div className="pointer-events-none absolute -top-14 left-[14%] h-32 w-[20rem] rounded-full bg-orange-300/[0.025] blur-2xl" />
       <div className="pointer-events-none absolute top-0 left-[8%] h-px w-[30rem] max-w-[60vw] bg-gradient-to-r from-transparent via-orange-500/12 to-transparent" />

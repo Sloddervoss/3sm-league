@@ -2,6 +2,9 @@ import { createRoot } from "react-dom/client";
 import { capturePasswordRecoveryFromLocation } from "./lib/passwordRecoveryBootstrap";
 import { captureShareTokenFromLocation } from "./lib/shareTokenBootstrap";
 import "./index.css";
+import "./racing-polish.css";
+import "./apex.css";
+import "./apex-full.css";
 
 /* Vite preload error handler — diagnostic logging + controlled single reload */
 (() => {

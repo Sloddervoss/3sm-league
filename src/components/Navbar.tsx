@@ -78,9 +78,10 @@ const Navbar = () => {
             return (
               <Link
                 key={item.path}
+                  aria-current={active ? "page" : undefined}
                 to={item.path}
                 className={`relative px-2 py-2 rounded-md text-sm font-semibold transition-colors ${
-                  active ? "bg-white/[0.035] text-white" : "text-gray-300 hover:bg-white/[0.025] hover:text-white"
+                  active ? "apex-active bg-white/[0.035] text-white" : "text-gray-300 hover:bg-white/[0.025] hover:text-white"
                 }`}
               >
                 <span className="relative flex items-center gap-1.5 whitespace-nowrap leading-none">
@@ -178,7 +179,7 @@ const Navbar = () => {
       {/* Mobile menu */}
       {mobileOpen && (
         <div
-          className={`${hideDesktop} max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain bg-card border-b border-border px-4 pb-4 animate-in fade-in slide-in-from-top-2 duration-150`}
+          className={`af-menu ${hideDesktop} max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain bg-card border-b border-border px-4 pb-4 animate-in fade-in slide-in-from-top-2 duration-150`}
         >
           <div className="flex items-center justify-between py-3">
             <span className="text-xs font-bold uppercase tracking-[0.2em] text-muted-foreground">Taal</span>
@@ -189,6 +190,7 @@ const Navbar = () => {
             return (
               <Link
                 key={item.path}
+                  aria-current={active ? "page" : undefined}
                 to={item.path}
                 onClick={() => setMobileOpen(false)}
                 className={`flex items-center gap-2 px-3 py-2.5 rounded-md text-sm font-medium ${
