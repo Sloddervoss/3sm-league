@@ -47,6 +47,19 @@ export default defineConfig({
           .filter(file => /^assets\/(App|data-vendor|ui-vendor)-[\w-]+\.js$/.test(file))
           .filter(file => !html.includes(`href="/${file}"`))
           .map(file => `<link rel="modulepreload" crossorigin href="/${file}">`);
+        // Resolve hashed filenames from this build, not from stale assets on disk.
+        const home = Object.values(bundle ?? {}).find(chunk =>
+          chunk.type === "chunk" && chunk.facadeModuleId?.endsWith("/HomepagePrototype.tsx"));
+        if (home?.type === "chunk") {
+          for (const file of home.viteMetadata?.importedCss ?? []) {
+            links.push(`<link rel="preload" data-home-only as="style" crossorigin href="/${file}">`);
+          }
+          for (const file of [home.fileName, ...home.imports, ...Object.keys(bundle ?? {}).filter(f => /^assets\/utils-[\w-]+\.js$/.test(f))]) {
+            if (!file.startsWith("assets/") || html.includes(`href="/${file}"`) ||
+              links.some(link => link.includes(`href="/${file}"`))) continue;
+            links.push(`<link rel="modulepreload" data-home-only crossorigin href="/${file}">`);
+          }
+        }
         return html.replace("</head>", `${links.join("\n")}\n</head>`);
       },
     } satisfies Plugin,
