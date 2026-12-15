@@ -256,9 +256,9 @@ declare global {
   }
 }
 
-function Fixture() {
-  const params = new URLSearchParams(location.search);
-  const fixed = Number(params.get("poll"));
+export function Fixture() {
+  const poll = new URLSearchParams(location.search).get("poll");
+  const fixed = Number(poll);
   const [step, setStep] = useState(Number.isInteger(fixed) && fixed >= 0 && fixed < POLLS.length ? fixed : 0);
 
   const apply = useCallback((index: number) => {
@@ -275,10 +275,10 @@ function Fixture() {
   }, [apply]);
 
   useEffect(() => {
-    if (params.has("poll")) return;
+    if (poll !== null) return;
     const timer = window.setInterval(() => setStep((value) => Math.min(POLLS.length - 1, value + 1)), 3_000);
     return () => window.clearInterval(timer);
-  }, [params]);
+  }, [poll]);
 
   const v3 = POLLS[step].frame;
   const standings = useMemo(() => deriveStandings(v3, 40), [v3]);

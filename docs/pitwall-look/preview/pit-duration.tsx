@@ -37,7 +37,7 @@ const feed: PersonalPitFeed = {
   ],
 };
 
-function Fixture() {
+export function Fixture() {
   return (
     <div className="min-h-screen bg-[#07080A] p-6 text-slate-200" data-pitwall-test-premium="true" data-fixture="pit-duration">
       <div className="max-w-md">
