@@ -169,12 +169,14 @@ internal static class MeasurementObservationReadinessTests
             EdgeBody("{\"enabled\":true,\"mode\":\"on\",\"available\":true,"
                 + "\"policy\":{\"captureAllowed\":true,\"policyVersion\":1}}"), out version, out reason);
         check("R05-version-one-exact", ok && version == 1,
-            "supported policyVersion is exactly integer 1");
+            "policyVersion 1 preserved");
+        ok = ObservationReadinessReader.TryRead(NormalObservationUpgradeTests.Response.Replace("\"policyVersion\":1", "\"policyVersion\":2"), out version, out reason);
+        check("R05-version-two-exact", ok && version == 2, "policyVersion 2 preserved");
 
         var unsupported = true;
         foreach (var body in new[]
         {
-            EdgeBody("{\"enabled\":true,\"mode\":\"on\",\"available\":true,\"policy\":{\"captureAllowed\":true,\"policyVersion\":2}}"),
+            EdgeBody("{\"enabled\":true,\"mode\":\"on\",\"available\":true,\"policy\":{\"captureAllowed\":true,\"policyVersion\":3}}"),
             EdgeBody("{\"enabled\":true,\"mode\":\"on\",\"available\":true,\"policy\":{\"captureAllowed\":true,\"policyVersion\":0}}"),
             EdgeBody("{\"enabled\":true,\"mode\":\"on\",\"available\":true,\"policy\":{\"captureAllowed\":true,\"policyVersion\":-1}}"),
             EdgeBody("{\"enabled\":true,\"mode\":\"on\",\"available\":true,\"policy\":{\"captureAllowed\":true,\"policyVersion\":1.5}}"),
