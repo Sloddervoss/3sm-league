@@ -1,3 +1,4 @@
+import { ApexCircuit } from "@/components/preview/ApexCircuit";
 import Footer from "@/components/Footer";
 import Navbar from "@/components/Navbar";
 import StickyRaceBar from "@/components/StickyRaceBar";
@@ -489,7 +490,7 @@ const RaceDetailPage = () => {
     <div className="min-h-screen bg-background">
       <Navbar />
       <StickyRaceBar />
-      <main className="pt-[108px]">
+      <main className="af af-racedetail pt-[108px]">
         <section className="py-8 md:py-12 bg-gradient-to-b from-card/60 to-transparent border-b border-border">
           <div className="container mx-auto px-4">
             <div className="mb-6 flex flex-wrap items-center gap-3">
@@ -520,7 +521,8 @@ const RaceDetailPage = () => {
               </div>
             ) : (
               <>
-                <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+                <div className="af-gridhead flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+                  <ApexCircuit track={race.track} />
                   <div>
                     <div className="flex flex-wrap items-center gap-3 mb-2">
                       <span className="text-xs uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-orange-500/10 text-orange-400 border border-orange-500/20">{t("Race uitslag")}</span>

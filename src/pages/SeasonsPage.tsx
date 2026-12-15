@@ -1,3 +1,4 @@
+import { ApexCircuit } from "@/components/preview/ApexCircuit";
 import Navbar from "@/components/Navbar";
 import StickyRaceBar from "@/components/StickyRaceBar";
 import Footer from "@/components/Footer";
@@ -111,7 +112,7 @@ const SeasonsPage = () => {
     <div className="min-h-screen bg-background">
       <Navbar />
       <StickyRaceBar />
-      <main className="pt-[108px]">
+      <main className="af af-seasons pt-[108px]">
         {/* Header */}
         <section className="py-12 bg-gradient-to-b from-card/50 to-transparent border-b border-border">
           <div className="container mx-auto px-4">
@@ -155,8 +156,9 @@ const SeasonsPage = () => {
                       whileInView={{ opacity: 1, y: 0 }}
                       viewport={{ once: true }}
                       transition={{ delay: i * 0.05 }}
-                      className="bg-card border border-border rounded-lg p-6 card-hover racing-stripe-left"
+                      className="af-season bg-card border border-border rounded-lg p-6 card-hover"
                     >
+                      <ApexCircuit compact track={nextRace?.track || races[0]?.track} />
                       <div className="flex items-start justify-between mb-4">
                         <div>
                           <h2 className="font-heading font-black text-2xl">{league.name}</h2>
@@ -188,7 +190,7 @@ const SeasonsPage = () => {
                             <span>{completedRaces} van {totalRaces} races gereden</span>
                             <span>{Math.round(progress)}%</span>
                           </div>
-                          <div className="h-1.5 bg-secondary rounded-full overflow-hidden">
+                          <div className="af-progress h-1.5 bg-secondary rounded-full overflow-hidden">
                             <motion.div
                               initial={{ width: 0 }}
                               whileInView={{ width: `${progress}%` }}
