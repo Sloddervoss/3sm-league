@@ -151,7 +151,7 @@ const officialEventLogoFor = (sourceKey: string): string | undefined => {
 
 const fallbackEventVisual = "/endurance-assets/endurance-card-landscape.webp";
 
-const EventVisual = ({ event, className }: { event: IRacingCatalogEvent; className: string }) => {
+const EventVisual = ({ event, className, card = false }: { event: IRacingCatalogEvent; className: string; card?: boolean }) => {
   const officialLogoForEvent = officialEventLogoFor(event.source_key);
   const sources = useMemo(
     () => [event.poster_url, officialLogoForEvent, fallbackEventVisual].filter(
@@ -167,7 +167,8 @@ const EventVisual = ({ event, className }: { event: IRacingCatalogEvent; classNa
   return <img
     src={source}
     alt={originalPoster ? `Originele iRacing-eventvisual voor ${event.name}` : officialLogo ? `Officieel iRacing-logo voor ${event.name}` : `3SM Endurance-visual voor ${event.name}`}
-    className={className}
+    className={card && officialLogo && specialLogos.has(event.source_key.split(":")[2])
+      ? `${className} pt-11 sm:pt-9` : className}
     onError={() => setSourceIndex((current) => Math.min(current + 1, sources.length - 1))}
   />;
 };
@@ -321,7 +322,7 @@ const CompactEventCard = ({ event, onOpen, canManage, interestedCount, preview =
     className={catalogCardClass}
   >
     <div className={catalogVisualClass}>
-      <EventVisual event={event} className="h-full w-full object-contain opacity-100 transition duration-300 group-hover:scale-[1.02]" />
+      <EventVisual card event={event} className="h-full w-full object-contain opacity-100 transition duration-300 group-hover:scale-[1.02]" />
       {selected && <span className="absolute left-3 top-3"><StatusPill tone="orange">{c.selectedBy3sm}</StatusPill></span>}
       {canManage && <span aria-label={c.managerInterest(interestedCount)} title={c.managerInterest(interestedCount)} className="absolute right-3 top-3 inline-flex min-h-9 items-center gap-1.5 rounded-full bg-black/75 px-3 text-sm font-black text-white shadow-lg ring-1 ring-white/15 backdrop-blur"><Users className="h-4 w-4 text-orange-400" /><span>{interestedCount}</span></span>}
     </div>
@@ -356,7 +357,7 @@ const ExpectedEventCard = ({ round, onOpen }: { round: Round; onOpen: () => void
     className={catalogCardClass}
   >
     <div className={catalogVisualClass}>
-      <EventVisual event={visual} className="h-full w-full object-contain opacity-100 transition duration-300 group-hover:scale-[1.02]" />
+      <EventVisual card event={visual} className="h-full w-full object-contain opacity-100 transition duration-300 group-hover:scale-[1.02]" />
     </div>
     <div className="flex w-full flex-1 flex-col gap-3 p-5">
       <div className="flex flex-wrap gap-2">
