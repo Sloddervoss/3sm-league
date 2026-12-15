@@ -301,9 +301,9 @@ const FleetOverview = ({ onSelect }: { onSelect: (id: string) => void }) => {
     queryKey: ["simhub", "fleet"],
     enabled: !!user && staff,
     queryFn: async (): Promise<SimHubFleetRow[]> => {
-      const { data, error } = await (supabase.rpc as any)("get_simhub_fleet");
+      const { data, error } = await supabase.rpc("get_simhub_fleet");
       if (error) throw error;
-      return (data ?? []) as SimHubFleetRow[];
+      return data ?? [];
     },
     refetchInterval: staff ? 10_000 : false,
   });
@@ -400,10 +400,10 @@ const DeviceDetail = ({ deviceId, onBack }: { deviceId: string; onBack: () => vo
   const { data: detail, isFetching, error } = useQuery({
     queryKey: ["simhub", "device-detail", deviceId],
     enabled: !!user && staff && !!deviceId,
-    queryFn: async (): Promise<SimHubDeviceDetail> => {
-      const { data, error } = await (supabase.rpc as any)("get_simhub_device_details", { p_device_id: deviceId });
+    queryFn: async (): Promise<SimHubDeviceDetail | null> => {
+      const { data, error } = await supabase.rpc("get_simhub_device_details", { p_device_id: deviceId });
       if (error) throw error;
-      return data as SimHubDeviceDetail;
+      return data;
     },
     refetchInterval: staff ? 5_000 : false,
   });

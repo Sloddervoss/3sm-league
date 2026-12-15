@@ -2237,6 +2237,14 @@ export type Database = {
       }
     }
     Functions: {
+      get_simhub_fleet: {
+        Args: Record<PropertyKey, never>
+        Returns: import("@/features/control-room/connectors/types").SimHubFleetRow[]
+      }
+      get_simhub_device_details: {
+        Args: { p_device_id: string }
+        Returns: import("@/features/control-room/connectors/types").SimHubDeviceDetail | null
+      }
       pitwall_pit_loss_learned_v1: {
         Args: { p_car: string; p_track: string; p_track_config?: string };
         Returns: Json;
