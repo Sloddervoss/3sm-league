@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { replay } from './replay.mjs';
+function block(n) {
+  const t = n*100000;
+  const frames = [80,80,98,98,98,92,92].map((wear,i) => ({seq:i+1,at:t+i*1000,
+    measured:t+[0,0,2008,2008,2008,5008,5008][i], trigger:'sim_refresh', received:t+i*1000+50,
+    fuel:50-i,lap:[1,1,1,2,4,4,4][i],pit:[1,4,5].includes(i),wear:Array(4).fill(wear),
+    sets:Array(4).fill(i<2?1:2),confirmation:i===4?{answer:'fuel',time:t+7000}:null}));
+  const laps = [2,3].map(lap=>({lap,clean:true,started:t+lap*1000+100,ended:t+lap*1000+900,received:t+lap*1000+950,temp:25,fuel:40,load:1}));
+  return {session:String(n),group:1,kind:'race',frames,laps};
+}
+test('synthetic entry to score, including same-frame clock order',()=>{
+  const report=replay([1,2,3,4].map(block));
+  assert.deepEqual(report.race.wheels,Array(4).fill({intervals:4,scored:1,errorSum:0,baselineSum:0}));
+});
+for(const [key,value] of [['group',2],['kind','practice'],['kind','offline testing']]) test(`isolate ${key} ${value}`,()=>{
+  const report=replay([block(1),block(2),block(3),{...block(4),[key]:value}]);
+  assert.equal(report.race.wheels[0].scored,0);
+});
+for(const mutate of [b=>b.frames[2].measured+=30,b=>b.frames[4].confirmation=null,b=>b.frames[4].confirmation.time+=610000,b=>b.laps[1].ended+=9000,b=>b.frames[5].seq+=2]) test(`reject ${mutate}`,()=>{
+  const b=block(1);mutate(b);assert.deepEqual(replay([b]).race.wheels,[]);
+});
