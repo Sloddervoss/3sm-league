@@ -16,7 +16,7 @@ interface Frame {
 }
 const time = (value: unknown) => typeof value === "string" ? Date.parse(value) : NaN;
 
-export function telemetryState(frame: Frame, now: number, fence = -Infinity) {
+export function telemetryState(frame: Frame, now: number, fence = -Infinity, firstReceipt = Infinity) {
   const received = time(frame.received);
   const captured = time(frame.captured);
   const measured = Number.isFinite(captured) ? captured : received;
@@ -30,7 +30,12 @@ export function telemetryState(frame: Frame, now: number, fence = -Infinity) {
     invalid: "Geen geldige actuele meting — geen advies.", waiting: "Wachten op een nieuwe meting na uitval.",
     stale: "Geen actuele telemetrie — geen advies.", delayed: `Telemetrie vertraagd (${Math.floor(age/1000)} s) — advies gepauzeerd.`, live: "",
   }[status];
-  return {status, message, age, canAdvise: status === "live"};
+  // Server receipt governs visibility; capture time still gates advice. Bound
+  // the offset so a newly delivered historical sample cannot revive the screen.
+  const receiptAge = now - Math.min(received, firstReceipt);
+  const canDisplay = !frame.wrongSource && !frame.failed && captured > fence &&
+    Math.abs(received - captured) < 10000 && received <= now && receiptAge >= 0 && receiptAge < 10000;
+  return {status, message, age, canDisplay, canAdvise: status === "live" && receiptAge < 3000 && canDisplay};
 }
 
 /** Deadlines only, no extra network requests. A receipt is not a new capture. */
@@ -38,21 +43,29 @@ export function useTelemetryState(frame: Frame) {
   const [, tick] = useReducer((n: number) => n + 1, 0);
   // De fence/watermark hangt aan de bewezen bron, niet alleen aan de toegang.
   const binding = frame.identity ? `${frame.scope}\u0000${frame.identity}` : frame.scope;
-  const last = useRef({scope:binding, high:-Infinity, fence:-Infinity});
-  const previous = last.current.scope === binding ? last.current : {scope:binding, high:-Infinity, fence:-Infinity};
+  const initial = {scope:binding, high:-Infinity, fence:-Infinity, receipt:-Infinity};
+  const last = useRef(initial);
+  const previous = last.current.scope === binding ? last.current : initial;
   const now = Date.now();
   const captured = time(frame.captured);
-  const high = Number.isFinite(captured) && captured <= now && !frame.wrongSource ? Math.max(previous.high,captured) : previous.high;
-  const failed = frame.failed || frame.wrongSource;
-  const fence = failed ? high : previous.fence;
-  const state = telemetryState(frame,now,fence);
+  const received = time(frame.received);
+  const valid = !frame.wrongSource && Number.isFinite(received) && received <= now &&
+    Math.abs(received - captured) < 10000;
+  const advances = valid && captured > previous.high;
+  const high = advances ? captured : previous.high;
+  // Repeated polls or re-delivery of one capture never extend its lifetime.
+  const receipt = advances ? received : previous.receipt;
+  const fence = frame.failed ? high : previous.fence;
+  const state = telemetryState(frame, now, captured < high ? high : fence, receipt);
   useLayoutEffect(() => {
-    last.current = {scope:binding,high,fence};
-  },[binding, high, fence]);
+    last.current = {scope:binding,high,fence,receipt};
+  },[binding, high, fence, receipt]);
   useEffect(() => {
     const refresh = () => tick();
     const next = state.status === "live" ? 3000 : state.status === "delayed" ? (Math.floor(state.age/1000)+1)*1000 : null;
-    const timer = next == null ? undefined : window.setTimeout(refresh,Math.max(1,next-state.age-(Date.now()-now)));
+    const deadline = Math.min(next == null ? Infinity : captured + next,
+      state.canDisplay ? receipt + (state.canAdvise ? 3000 : 10000) : Infinity);
+    const timer = Number.isFinite(deadline) ? window.setTimeout(refresh, Math.max(1,deadline-Date.now())) : undefined;
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("pageshow",refresh);
     return () => {
@@ -60,6 +73,6 @@ export function useTelemetryState(frame: Frame) {
       document.removeEventListener("visibilitychange",refresh);
       window.removeEventListener("pageshow",refresh);
     };
-  },[state.status,state.age,now]);
+  },[state.status,state.age,state.canDisplay,state.canAdvise,captured,receipt]);
   return state;
 }

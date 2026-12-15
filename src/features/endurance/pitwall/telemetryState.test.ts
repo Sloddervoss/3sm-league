@@ -50,3 +50,25 @@ it("reset de fence/high bij een bewezen nieuwe bron, niet bij een oude respons",
   expect(result.current.status).toBe("live");
   unmount();
 });
+it.each([-4126, 1144, -2711])("keeps telemetry visible at sender offset %i without granting advice", offset => {
+  const frame = {...input, captured:iso(offset)};
+  expect(telemetryState(frame,epoch+500)).toMatchObject({canDisplay:true,canAdvise:false});
+  expect(telemetryState(frame,epoch+10000).canDisplay).toBe(false);
+  expect(telemetryState({...frame,wrongSource:true},epoch).canDisplay).toBe(false);
+  expect(telemetryState({...frame,failed:true},epoch).canDisplay).toBe(false);
+});
+it("does not refresh a frozen capture on receipt or show an old replay", () => {
+  vi.useFakeTimers(); vi.setSystemTime(epoch);
+  const {result,rerender,unmount}=renderHook(useTelemetryState,{initialProps:input});
+  act(()=>vi.advanceTimersByTime(9000));
+  rerender({...input,received:iso(9000)});
+  expect(result.current.canDisplay).toBe(true);
+  act(()=>vi.advanceTimersByTime(1000));
+  expect(result.current.canDisplay).toBe(false);
+  rerender({...input,received:iso(10000),captured:iso(10000)});
+  expect(result.current.canDisplay).toBe(true);
+  rerender({...input,received:iso(10000),captured:iso(9000)});
+  expect(result.current.canDisplay).toBe(false);
+  unmount();
+  expect(telemetryState({...input,captured:iso(-60000)},epoch).canDisplay).toBe(false);
+});

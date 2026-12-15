@@ -172,7 +172,9 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
           <span>{action}</span>{cause && <span className="pitwall-call-reason"> · {cause}</span>}
           {building && <span className="pitwall-call-reason"> · {en ? "Learning fuel use" : "Verbruik in opbouw"}</span>}
         </p>
-        <p className="mt-1 max-w-2xl text-sm leading-5 text-gray-400">{en ? reasonEn(advice) : advice.reason}</p>
+        <p className="mt-1 max-w-2xl text-sm leading-5 text-gray-400">{live && stale
+          ? (en ? "Telemetry only — sample time uncertain." : "Alleen telemetrie — meettijd onzeker.")
+          : en ? reasonEn(advice) : advice.reason}</p>
 
         {/* De stopprojectie: alleen het volume voor de genoemde stop. De andere
             vier grootheden staan als data-attribuut klaar en niet als tweede

@@ -414,18 +414,18 @@ export const PitwallTab = ({ event }: Props) => {
                       currentStint={currentStint}
                       driverName={driverName}
                     />,
-                    <FuelPanel key="fuel" advice={advice} currentLitres={isDemo ? strategy.current_fuel_litres : real.v3?.fuel?.fuelLitres ?? strategy.current_fuel_litres} strategy={isLive ? strategy : null} window={isLive ? advice.window : null} fuelSamples={isDemo ? [] : real.fuelSamples} tankCapacityLitres={isDemo ? null : real.v3?.fuel?.fuelCapacityLitres ?? null} plannedStints={[...(currentStint ? [currentStint] : []), ...nextStints].map(s => ({ ...s, driver_id: isDemo ? s.driver_id : displayName(s.driver_id) }))} />,
+                    <FuelPanel key="fuel" advice={canAdvise ? advice : withoutLiveTelemetry(advice)} currentLitres={isDemo ? strategy.current_fuel_litres : real.v3?.fuel?.fuelLitres ?? strategy.current_fuel_litres} strategy={canAdvise ? strategy : null} window={canAdvise ? advice.window : null} fuelSamples={isDemo ? [] : real.fuelSamples} tankCapacityLitres={isDemo ? null : real.v3?.fuel?.fuelCapacityLitres ?? null} plannedStints={[...(currentStint ? [currentStint] : []), ...nextStints].map(s => ({ ...s, driver_id: isDemo ? s.driver_id : displayName(s.driver_id) }))} />,
                     <VehicleTelemetryPanel
                       key={`tyres:${event.id}:${selectedTeamId}`}
                       v3={isDemo || !isLive ? null : real.v3 ?? null}
                       live={isLive}
-                      tyreEstimate={isDemo || !isLive ? null : real.tyreEstimate}
+                      tyreEstimate={isDemo || !canAdvise ? null : real.tyreEstimate}
                     />,
                   ]
                 : []
             }
             extra={
-              strategy && isLive ? (
+              strategy && canAdvise ? (
                 <>
                   {/* Aanvullende strategie: ongewijzigde componenten, nieuwe plek. */}
                   <div className="grid gap-3 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">

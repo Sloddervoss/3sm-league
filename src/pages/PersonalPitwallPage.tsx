@@ -346,7 +346,8 @@ export default function PersonalPitwallPage() {
     captured:v3?.capturedAt ?? tele?.captured_at,
     failed:Boolean(detailQuery.error),wrongSource:Boolean(detail?.device?.id && detail.device.id !== deviceId),
   });
-  const live = Boolean(detail) && freshness.canAdvise;
+  const live = Boolean(detail) && freshness.canDisplay;
+  const canAdvise = live && freshness.canAdvise;
   const online = isHealthOnline(detail?.health?.received_at);
 
   const eventId = ((detail?.endurance_event ?? {}) as Record<string, unknown>)["id"] as string | undefined;
@@ -364,7 +365,7 @@ export default function PersonalPitwallPage() {
     [sandboxQuery.error, sandboxQuery.data, deviceId, live, v3]);
   const strategyAdvice = usePitwallStrategy({ strategy, v3: live ? v3 : null, ...reference,
     sourceKey: contextKey, nowMs: Date.now(), learnedFuelUpper: null });
-  const effectiveAdvice = live ? strategyAdvice : withoutLiveTelemetry(strategyAdvice);
+  const effectiveAdvice = canAdvise ? strategyAdvice : withoutLiveTelemetry(strategyAdvice);
   const standings = useMemo(() => deriveStandings(live ? v3 : null, 40), [v3,live]);
   const pace = devicePace(live ? v3 : null);
 
@@ -632,7 +633,7 @@ export default function PersonalPitwallPage() {
               />
               <PitwallPremiumView
                 key={contextKey}
-                statusNote={freshness.message}
+                statusNote={live ? undefined : freshness.message}
                 detail={detail as SimHubDeviceDetail}
                 deviceId={deviceId!}
                 live={live}
@@ -649,7 +650,7 @@ export default function PersonalPitwallPage() {
                 points={points}
                 sessionPace={sessionPace}
                 tyre={tyre}
-                tyreEstimate={tyreEstimate}
+                tyreEstimate={canAdvise ? tyreEstimate : null}
                 motionEnabled={!window.matchMedia("(prefers-reduced-motion: reduce)").matches}
                 refreshing={detailQuery.isFetching}
                 contextKey={contextKey}

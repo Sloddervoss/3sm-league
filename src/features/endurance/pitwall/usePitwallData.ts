@@ -229,8 +229,8 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
       rpcData.context.status !== "live" || (rpcData.context.view && rpcData.context.view !== "live") ||
       (rpcData.context.race_run_id && rpcData.context.telemetry_run_id !== rpcData.context.race_run_id)
     ))});
-  const isLive = telemetryState.canAdvise;
-  const canAdvise = isLive && !telemetryOnly;
+  const isLive = telemetryState.canDisplay;
+  const canAdvise = telemetryState.canAdvise && !telemetryOnly;
   const loading = rpcQuery.isLoading;
   const error = rpcQuery.error;
 
