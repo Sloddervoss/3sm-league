@@ -17,7 +17,7 @@ describe("PayPal Checkout buttons", () => {
   });
 
   it("creates one intent/order and only reports success after server capture confirmation", async () => {
-    const createIntent = vi.fn(async () => "2a9ad46e-f4c1-4c77-94fd-cde7531b76d7");
+    const createIntent = vi.fn(async () => ({ intentId: "2a9ad46e-f4c1-4c77-94fd-cde7531b76d7" }));
     const createOrder = vi.fn(async () => "5O190127TN364715T");
     const captureOrder = vi.fn(async () => ({ result: "confirmed" as const, captureId: "3C679366HH908993F", grossAmount: 10, feeAmount: 0.69, netAmount: 9.31 }));
     const onCompleted = vi.fn();
@@ -63,8 +63,8 @@ describe("PayPal Checkout buttons", () => {
     await waitFor(() => expect(onCompleted).toHaveBeenCalledWith(expect.objectContaining({ result: "confirmed", grossAmount: 10, feeAmount: 0.69, netAmount: 9.31 })));
     expect(createIntent).toHaveBeenCalledOnce();
     expect(createIntent).toHaveBeenCalledWith(draft);
-    expect(createOrder).toHaveBeenCalledWith("2a9ad46e-f4c1-4c77-94fd-cde7531b76d7");
-    expect(captureOrder).toHaveBeenCalledWith("2a9ad46e-f4c1-4c77-94fd-cde7531b76d7");
+    expect(createOrder).toHaveBeenCalledWith({ intentId: "2a9ad46e-f4c1-4c77-94fd-cde7531b76d7" });
+    expect(captureOrder).toHaveBeenCalledWith({ intentId: "2a9ad46e-f4c1-4c77-94fd-cde7531b76d7" });
   });
 
   it("keeps an uncertain capture recoverable and blocks cancellation until reconciliation succeeds", async () => {
@@ -93,7 +93,7 @@ describe("PayPal Checkout buttons", () => {
       onCompleted={onCompleted}
       onCancelled={vi.fn()}
       getConfig={async () => ({ clientId: "public-sandbox-client-id", environment: "sandbox", currency: "EUR" })}
-      createIntent={async () => intentId}
+      createIntent={async () => ({ intentId })}
       createOrder={async () => "5O190127TN364715T"}
       captureOrder={captureOrder}
       cancelIntent={cancelIntent}
@@ -137,7 +137,7 @@ describe("PayPal Checkout buttons", () => {
       onCompleted={vi.fn()}
       onCancelled={onCancelled}
       getConfig={async () => ({ clientId: "public-sandbox-client-id", environment: "sandbox", currency: "EUR" })}
-      createIntent={async () => intentId}
+      createIntent={async () => ({ intentId })}
       createOrder={async () => "5O190127TN364715T"}
       captureOrder={vi.fn()}
       cancelIntent={cancelIntent}
@@ -147,7 +147,7 @@ describe("PayPal Checkout buttons", () => {
     await waitFor(() => expect(callbacks).not.toBeNull());
     await act(async () => { await callbacks!.createOrder(); });
     fireEvent.click(screen.getByRole("button", { name: "Bedrag of privacykeuzes wijzigen" }));
-    await waitFor(() => expect(cancelIntent).toHaveBeenCalledWith(intentId));
+    await waitFor(() => expect(cancelIntent).toHaveBeenCalledWith({ intentId }));
     expect(onCancelled).toHaveBeenCalledOnce();
   });
 
