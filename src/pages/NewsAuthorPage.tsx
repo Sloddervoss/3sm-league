@@ -91,7 +91,7 @@ const NewsAuthorPage = () => {
     <div className="min-h-screen bg-background">
       <Navbar />
       <StickyRaceBar />
-      <main className="pt-[108px]">
+      <main className="af af-newsauthor pt-[108px]">
         <section className="border-b border-border bg-gradient-to-b from-card/70 to-background py-12">
           <div className="container mx-auto px-4 max-w-6xl">
             <Link to={isMockPreview ? "/news?mock=1" : "/news"} className="mb-6 inline-flex items-center gap-2 text-sm font-bold text-muted-foreground hover:text-orange-400"><ChevronLeft className="h-4 w-4" /> Terug naar nieuws</Link>

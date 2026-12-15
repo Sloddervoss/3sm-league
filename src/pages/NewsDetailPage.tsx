@@ -205,7 +205,7 @@ const NewsDetailPage = () => {
     <div className="min-h-screen bg-background">
       <Navbar />
       <StickyRaceBar />
-      <main className="pt-[108px]">
+      <main className="af af-newsdetail pt-[108px]">
         {isLoading ? (
           <section className="py-12"><div className="container mx-auto px-4 max-w-5xl"><div className="h-96 rounded-lg border border-border bg-card animate-pulse" /></div></section>
         ) : !post ? (

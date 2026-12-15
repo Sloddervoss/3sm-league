@@ -1,3 +1,4 @@
+import { newsPreview } from "@/lib/newsPreview";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Newspaper } from "lucide-react";
@@ -108,7 +109,7 @@ const HomeNewsSection = () => {
             >
               {featured.hero_image_url ? (
                 <img
-                  src={featured.hero_image_url}
+                  {...newsPreview(featured.hero_image_url, "(min-width: 1024px) 680px, 100vw")}
                   alt={featured.hero_image_alt || featured.title}
                   className="absolute inset-0 h-full w-full object-cover transition-transform duration-700 group-hover:scale-[1.035]"
                   loading="lazy"
@@ -131,7 +132,7 @@ const HomeNewsSection = () => {
                     {featured.excerpt}
                   </p>
                 )}
-                <div className="mt-5 inline-flex items-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-xs font-heading font-black uppercase tracking-wider text-white shadow-lg shadow-orange-950/20">
+                <div className="mt-5 inline-flex items-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-xs font-heading font-black uppercase tracking-wider text-[#1b1009] shadow-lg shadow-orange-950/20">
                   Lees artikel <ChevronRight className="w-4 h-4" />
                 </div>
               </div>
@@ -146,7 +147,7 @@ const HomeNewsSection = () => {
                 >
                   <div className="h-44 overflow-hidden rounded-2xl bg-secondary/70 ring-1 ring-white/[0.06] sm:h-[150px]">
                     {post.hero_image_url ? (
-                      <img src={post.hero_image_url} alt={post.hero_image_alt || post.title} className="h-full w-full object-cover opacity-75 transition-transform duration-500 group-hover:scale-105" loading="lazy" />
+                      <img {...newsPreview(post.hero_image_url, "(min-width: 640px) 240px, 100vw")} alt={post.hero_image_alt || post.title} className="h-full w-full object-cover opacity-75 transition-transform duration-500 group-hover:scale-105" loading="lazy" />
                     ) : (
                       <div className="grid h-full place-items-center text-2xl">🏁</div>
                     )}

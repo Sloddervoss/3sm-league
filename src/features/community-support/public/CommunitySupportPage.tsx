@@ -401,7 +401,7 @@ const CommunitySupportPage = () => {
   return (
     <div className="min-h-screen bg-background text-gray-100">
       <Navbar />
-      <main className="overflow-hidden pt-16">
+      <main className="af af-communitysupport overflow-hidden pt-16">
         <header className="relative border-b border-white/[0.055]">
           <div aria-hidden="true" className="absolute inset-0 bg-[radial-gradient(circle_at_70%_18%,rgba(249,115,22,0.14),transparent_31%),radial-gradient(circle_at_15%_80%,rgba(234,88,12,0.07),transparent_30%),linear-gradient(180deg,#11141c_0%,#0d1016_100%)]" />
           <div aria-hidden="true" className="absolute -right-24 top-10 h-72 w-72 rounded-full border border-orange-400/[0.08]" />

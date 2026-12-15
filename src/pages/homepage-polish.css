@@ -1,0 +1,38 @@
+.racing-home {
+  --background: 222 29% 6%;
+  --muted-foreground: 219 17% 69%;
+}
+.racing-home main .text-gray-500 { color: #a3adbd; }
+.racing-home main .text-gray-400:not(:hover) { color: #b4bdcc; }
+.racing-home main picture img { filter: brightness(1.28) contrast(1.09) saturate(1.12); }
+.racing-home main picture + div {
+  background: linear-gradient(90deg, #0b0e15 0%, #0b0e15bb 32%, #0b0e1520 83%);
+}
+.racing-home main .shadow-2xl {
+  background-color: #171d28;
+  background-image: linear-gradient(156deg, #ffffff08, transparent 48%);
+  box-shadow: inset 0 1px #ffffff12, 0 0 0 1px #e1edff1a, 0 18px 40px -16px #000b;
+}
+.racing-home main .isolate .shadow-2xl {
+  background: linear-gradient(125deg,#232835ef,#111620e8);
+  box-shadow: inset 0 1px #ffffff17, 0 0 0 1px #ffffff21, 0 16px 38px #0005;
+}
+.racing-home main .race-feature {
+  background-image: radial-gradient(ellipse at 42% 0%, #f973161c, transparent 65%);
+  box-shadow: inset 0 1px #ffc29435, 0 0 0 1px #ff8c3938, 0 -12px 60px -16px #f9731628, 0 18px 46px -14px #000b;
+}
+.racing-home main a:is(.bg-gradient-racing,.bg-orange-500) {
+  background: linear-gradient(165deg,#ff9031,#ff7011 55%,#f5600a);
+  color: #18100b;
+  box-shadow: inset 0 1px #ffdaa8aa, 0 5px 22px #ff680036;
+}
+.racing-home main a:is(.bg-gradient-racing,.bg-orange-500):hover {
+  opacity: 1;
+  box-shadow: inset 0 1px #fff5d5bb, 0 5px 28px #ff680063;
+  filter: brightness(1.08);
+}
+.racing-home main a.h-12.border { background: linear-gradient(#ffffff12,#ffffff06),#111823ce; backdrop-filter: blur(8px); }
+.racing-home main a img.object-cover { filter: contrast(1.07) brightness(1.07); }
+.racing-home main a img.object-cover + .bg-gradient-to-t { background: linear-gradient(0deg,#060910ed, #06091091 32%,transparent 75%); }
+.racing-home main .divide-y a:hover { box-shadow: inset 0 0 0 100px #ff8c3910; }
+.racing-home footer { background-image: radial-gradient(ellipse at 24% 0%,#ff7b130d,transparent 58%); }

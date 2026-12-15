@@ -4,8 +4,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useTeams } from "@/hooks/data/useSharedQueries";
-import { motion } from "framer-motion";
-import { TrendingUp, Shield, Trophy, Flag, Zap } from "lucide-react";
+import "./apex-drivers.css";
+import { useLanguage } from "@/i18n/useLanguage";
+import { Shield, Zap } from "lucide-react";
 
 const SAFETY_COLOR: Record<string, string> = { A: "#22c55e", B: "#eab308", C: "#f97316", D: "#ef4444" };
 const PODIUM_COLOR = ["#facc15", "#94a3b8", "#d97706"];
@@ -58,7 +59,6 @@ type DriverRaceResult = {
     name: string;
     track: string;
     race_date: string;
-    leagues: { name: string } | null;
   } | null;
 };
 
@@ -66,14 +66,8 @@ interface Props {
   driver: Driver;
 }
 
-const StatBox = ({ label, value, accent }: { label: string; value: React.ReactNode; accent?: string }) => (
-  <div className="rounded-xl p-4 text-center" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.06)" }}>
-    <div className="font-heading font-black text-2xl leading-none mb-1" style={{ color: accent || "#e5e7eb" }}>{value}</div>
-    <div className="text-[10px] text-gray-600 uppercase tracking-widest">{label}</div>
-  </div>
-);
-
 const DriverModal = ({ driver }: Props) => {
+  const en = useLanguage().language === "en";
   const { data: teams = [] } = useTeams();
 
   const { data: sr } = useQuery({
@@ -88,13 +82,13 @@ const DriverModal = ({ driver }: Props) => {
     },
   });
 
-  const { data: raceResults = [] } = useQuery({
+  const { data: raceResults = [], isLoading } = useQuery({
     queryKey: ["driver-modal-results", driver.user_id],
     staleTime: 5 * 60 * 1000,
     queryFn: async (): Promise<DriverRaceResult[]> => {
       const { data } = await supabase
         .from("race_results")
-        .select("*, races(name, track, race_date, leagues(name))")
+        .select("id, position, points, incidents, fastest_lap, races(name, track, race_date)")
         .eq("user_id", driver.user_id)
         .order("races(race_date)", { ascending: false });
       return (data || []) as DriverRaceResult[];
@@ -122,205 +116,51 @@ const DriverModal = ({ driver }: Props) => {
   const fastestLaps = raceResults.filter((r) => r.fastest_lap).length;
   const winRate    = raceResults.length > 0 ? Math.round((wins / raceResults.length) * 100) : 0;
 
+  const metal = RANK_STYLE[sr?.rank_label ?? ""] ?? RANK_STYLE.Rookie;
+  const logo = team && "logo_url" in team && typeof team.logo_url === "string" ? team.logo_url : null;
   return (
-    <div>
-      {/* Hero */}
-      <div
-        className="relative overflow-hidden px-8 pt-8 pb-7"
-        style={{ background: `linear-gradient(135deg, #0d0d16 0%, #111120 100%)` }}
-      >
-        <div className="absolute inset-0" style={{ background: `linear-gradient(90deg, ${teamColor}10 0%, transparent 60%)` }} />
-        <div className="absolute top-0 left-0 right-0 h-0.5" style={{ background: `linear-gradient(90deg, ${teamColor}, transparent)` }} />
-
-        {/* Groot rang getal watermark */}
-        <div
-          className="absolute right-6 top-4 font-heading font-black text-[8rem] leading-none select-none pointer-events-none"
-          style={{ color: teamColor, opacity: 0.04 }}
-        >
-          {name.charAt(0)}
+    <div className="ad-profile">
+      <div className="ad-cover" style={{background:`radial-gradient(ellipse at 80% 0%, ${teamColor}28, transparent 70%)`}}>
+        {logo && <img className="ad-logo" src={logo} alt=""/>}
+        <div className="ad-top"><span className="ad-cut"/>Driver profile</div>
+        <div className="ad-id">
+          <div className="ad-avatar" style={{borderColor:teamColor,boxShadow:`0 0 22px ${teamColor}38`}}>{driver.avatar_url ? <img src={driver.avatar_url} alt=""/> : name[0]}</div>
+          <div><h2>{name}</h2>{team && <p><i style={{background:teamColor}}/>{team.name}</p>}{driver.iracing_id && <p>#{driver.iracing_id}</p>}</div>
+          <strong>{isLoading ? "—" : totalPts}<small>PTS</small></strong>
         </div>
-
-        <div className="relative flex items-start gap-6">
-          {/* Avatar */}
-          {driver.avatar_url ? (
-            <img
-              src={driver.avatar_url}
-              alt={name}
-              className="w-20 h-20 rounded-2xl object-cover shrink-0"
-              style={{ border: `2px solid ${teamColor}40` }}
-            />
-          ) : (
-            <div
-              className="w-20 h-20 rounded-2xl flex items-center justify-center font-heading font-black text-3xl shrink-0"
-              style={{ background: `${teamColor}20`, border: `2px solid ${teamColor}40`, color: teamColor }}
-            >
-              {name.charAt(0).toUpperCase()}
-            </div>
-          )}
-
-          <div className="flex-1 min-w-0">
-            {team && (
-              <div className="flex items-center gap-1.5 mb-1">
-                <div className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: teamColor }} />
-                <span className="text-xs font-bold uppercase tracking-widest" style={{ color: teamColor }}>{team.name}</span>
-              </div>
-            )}
-            <h2
-              className="font-heading font-black text-2xl md:text-3xl text-white leading-tight mb-2"
-              style={{ textShadow: `0 0 30px ${teamColor}25` }}
-            >
-              {name}
-            </h2>
-            <div className="flex items-center gap-4 flex-wrap">
-              {driver.iracing_id && (
-                <span className="text-xs font-mono px-2 py-0.5 rounded" style={{ background: "rgba(255,255,255,0.05)", color: "#6b7280" }}>
-                  #{driver.iracing_id}
-                </span>
-              )}
-              {driver.safety_rating && (
-                <div className="flex items-center gap-1.5">
-                  <Shield className="w-3.5 h-3.5" style={{ color: safColor }} />
-                  <span className="text-sm font-bold" style={{ color: safColor }}>{driver.safety_rating}</span>
-                </div>
-              )}
-              {driver.irating && (
-                <div className="flex items-center gap-1.5">
-                  <TrendingUp className="w-3.5 h-3.5 text-blue-400" />
-                  <span className="text-sm font-bold text-white">{driver.irating.toLocaleString()}</span>
-                  <span className="text-xs px-1.5 py-0.5 rounded font-bold" style={{ background: `${ir.color}18`, color: ir.color }}>{ir.label}</span>
-                </div>
-              )}
-            </div>
-
-            {/* 3SR rank badge */}
-            <div className="flex items-center gap-2 mt-2 flex-wrap">
-              {sr?.is_ranked && sr.rank_label ? (() => {
-                const rs = RANK_STYLE[sr.rank_label] ?? RANK_STYLE["Rookie"];
-                return (
-                  <span
-                    className="text-[10px] font-black uppercase tracking-widest px-2.5 py-1 rounded-lg"
-                    style={{ background: rs.bg, color: rs.color, border: `1px solid ${rs.border}` }}
-                  >
-                    3SR · {sr.rank_label}
-                  </span>
-                );
-              })() : (
-                <span
-                  className="text-[10px] font-black uppercase tracking-widest px-2.5 py-1 rounded-lg"
-                  style={{ background: "rgba(255,255,255,0.04)", color: "#4b5563", border: "1px solid rgba(255,255,255,0.08)" }}
-                >
-                  3SR · Unranked
-                </span>
-              )}
-              {sr?.is_ranked && (
-                <span className="text-[10px] text-gray-600 tabular-nums">
-                  {Math.round(sr.current_score)} pts · {sr.ranked_races} races
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Total points */}
-          <div className="text-right shrink-0">
-            <div className="font-heading font-black text-4xl leading-none" style={{ color: teamColor }}>{totalPts}</div>
-            <div className="text-[10px] text-gray-600 uppercase tracking-widest mt-1">PTS</div>
-          </div>
+        <div className="ad-metal" style={{borderColor:metal.border,backgroundColor:metal.bg}}>
+          <b style={{color:metal.color}}>3SR · {sr?.is_ranked && sr.rank_label ? sr.rank_label : "Unranked"}</b>
+          {sr?.is_ranked && <span>{sr.current_score == null ? "—" : Math.round(sr.current_score)} pts · {sr.ranked_races ?? "—"} races</span>}
         </div>
       </div>
-
-      {/* Content */}
-      <div className="px-8 pb-8 pt-6">
-
-        {/* Stats grid */}
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 mb-6">
-          <StatBox label="Races"   value={raceResults.length} />
-          <StatBox label="Wins"    value={wins}    accent={wins > 0 ? "#facc15" : undefined} />
-          <StatBox label="Podiums" value={podiums} accent={podiums > 0 ? "#d97706" : undefined} />
-          <StatBox label="Beste"   value={bestFinish ? `P${bestFinish}` : "—"} accent={bestFinish === 1 ? "#facc15" : undefined} />
-          <StatBox label="FL"      value={fastestLaps} accent={fastestLaps > 0 ? "#a855f7" : undefined} />
-          <StatBox label="Inc/race" value={avgInc} />
+      <div className="ad-body">
+        <h3><span className="ad-cut"/>{en ? "Career" : "Carrière"}</h3>
+        <div className="ad-nums">
+          <div><b>{raceResults.length}</b>Races</div><div><b style={{color:"#ffd36b"}}>{wins}</b>Wins</div><div><b>{podiums}</b>Podiums</div>
+          <div><b>{bestFinish ? `P${bestFinish}` : "—"}</b>{en ? "Best" : "Beste"}</div><div><b style={{color:"#cf9aff"}}>{fastestLaps}</b>{en ? "Fastest laps" : "Snelste ronden"}</div><div><b>{avgInc}</b>Inc/race</div>
         </div>
-
-        {/* iRating bar */}
-        {driver.irating && (
-          <div className="rounded-2xl p-5 mb-6" style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.06)" }}>
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2">
-                <TrendingUp className="w-3.5 h-3.5 text-blue-400" />
-                <span className="text-xs font-bold text-white">iRating</span>
-                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded" style={{ background: `${ir.color}18`, color: ir.color }}>{ir.label}</span>
-              </div>
-              <div className="flex items-center gap-3">
-                <span className="text-[10px] text-gray-700 flex items-center gap-1"><Zap className="w-3 h-3" />{winRate}% win rate</span>
-                <span className="font-heading font-black text-lg text-white">{driver.irating.toLocaleString()}</span>
-              </div>
-            </div>
-            <div className="h-1.5 rounded-full overflow-hidden" style={{ background: "rgba(255,255,255,0.05)" }}>
-              <motion.div
-                initial={{ width: 0 }}
-                animate={{ width: `${Math.min((driver.irating / 8000) * 100, 100)}%` }}
-                transition={{ duration: 1.2, ease: "easeOut", delay: 0.1 }}
-                className="h-full rounded-full"
-                style={{ background: `linear-gradient(90deg, ${ir.color}60, ${ir.color})` }}
-              />
-            </div>
-            <div className="flex justify-between text-[10px] text-gray-700 mt-1">
-              <span>0</span><span>2000</span><span>4000</span><span>6000</span><span>8000+</span>
-            </div>
-          </div>
-        )}
-
-        {/* Race history */}
-        {raceResults.length > 0 && (
-          <div>
-            <div className="flex items-center gap-2 mb-4">
-              <Flag className="w-4 h-4 text-orange-500" />
-              <span className="text-xs font-black text-orange-500 uppercase tracking-widest">Race Historie</span>
-            </div>
-            <div className="rounded-2xl overflow-hidden relative" style={{ border: "1px solid rgba(255,255,255,0.06)" }}>
-              <div
-                className="grid gap-2 px-5 py-2.5 text-[10px] font-black uppercase tracking-widest text-gray-600"
-                style={{ gridTemplateColumns: "3rem 1fr 4rem 4rem 4rem", background: "rgba(255,255,255,0.03)" }}
-              >
-                <span>Pos</span><span>Race</span><span>Pts</span><span>FL</span><span>Inc</span>
-              </div>
-              <div className="overflow-y-auto" style={{ maxHeight: "14rem", overscrollBehavior: "contain" }}>
-                {raceResults.map((r, i) => {
-                  const posColor = r.position !== null && r.position <= 3 ? PODIUM_COLOR[r.position - 1] : "#6b7280";
-                  return (
-                    <motion.div
-                      key={r.id || i}
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ delay: i * 0.04 }}
-                      className="grid gap-2 px-5 py-3 items-center"
-                      style={{ gridTemplateColumns: "3rem 1fr 4rem 4rem 4rem", borderTop: "1px solid rgba(255,255,255,0.04)" }}
-                    >
-                      <div className="font-heading font-black text-sm" style={{ color: posColor }}>P{r.position}</div>
-                      <div>
-                        <div className="text-sm font-bold text-white truncate">{r.races?.name || "—"}</div>
-                        <div className="text-[10px] text-gray-600 truncate">{r.races?.track}</div>
-                      </div>
-                      <div className="font-heading font-bold text-sm text-orange-400">{r.points}</div>
-                      <div>{r.fastest_lap ? <span className="text-[10px] font-bold text-purple-400">⚡</span> : <span className="text-gray-700">—</span>}</div>
-                      <div className="text-xs text-gray-600">{r.incidents ?? 0}</div>
-                    </motion.div>
-                  );
-                })}
-              </div>
-              {raceResults.length > 5 && (
-                <div className="absolute bottom-0 left-0 right-0 h-10 pointer-events-none rounded-b-2xl" style={{ background: "linear-gradient(to bottom, transparent, #0e0e16)" }} />
-              )}
-            </div>
-          </div>
-        )}
-
-        {raceResults.length === 0 && (
-          <div className="text-center py-8 text-gray-700 text-sm">Nog geen race resultaten</div>
-        )}
+        <h3><span className="ad-cut"/>iRacing performance</h3>
+        <div className="ad-panel">
+          {!!driver.irating && <div className="ad-rating">
+            <div className="ad-row">iRating <em style={{color:ir.color}}>{ir.label}</em><b>{driver.irating.toLocaleString()}</b></div>
+            <div className="ad-bar"><i style={{width:`${Math.min(100,driver.irating / 80)}%`,color:ir.color}}/></div>
+            <div className="ad-scale"><span>0</span><span>8000+</span></div>
+          </div>}
+          <div className="ad-bottom">{driver.safety_rating && <span><Shield size={14}/>Safety Rating <b style={{color:safColor}}>{driver.safety_rating}</b></span>}<span><Zap size={13}/>{winRate}% win</span></div>
+        </div>
+        <h3><span className="ad-cut"/>{en ? "Race history" : "Racehistorie"}</h3>
+        {raceResults.length ? <div className="ad-history">
+          <div className="ad-head"><span>Pos</span><span>Race</span><span>Pts</span><span>FL</span><span>Inc</span></div>
+          {raceResults.map((r,i) => <div className="ad-result" key={r.id || i}>
+            <b style={{color:PODIUM_COLOR[(r.position ?? 0)-1] ?? "#b8c5d5"}}>{r.position ? `P${r.position}` : "—"}</b>
+            <div><strong>{r.races?.name || "—"}</strong><p>{r.races?.track}</p></div>
+            <strong>{r.points ?? "—"}<small> PTS</small></strong>
+            <span>{r.fastest_lap ? <><Zap size={13}/><small>{en ? "Fastest lap" : "Snelste ronde"}</small></> : "—"}</span>
+            <span>{r.incidents ?? 0}<small> INC</small></span>
+          </div>)}
+        </div> : <p>{isLoading ? "…" : "Nog geen race resultaten"}</p>}
       </div>
     </div>
   );
 };
-
 export default DriverModal;

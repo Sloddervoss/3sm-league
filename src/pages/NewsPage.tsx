@@ -1,3 +1,4 @@
+import { newsPreview } from "@/lib/newsPreview";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -99,7 +100,7 @@ const NewsCard = ({ post, isMockPreview }: { post: PublicNewsPost; isMockPreview
     <article className="group flex h-full flex-col overflow-hidden rounded-xl border border-border bg-card/95 shadow-lg shadow-black/10 transition-all duration-300 hover:-translate-y-1 hover:border-orange-500/50 hover:shadow-orange-950/20">
       <Link to={path} className="block aspect-[16/9] overflow-hidden bg-secondary/30">
         {post.hero_image_url ? (
-          <img src={post.hero_image_url} alt={post.hero_image_alt || post.title} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" loading="lazy" />
+          <img {...newsPreview(post.hero_image_url, "(min-width: 1280px) 420px, (min-width: 768px) 50vw, 100vw")} alt={post.hero_image_alt || post.title} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" loading="lazy" />
         ) : (
           <div className="flex h-full items-center justify-center"><Newspaper className="h-10 w-10 text-muted-foreground/30" /></div>
         )}
@@ -217,7 +218,7 @@ const NewsPage = () => {
     <div className="min-h-screen bg-background">
       <Navbar />
       <StickyRaceBar />
-      <main className="pt-[108px]">
+      <main className="af af-news pt-[108px]">
         <section className="border-b border-border bg-gradient-to-b from-card/70 to-background py-12">
           <div className="container mx-auto px-4">
             <div className="flex items-center gap-2 mb-2">
@@ -281,7 +282,7 @@ const NewsPage = () => {
                     <div className="h-0.5 bg-gradient-racing" />
                     <div className="grid gap-0 lg:grid-cols-[1.15fr_0.85fr]">
                       <Link to={withMockSuffix(articlePath(featured), isMockPreview)} className="group relative min-h-[260px] overflow-hidden bg-secondary/30 lg:min-h-[430px]">
-                        {featured.hero_image_url ? <img src={featured.hero_image_url} alt={featured.hero_image_alt || featured.title} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" loading="eager" /> : <div className="flex h-full min-h-[260px] items-center justify-center bg-gradient-to-br from-secondary to-background"><Newspaper className="h-16 w-16 text-muted-foreground/30" /></div>}
+                        {featured.hero_image_url ? <img {...newsPreview(featured.hero_image_url, "(min-width: 1024px) 730px, 100vw")} alt={featured.hero_image_alt || featured.title} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" loading="eager" /> : <div className="flex h-full min-h-[260px] items-center justify-center bg-gradient-to-br from-secondary to-background"><Newspaper className="h-16 w-16 text-muted-foreground/30" /></div>}
                         <div className="absolute inset-0 bg-gradient-to-t from-background/75 via-transparent to-transparent" />
                       </Link>
                       <div className="flex flex-col justify-center p-6 md:p-8">

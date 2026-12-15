@@ -36,7 +36,7 @@ const SeasonBanner = ({
     <motion.div
       initial={{ opacity: 0, y: -8 }}
       animate={{ opacity: 1, y: 0 }}
-      className="relative overflow-hidden rounded-2xl mb-6 p-5"
+      className="ac-season relative overflow-hidden rounded-2xl mb-6 p-5"
       style={{
         background: "linear-gradient(135deg, #111118 0%, #0d0d14 100%)",
         border: isRegistered
@@ -69,13 +69,13 @@ const SeasonBanner = ({
 
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-heading font-black text-sm text-white truncate">
+              <span className="font-heading font-black text-lg text-white leading-tight">
                 {leagueName || "Seizoen"}
               </span>
               {season && (
                 <span
                   className="text-[10px] font-bold px-1.5 py-0.5 rounded"
-                  style={{ background: "rgba(255,255,255,0.05)", color: "#6b7280" }}
+                  style={{ background: "rgba(255,255,255,0.05)", color: "#cbd5e1" }}
                 >
                   {season}
                 </span>
@@ -89,7 +89,7 @@ const SeasonBanner = ({
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-3 mt-0.5">
+            <div className="flex flex-wrap items-center gap-3 mt-0.5">
               <span className="text-[11px] text-gray-600">
                 {registrantCount} ingeschreven voor seizoen
               </span>

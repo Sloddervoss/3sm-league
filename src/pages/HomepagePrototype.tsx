@@ -1,8 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Calendar, CheckCircle2, ChevronRight, Clock, Flag, MapPin, Newspaper, Timer, Trophy, UserPlus, Zap } from "lucide-react";
 import Navbar from "@/components/Navbar";
+import "./homepage-polish.css";
 import StickyRaceBar from "@/components/StickyRaceBar";
 import HomeNewsSection from "@/components/HomeNewsSection";
 import Footer from "@/components/Footer";
@@ -52,11 +53,32 @@ type RecapRace = {
 
 const sectionShell = "relative overflow-hidden rounded-[1.65rem] bg-card/58 shadow-2xl shadow-black/18 ring-1 ring-white/[0.055]";
 const orangeGlow = "before:absolute before:inset-0 before:pointer-events-none before:bg-[radial-gradient(ellipse_at_18%_0%,rgba(249,115,22,0.06),transparent_48%)]";
-const smallKicker = "flex items-center gap-2 text-xs font-black uppercase tracking-[0.24em] text-orange-500";
+const smallKicker = "apex-kicker flex items-center gap-2 text-xs font-black uppercase tracking-[0.24em] text-orange-500";
 const container = "container mx-auto px-4 max-w-7xl";
 const podiumColors = ["#facc15", "#94a3b8", "#d97706"];
 
 const driverName = (row: ResultRow) => row.profiles?.iracing_name || row.profiles?.display_name || "Onbekend";
+
+function HomeFeed() {
+  const marker = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!marker.current || !("IntersectionObserver" in window)) {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: "480px 0px" });
+    observer.observe(marker.current);
+    return () => observer.disconnect();
+  }, []);
+  return visible ? <><HomeNewsSection /><RaceRecapRefresh /><StandingsRefresh /></>
+    : <div aria-hidden="true" ref={marker} className="min-h-[65vh]" />;
+}
 
 const HomeHeroRefresh = () => (
   <section className="relative isolate overflow-hidden bg-background">
@@ -64,15 +86,16 @@ const HomeHeroRefresh = () => (
       <picture className="absolute inset-0 block h-full w-full">
         <source srcSet={heroBgMobile} media="(max-width: 640px)" />
         <source srcSet={heroBgDesktop} media="(max-width: 1400px)" />
-        <img src={heroBg} alt="" className="h-full w-full object-cover opacity-95 saturate-110 brightness-110 contrast-105" width="1920" height="1080" />
+        <img src={heroBg} fetchPriority="high" alt="" className="h-full w-full object-cover opacity-95 saturate-110 brightness-110 contrast-105" width="1920" height="1080" />
       </picture>
       <div className="absolute inset-0 bg-gradient-to-r from-background via-background/70 to-background/12" />
       <div className="absolute inset-0 bg-gradient-to-t from-background via-background/10 to-background/5" />
       <div className="absolute inset-0 bg-[radial-gradient(circle_at_78%_24%,rgba(249,115,22,0.14),transparent_32%)]" />
     </div>
+    <div className="apex-livery" aria-hidden="true"><i /><i /><i /></div>
     <div className={`${container} grid min-h-[500px] items-center gap-10 py-12 md:py-16 lg:grid-cols-[1fr_minmax(20rem,25rem)]`}>
       <div>
-        <div className={smallKicker}><span className="h-0.5 w-10 rounded-full bg-orange-500" /> IRACING LEAGUE</div>
+        <div className={smallKicker}><span aria-hidden="true" className="apex-signature"><i /><i /><i /></span> IRACING LEAGUE</div>
         <h1 className="mt-6 font-heading text-5xl font-black uppercase leading-[0.86] tracking-[-0.06em] text-white md:text-7xl">
           3 Stripe<br /><span className="text-orange-500">Motorsport</span>
         </h1>
@@ -119,7 +142,7 @@ const HomeHeroRefresh = () => (
 const NextRaceRefresh = () => {
   const now = useNow();
   const reg = useRegistration();
-  const { data: races = [] } = useQuery({
+  const { data: races = [], isLoading: loadingRaces } = useQuery({
     queryKey: ["races-with-leagues"],
     queryFn: async (): Promise<RaceWithLeagueSummary[]> => {
       const { data } = await supabase.from("races").select("*, leagues(name, car_class, id, season)").order("race_date", { ascending: true });
@@ -128,6 +151,11 @@ const NextRaceRefresh = () => {
   });
 
   const nextRace = [...races].filter((race) => isRaceRegistrationOpen(race, now)).sort((a, b) => new Date(a.race_date).getTime() - new Date(b.race_date).getTime())[0];
+  if (loadingRaces) return (
+    <section aria-hidden="true" className="mx-auto min-h-[600px] max-w-7xl px-4 py-16">
+      <div className="h-[465px] animate-pulse rounded-3xl bg-white/[0.03]" />
+    </section>
+  );
   if (!nextRace) return null;
 
   const trackInfo = getTrackInfo(nextRace.track);
@@ -154,7 +182,7 @@ const NextRaceRefresh = () => {
           <Link to="/calendar/" className="hidden items-center gap-1 text-xs font-bold text-gray-400 transition hover:text-orange-400 sm:flex">Bekijk kalender <ChevronRight className="h-3 w-3" /></Link>
         </div>
 
-        <div className={`${sectionShell} ${orangeGlow} ring-orange-500/[0.075] shadow-orange-950/12`}>
+        <div className={`${sectionShell} ${orangeGlow} race-feature`}>
           <div className="pointer-events-none absolute -top-28 left-1/2 h-80 w-[115%] -translate-x-1/2 rounded-full bg-orange-500/[0.045] blur-[72px]" />
           <div className="relative grid lg:grid-cols-[0.9fr_1.15fr_0.55fr]">
             <div className="relative min-h-[260px] overflow-hidden lg:min-h-full [clip-path:inset(0)]">
@@ -179,13 +207,13 @@ const NextRaceRefresh = () => {
               </div>
               <div className="mt-5 flex flex-wrap gap-2">
                 {sessions.map(([label, dur, color], idx) => (
-                  <span key={label} className="rounded-xl border px-3 py-1.5 text-xs font-bold" style={{ borderColor: `${color}40`, background: `${color}18`, color: idx === 2 ? '#f97316' : '#cbd5e1' }}>{label} • {dur}</span>
+                  <span key={label} className="apex-session rounded-xl border px-3 py-1.5 text-xs font-bold" style={{ borderColor: `${color}40`, background: `${color}18`, color: idx === 2 ? '#f97316' : '#cbd5e1' }}>{label} • {dur}</span>
                 ))}
               </div>
               <div className="mt-7 flex flex-wrap items-end justify-between gap-4 border-t border-white/10 pt-6">
                 <div>
                   <div className="mb-1 flex items-center gap-1.5 text-[10px] font-black uppercase tracking-[0.16em] text-gray-200"><Timer className="h-3 w-3 text-orange-400" /> Tot start</div>
-                  <div className="rounded-2xl border border-orange-500/25 bg-orange-500/[0.08] px-4 py-2 font-heading text-3xl font-black tabular-nums text-orange-400 shadow-[0_0_30px_rgba(249,115,22,0.16)]">{countdown}</div>
+                  <div className="apex-clock rounded-2xl border border-orange-500/25 bg-orange-500/[0.08] px-4 py-2 font-heading text-3xl font-black tabular-nums text-orange-400 shadow-[0_0_30px_rgba(249,115,22,0.16)]">{countdown}</div>
                 </div>
                 <div className="flex items-center gap-3">
                   {(isRegistered || isRegisteredViaSeason) && (
@@ -201,7 +229,7 @@ const NextRaceRefresh = () => {
               </div>
             </div>
 
-            <div className="relative hidden self-center place-items-center overflow-hidden p-8 lg:grid">
+            <div className="apex-map relative hidden self-center place-items-center overflow-hidden p-8 lg:grid">
               <div className="absolute left-0 top-0 h-full w-px bg-gradient-to-b from-transparent via-white/[0.07] to-transparent" />
               <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_30%_50%,rgba(249,115,22,0.04),transparent_60%)]" />
               <TrackMap
@@ -210,7 +238,7 @@ const NextRaceRefresh = () => {
                 className="max-h-60 max-w-full object-contain"
                 style={{ opacity: 0.95 }}
                 fallbackStyle={{ opacity: 0.75, filter: "invert(1)" }}
-                loading="eager"
+                loading="lazy"
                 fallback={<Flag className="h-28 w-28 text-white/10" />}
               />
             </div>
@@ -330,7 +358,7 @@ const StandingsRefresh = () => {
                   to="/standings/"
                   key={driver.user_id}
                   className="group grid grid-cols-[42px_1fr_56px_86px] items-center gap-3 px-5 py-3 transition hover:bg-white/[0.04]"
-                  style={isPodium ? { background: `linear-gradient(90deg, ${color}12, transparent 42%)` } : undefined}
+                  style={isPodium ? { background: `linear-gradient(90deg, ${color}22, ${color}09 23%, transparent 52%)` } : undefined}
                 >
                   <div
                     className="grid h-9 w-9 place-items-center rounded-xl border font-heading font-black"
@@ -374,15 +402,13 @@ const HomepagePrototype = () => {
   }, [language]);
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="racing-home min-h-screen bg-background">
       <Navbar />
       <StickyRaceBar />
       <main className="relative overflow-hidden pt-36 md:pt-[108px] bg-[radial-gradient(circle_at_50%_38%,rgba(249,115,22,0.045),transparent_28%),linear-gradient(180deg,hsl(220,20%,7%)_0%,hsl(220,20%,7%)_100%)]">
         <HomeHeroRefresh />
         <NextRaceRefresh />
-        <HomeNewsSection />
-        <RaceRecapRefresh />
-        <StandingsRefresh />
+        <HomeFeed />
       </main>
       <Footer />
     </div>

@@ -1,0 +1,162 @@
+/* Apex — three cuts, warm highlights, cool shadows. */
+:root {
+  --cuts: linear-gradient(90deg,#ff620a 0 25%,transparent 25% 37.5%,#ff8831 37.5% 62.5%,transparent 62.5% 75%,#ffd1a0 75%);
+  --weave: repeating-linear-gradient(128deg,#ffffff06 0 1px,transparent 1px 5px),repeating-linear-gradient(52deg,#00000010 0 2px,transparent 2px 6px);
+}
+nav.fixed.top-0 {
+  background: linear-gradient(180deg,#161b24e8,#080b11e8);
+  backdrop-filter: blur(20px) saturate(135%);
+  box-shadow: inset 0 -1px #ffffff08, 0 6px 26px #0003;
+}
+nav.fixed a { transition: color .18s, background-color .18s, box-shadow .22s; }
+nav.fixed a.apex-active { background-image: linear-gradient(0deg,#ff741520,transparent); }
+nav.fixed a.apex-active span.bg-orange-500 { background: linear-gradient(90deg,#ff5305,#ffad55); }
+main:not([data-no-translate]) :is(h1.font-heading,h2.font-heading.uppercase,.race-feature h3,.calendar-feature h2) {
+  letter-spacing: -.033em;
+  font-style: oblique 10deg;
+  text-shadow: 0 3px 20px #0004;
+}
+main:not([data-no-translate]) :is(h1.font-heading,.racing-home h2.uppercase) { overflow-wrap: anywhere; }
+main:not([data-no-translate]) :is(.font-heading,time,.tabular-nums),.fixed.top-16 { font-variant-numeric: tabular-nums lining-nums; }
+.racing-home main .isolate h1.font-heading { letter-spacing: -.048em; text-shadow: 0 4px 24px #06091166; }
+.racing-home main .isolate h1 span { color: #ff7b21; text-shadow: 0 4px 32px #ff650a26; }
+.racing-home .apex-kicker > span:first-child,
+.racing-home .apex-kicker:has(> svg)::before,
+main:not([data-no-translate]) h1.font-heading:not(.racing-home h1,.af-auth h1)::before {
+  content: ''; display: inline-block; flex: none; width: 1.65rem; height: .86rem;
+  border-radius: 0; transform: skewX(-23deg); background: var(--cuts);
+}
+.racing-home .apex-kicker > svg { display: none; }
+main:not([data-no-translate]) h1.font-heading:not(.racing-home h1,.af-auth h1)::before {
+  width: .66em; height: .48em; margin-right: .34em; vertical-align: .08em;
+}
+.racing-home main .isolate picture img { filter: brightness(1.37) contrast(1.14) saturate(1.06); }
+.racing-home main .isolate picture + div {
+  background: linear-gradient(90deg,#070b13f7,#081123ac 34%,#13264315 73%),radial-gradient(ellipse at 68% 50%,transparent 35%,#04080ebb 98%);
+}
+/* Full circuit mark behind the content, clear of the separate desktop track map. */
+.apex-circuit-watermark {
+  position: absolute; pointer-events: none; width: 88%; height: 68%;
+  top: 14%; right: 6%; object-fit: contain; opacity: .46;
+  filter: drop-shadow(0 0 24px #fa4b1530);
+}
+.calendar-feature:has(.apex-circuit-watermark) .flex-1 > .text-gray-400 {
+  color: #e0e5ed; text-shadow: 0 1px 3px #07080f, 0 0 8px #07080f;
+}
+@media (max-width: 767px) {
+  .apex-circuit-watermark { top: 6%; opacity: .38; }
+}
+@media (min-width: 768px) {
+  .apex-circuit-watermark { width: 40%; right: 25%; height: 84%; top: 8%; opacity: .62; }
+}
+main .calendar-round img[src$="/nurburgring-nordschleife.webp"],
+.racing-home main .race-feature img[src$="/nurburgring-nordschleife.webp"] {
+  object-fit: contain; object-position: center; scale: none; padding: 8%;
+}
+.apex-livery {
+  position: absolute; inset: 0; z-index: -1; pointer-events: none; overflow: hidden;
+  mask-image: linear-gradient(#000,transparent 92%);
+}
+.apex-livery i {
+  position: absolute; top: 0; left: 60%; height: 100%; width: 5%;
+  transform: skewX(-23deg); background: #ff73151c;
+}
+.apex-livery i:nth-child(2) { left: 66%; background: #ff9b451f; }
+.apex-livery i:nth-child(3) { left: 72%; background: #ffca811c; }
+.racing-home main .apex-kicker > .apex-signature {
+  display: flex; justify-content: space-between; background: none;
+}
+.apex-signature i { width: 25%; background: #ff620a; }
+.apex-signature i:nth-child(2) { background: #ff8831; }
+.apex-signature i:nth-child(3) { background: #ffd1a0; }
+@media (prefers-reduced-motion: no-preference) {
+  .apex-livery i { animation: livery-in 1.28s cubic-bezier(.16,.78,.22,1) .14s backwards; }
+  .apex-signature i { animation: signature-in .66s cubic-bezier(.16,.78,.22,1) .14s backwards; }
+  :is(.apex-livery,.apex-signature) i:nth-child(2) { animation-delay: .27s; }
+  :is(.apex-livery,.apex-signature) i:nth-child(3) { animation-delay: .40s; }
+  .apex-signature i, .apex-livery i { position: relative; overflow: hidden; }
+  .apex-livery i { position: absolute; }
+  :is(.apex-livery,.apex-signature) i::after {
+    content: ''; position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(0deg,transparent 5%,#ffb05a20 45%,#ffdc9b33 55%,transparent 95%);
+    animation: apex-glint 6s ease-in-out 2s infinite backwards;
+  }
+  .apex-signature i::after { background: linear-gradient(transparent,#fff9,transparent); }
+  :is(.apex-livery,.apex-signature) i:nth-child(2)::after { animation-delay: 2.2s; }
+  :is(.apex-livery,.apex-signature) i:nth-child(3)::after { animation-delay: 2.4s; }
+  @keyframes apex-glint {
+    0% { transform: translateY(-100%); }
+    38%,100% { transform: translateY(100%); }
+  }
+  @keyframes livery-in {
+    from { opacity: 0; transform: skewX(-23deg) translateY(-100%); }
+    57% { opacity: 1; background-color: #ff923d4a; }
+    to { transform: skewX(-23deg) translateY(0); }
+  }
+  @keyframes signature-in {
+    from { opacity: 0; transform: translateY(-10px); }
+    60% { filter: drop-shadow(0 0 5px #ff8529); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
+.racing-home main .isolate .shadow-2xl {
+  background: linear-gradient(119deg,#252d39d6,#0b1019d9);
+  backdrop-filter: blur(16px) saturate(120%);
+  box-shadow: inset 0 1px #ffffff29,0 0 0 1px #ffead624,0 18px 42px #0006;
+}
+.racing-home main .race-feature {
+  background: radial-gradient(ellipse at 55% -20%,#ff804722,transparent 60%),linear-gradient(115deg,#1d2431,#10151f 78%);
+  box-shadow: inset 0 1px #ffac6944,0 0 0 1px #ff892c38,0 -10px 60px -22px #ff710e55,0 24px 44px -12px #0009;
+}
+.apex-map { background-image: var(--weave); mask-image: linear-gradient(90deg,transparent,#000 14%); }
+.apex-map > :last-child { filter: drop-shadow(0 0 6px #ff731250) drop-shadow(0 0 18px #ffa65a4a); }
+.racing-home main .apex-clock {
+  background: linear-gradient(175deg,#181a1f,#090d13 72%); color: #ffa359;
+  border-color: #fc823954; box-shadow: inset 0 3px 8px #0008,0 1px #ffffff18,0 4px 24px #f9731617;
+  text-shadow: 0 0 12px #ff660c55; letter-spacing: .015em;
+}
+.apex-session { box-shadow: inset 2px 0 currentColor; }
+.calendar-feature,.calendar-round,.competitor-card { position: relative; isolation: isolate; }
+.calendar-feature::before,.race-feature .relative.min-h-\[260px\]::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse at 70% 22%,#ff9a4026,transparent 55%),linear-gradient(145deg,#193a5a36,transparent 65%,#0306106b);
+}
+.calendar-feature::before { z-index: 1; mix-blend-mode: soft-light; }
+main .calendar-feature img.object-cover { filter: brightness(1.64) contrast(1.14) saturate(.95) !important; }
+main .calendar-round img.object-cover,main article.rounded-xl img.object-cover,.racing-home main a img.object-cover { filter: brightness(1.08) contrast(1.12) saturate(.97); }
+main .apex-medal { position: relative; isolation: isolate; overflow: hidden; }
+.apex-medal::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: repeating-linear-gradient(176deg,#ffffff06 0 1px,transparent 1px 3px),linear-gradient(115deg,transparent 10%,#ffffff11 38%,transparent 62%,#0002);
+}
+main .competitor-card { box-shadow: inset 0 1px #ffffff0f,0 12px 26px -16px #000b; font-variant-numeric: tabular-nums; }
+[data-apex-logo] { filter: drop-shadow(0 5px 8px #000a) drop-shadow(0 0 18px #ffffff12); }
+main .competitor-card .font-heading.pointer-events-none { right: .15em; letter-spacing: -.05em; }
+main .competitor-card h3 { letter-spacing: -.02em; }
+.racing-home main :is(.shadow-2xl:not(.race-feature,.isolate *)) { box-shadow: 0 0 0 1px #ffffff10,0 14px 36px -17px #0008; }
+footer.bg-racing-dark { background-image: radial-gradient(ellipse at 18% 0%,#ff7b1314,transparent 58%),linear-gradient(110deg,#0d1017,#080b11); }
+main:not([data-no-translate]) h1.font-heading:has(> .bg-clip-text) {
+  font-size: clamp(2.5rem, 7.4vw, 5.85rem);
+  overflow-wrap: normal;
+  text-shadow: none;
+}
+main:not([data-no-translate]) h1.font-heading:has(> .bg-clip-text)::before { display: none; }
+@media (max-width: 640px) {
+  .racing-home main .isolate picture + div { background: linear-gradient(90deg,#080c16ec,#0b112386),linear-gradient(0deg,#080b10b0,transparent 68%); }
+  main:not([data-no-translate]) h1.font-heading:not(.racing-home h1,.af-auth h1)::before { display:none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .apex-live { animation: apex-pulse 1.9s ease-in-out infinite; }
+  @keyframes apex-pulse { 50% { opacity: .58; transform: scale(.85); } }
+  main :is(a.bg-gradient-racing,a.bg-orange-500,button.bg-gradient-racing,button.bg-orange-500) { transition: scale .14s,filter .2s,box-shadow .22s; }
+  main :is(a.bg-gradient-racing,a.bg-orange-500,button.bg-gradient-racing,button.bg-orange-500):active { scale: .975; }
+  @media (hover:hover) {
+    :is(.competitor-card,.calendar-round)::after {
+      content:''; pointer-events:none; position:absolute; inset:0; transform:translateX(-110%);
+      background:linear-gradient(114deg,transparent 26%,#ffffff0d 48%,transparent 70%);
+    }
+    :is(.competitor-card,.calendar-round):hover::after { transform:translateX(110%); transition: transform .68s ease-out; }
+    :is(.calendar-round,.calendar-feature) img.object-cover, [data-apex-logo] { transition: scale .55s cubic-bezier(.2,.7,.2,1); }
+    :is(.calendar-round,.calendar-feature):hover img.object-cover,.competitor-card:hover [data-apex-logo] { scale: 1.035; }
+  }
+}

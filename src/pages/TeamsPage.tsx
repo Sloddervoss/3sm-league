@@ -74,12 +74,12 @@ const TeamsPage = () => {
   const [selectedTeam, setSelectedTeam] = useState<TeamWithStats | null>(null);
   const { data: teams = [], isLoading } = useTeams();
 
-  const { data: memberships = [] } = useQuery({
+  const { data: memberships = [], isLoading: loadingMembers } = useQuery({
     queryKey: ["team-memberships-with-profiles"],
     queryFn: loadTeamMemberships,
   });
 
-  const { data: results = [] } = useQuery({
+  const { data: results = [], isLoading: loadingPoints } = useQuery({
     queryKey: ["team-results"],
     queryFn: async (): Promise<TeamResult[]> => {
       const { data, error } = await supabase.from("race_results").select("user_id, position, points");
@@ -126,7 +126,7 @@ const TeamsPage = () => {
     <div className="min-h-screen" style={{ background: "#08080f" }}>
       <Navbar />
       <StickyRaceBar />
-      <main className="pt-[108px]">
+      <main className="af af-teams pt-[108px]">
         <div className="container mx-auto px-4 max-w-7xl py-12">
 
           {/* Header */}
@@ -138,10 +138,10 @@ const TeamsPage = () => {
             <h1 className="font-heading font-black text-4xl md:text-5xl text-white leading-none">TEAMS</h1>
           </div>
 
-          {isLoading ? (
+          {isLoading || loadingMembers || loadingPoints ? (
             <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
               {[1,2,3,4].map((i) => (
-                <div key={i} className="h-72 rounded-2xl animate-pulse" style={{ background: "rgba(255,255,255,0.03)" }} />
+                <div key={i} className="h-[480px] rounded-2xl animate-pulse" style={{ background: "rgba(255,255,255,0.03)" }} />
               ))}
             </div>
           ) : !sortedTeams.length ? (

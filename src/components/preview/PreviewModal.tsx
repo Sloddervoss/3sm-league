@@ -1,7 +1,7 @@
 /**
  * PreviewModal — herbruikbare modal shell voor preview pagina's
  */
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { X } from "lucide-react";
 import { useEffect, useRef } from "react";
 
@@ -15,6 +15,7 @@ interface Props {
 }
 
 const PreviewModal = ({ open, onClose, children, maxWidth = "900px", ariaLabel = "Voorbeeldvenster", closeLabel = "Sluit venster" }: Props) => {
+  const reduceMotion = useReducedMotion();
   const dialogRef = useRef<HTMLDivElement>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -83,10 +84,10 @@ const PreviewModal = ({ open, onClose, children, maxWidth = "900px", ariaLabel =
           {/* Modal panel */}
           <motion.div
             key="panel"
-            initial={{ opacity: 0, y: 60, scale: 0.97 }}
+            initial={{ opacity: 0, y: reduceMotion ? 0 : 18, scale: reduceMotion ? 1 : 0.985 }}
             animate={{ opacity: 1, y: 0,  scale: 1 }}
-            exit={{ opacity: 0, y: 40,  scale: 0.97 }}
-            transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+            exit={{ opacity: 0, y: reduceMotion ? 0 : 12, scale: reduceMotion ? 1 : 0.985 }}
+            transition={{ duration: reduceMotion ? 0 : 0.24, ease: [0.22, 1, 0.36, 1] }}
             className="fixed inset-x-0 bottom-0 md:inset-0 md:flex md:items-center md:justify-center z-50 px-0 md:px-4"
             style={{ pointerEvents: "none" }}
           >

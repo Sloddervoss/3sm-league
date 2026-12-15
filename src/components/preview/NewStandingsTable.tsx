@@ -74,13 +74,16 @@ const NewStandingsTable = ({ standings, leagueName, onSelectDriver, variant = "c
                 whileInView={{ opacity: 1, y: 0 }}
                 viewport={{ once: true }}
                 transition={{ delay: visualIdx * 0.1 }}
-                className={`rounded-2xl text-center ${isPage ? "p-5" : "p-4"} ${isCenter ? (isPage ? "pb-8 pt-7" : "pb-6 pt-6") : "pt-4 pb-4"}`}
+                data-place={rank}
+                className={`apex-medal rounded-2xl text-center ${isPage ? "p-5" : "p-4"} ${isCenter ? (isPage ? "pb-8 pt-7" : "pb-6 pt-6") : "pt-4 pb-4"}`}
                 style={{
-                  background: p.bg,
+                  background: `linear-gradient(125deg, ${p.color}1e, transparent 46%, ${p.color}09), ${p.bg}`,
                   border: `1px solid ${p.border}`,
                   boxShadow: isCenter ? `0 8px 32px ${p.shadow}` : "none",
                 }}
               >
+                <span className="af-place" aria-hidden="true" style={{ color: p.color }}>P{rank}</span>
+                <span className="af-rail" aria-hidden="true" style={{ backgroundColor: driver.team?.color || p.color }} />
                 {/* Rank icon */}
                 <div
                   className={`mx-auto mb-3 flex items-center justify-center rounded-full font-heading font-black ${isCenter ? "w-12 h-12 text-lg" : "w-9 h-9 text-sm"}`}
@@ -133,7 +136,7 @@ const NewStandingsTable = ({ standings, leagueName, onSelectDriver, variant = "c
       {/* Full table */}
       {rest.length > 0 && (
         <div
-          className="rounded-[1.65rem] overflow-x-auto shadow-2xl shadow-black/18 ring-1 ring-white/[0.055]"
+          className="af-timing rounded-[1.65rem] overflow-x-auto shadow-2xl shadow-black/18 ring-1 ring-white/[0.055]"
           style={{ background: "rgba(255,255,255,0.035)" }}
         >
           {/* Header */}

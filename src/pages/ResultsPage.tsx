@@ -1,3 +1,4 @@
+import { ApexCircuit } from "@/components/preview/ApexCircuit";
 import Navbar from "@/components/Navbar";
 import StickyRaceBar from "@/components/StickyRaceBar";
 import Footer from "@/components/Footer";
@@ -346,7 +347,7 @@ const ResultsPage = () => {
     <div className="min-h-screen bg-[#080a0f] text-white">
       <Navbar />
       <StickyRaceBar />
-      <main className="relative overflow-hidden pt-[108px] [background-image:radial-gradient(circle_at_50%_16%,rgba(249,115,22,0.055),transparent_27%),linear-gradient(180deg,#080a0f_0%,#0b0e14_46%,#080a0f_100%)]">
+      <main className="af af-results relative overflow-hidden pt-[108px] [background-image:radial-gradient(circle_at_50%_16%,rgba(249,115,22,0.055),transparent_27%),linear-gradient(180deg,#080a0f_0%,#0b0e14_46%,#080a0f_100%)]">
         <section className="relative border-b border-white/[0.06] py-10 before:absolute before:inset-0 before:bg-[linear-gradient(rgba(255,255,255,0.022)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.022)_1px,transparent_1px)] before:bg-[size:44px_44px] before:[mask-image:linear-gradient(to_bottom,black,transparent_92%)] before:content-[''] sm:py-8">
           <div className="container relative mx-auto max-w-7xl px-4">
             <div className="mb-3 flex items-center gap-3 text-[10px] font-black uppercase tracking-[0.26em] text-orange-400 sm:text-xs">
@@ -383,7 +384,8 @@ const ResultsPage = () => {
                     <div className="h-0.5" style={{ background: "linear-gradient(90deg, transparent, #f97316, transparent)" }} />
 
                     {/* Race meta */}
-                    <div className="flex flex-wrap items-center gap-3 border-b border-white/[0.07] bg-black/10 px-5 py-5 sm:px-7">
+                    <div className="af-gridhead flex flex-wrap items-center gap-3 border-b border-white/[0.07] bg-black/10 px-5 py-5 sm:px-7">
+                      <ApexCircuit track={latestRace.track} />
                       <div className="flex items-center gap-2">
                         {latestRace.round != null && (
                           <span className="font-heading text-sm font-black text-gray-400">
@@ -420,7 +422,7 @@ const ResultsPage = () => {
                             return (
                               <div
                                 key={r.user_id}
-                                className="flex items-center gap-3 rounded-xl px-4 py-3"
+                                data-finish={i + 1} className="flex items-center gap-3 rounded-xl px-4 py-3"
                                 style={{ background: c.bg, border: `1px solid ${c.border}` }}
                               >
                                 <div
@@ -570,7 +572,7 @@ const ResultsPage = () => {
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
                       transition={{ delay: i * 0.04 }}
-                      className={`relative overflow-hidden rounded-[1.4rem] bg-gradient-to-r from-white/[0.04] to-white/[0.018] shadow-lg shadow-black/15 ring-1 ring-white/[0.075] transition before:absolute before:bottom-4 before:left-0 before:top-4 before:w-0.5 before:rounded-full before:bg-gradient-to-b before:from-orange-400 before:to-red-500 before:opacity-45 before:content-[''] hover:from-white/[0.055] hover:to-white/[0.025] hover:ring-orange-400/25 hover:before:opacity-100${i === 0 ? " scroll-mt-[120px]" : ""}`}
+                      className={`af-ticket relative overflow-hidden rounded-[1.4rem] bg-gradient-to-r from-white/[0.04] to-white/[0.018] shadow-lg shadow-black/15 ring-1 ring-white/[0.075] transition before:absolute before:bottom-4 before:left-0 before:top-4 before:w-0.5 before:rounded-full before:bg-gradient-to-b before:from-orange-400 before:to-red-500 before:opacity-45 before:content-[''] hover:from-white/[0.055] hover:to-white/[0.025] hover:ring-orange-400/25 hover:before:opacity-100${i === 0 ? " scroll-mt-[120px]" : ""}`}
                     >
                       <button
                         onClick={() => toggleArchiveRace(race.id)}

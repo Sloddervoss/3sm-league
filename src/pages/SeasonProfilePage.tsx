@@ -115,7 +115,7 @@ const SeasonProfilePage = () => {
     <div className="min-h-screen bg-background">
       <Navbar />
       <StickyRaceBar />
-      <main className="pt-[108px] bg-[radial-gradient(circle_at_50%_38%,rgba(249,115,22,0.045),transparent_28%),linear-gradient(180deg,hsl(220,20%,7%)_0%,hsl(220,20%,7%)_100%)]">
+      <main className="af af-seasonprofile pt-[108px] bg-[radial-gradient(circle_at_50%_38%,rgba(249,115,22,0.045),transparent_28%),linear-gradient(180deg,hsl(220,20%,7%)_0%,hsl(220,20%,7%)_100%)]">
         <div className="container mx-auto max-w-5xl px-4 py-12">
           <Link to="/seasons" className="mb-6 inline-flex items-center gap-2 text-xs font-bold text-gray-500 transition-colors hover:text-orange-500">
             <ArrowLeft className="h-3.5 w-3.5" /> Alle seizoenen
@@ -162,7 +162,7 @@ const SeasonProfilePage = () => {
                       const winner = (race.race_results || []).find((result) => result.position === 1);
                       const profile = winner?.user_id ? profiles.find((candidate) => candidate.user_id === winner.user_id) : null;
                       return (
-                        <li key={race.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/[0.03] px-4 py-3 ring-1 ring-white/[0.06]">
+                        <li key={race.id} className="af-ticket flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/[0.03] px-4 py-3 ring-1 ring-white/[0.06]">
                           <Link to={`/results/${race.id}`} className="flex items-center gap-3 text-sm text-white transition-colors hover:text-orange-500">
                             <CalendarDays className="h-4 w-4 text-orange-500" />
                             <span className="font-medium">{race.name || "Race"}</span>

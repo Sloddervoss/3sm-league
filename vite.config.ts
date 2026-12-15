@@ -38,6 +38,18 @@ export default defineConfig({
   plugins: [
     dropColorMixFallback(),
     react(),
+    // Fetch the application shell in parallel, without executing it before auth bootstrap.
+    {
+      name: "apex-shell-preload",
+      apply: "build",
+      transformIndexHtml(html, { bundle }) {
+        const links = Object.keys(bundle ?? {})
+          .filter(file => /^assets\/(App|data-vendor|ui-vendor)-[\w-]+\.js$/.test(file))
+          .filter(file => !html.includes(`href="/${file}"`))
+          .map(file => `<link rel="modulepreload" crossorigin href="/${file}">`);
+        return html.replace("</head>", `${links.join("\n")}\n</head>`);
+      },
+    } satisfies Plugin,
     // Non-render-blocking CSS: ~950ms besparing op mobiel
     {
       name: "non-blocking-css",

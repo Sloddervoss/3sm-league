@@ -1,3 +1,7 @@
+import { CalendarClock } from "./CalendarClock";
+import { CalendarFlag } from "./CalendarFlag";
+import { useLanguage } from "@/i18n/useLanguage";
+import { Link } from "react-router-dom";
 /**
  * RaceModal — race detail in popup
  */
@@ -98,6 +102,9 @@ interface Props {
 
 const RaceModal = ({ race, registration }: Props) => {
   const now = useNow();
+  const en = useLanguage().language === "en";
+  const [circuit, ...layout] = race.track.split(" - ");
+  const countdown = isRaceRegistrationOpen(race, now) ? formatCountdown(race.race_date, now) : null;
   const [showPassword, setShowPassword] = useState(false);
   const lobbyToastShown = useRef(false);
 
@@ -182,12 +189,12 @@ const RaceModal = ({ race, registration }: Props) => {
   const trackInfo  = getTrackInfo(race.track);
   const trackPhoto = getTrackPhoto(race.track);
   const raceDate   = new Date(race.race_date);
-  const dateStr    = raceDate.toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long", timeZone: "Europe/Amsterdam" });
+  const dateStr    = raceDate.toLocaleDateString(en ? "en-GB" : "nl-NL", { weekday: "long", day: "numeric", month: "long", timeZone: "Europe/Amsterdam" });
   const timeStr    = raceDate.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" });
 
   const sessions = [
-    race.practice_duration   && { label: "Training",   dur: race.practice_duration,   color: "#3b82f6", bg: "rgba(59,130,246,0.12)" },
-    race.qualifying_duration && { label: "Kwalificatie",  dur: race.qualifying_duration,  color: "#eab308", bg: "rgba(234,179,8,0.12)" },
+    race.practice_duration   && { label: "Practice",   dur: race.practice_duration,   color: "#3b82f6", bg: "rgba(59,130,246,0.12)" },
+    race.qualifying_duration && { label: "Qualifying",  dur: race.qualifying_duration,  color: "#eab308", bg: "rgba(234,179,8,0.12)" },
     race.race_duration       && { label: "Race",        dur: race.race_duration,        color: "#f97316", bg: "rgba(249,115,22,0.12)" },
   ].filter((session): session is Session => Boolean(session));
 
@@ -302,75 +309,33 @@ const RaceModal = ({ race, registration }: Props) => {
   };
 
   return (
-    <div>
-      {/* Hero met track foto */}
-      <div className="relative overflow-hidden" style={{ minHeight: 220 }}>
-        <img
-          src={trackPhoto}
-          alt=""
-          className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
-          style={{ opacity: 0.8, filter: "saturate(0.95) brightness(1.5)", objectPosition: "center right" }}
-        />
-        <TrackMap
-          track={race.track}
-          trackId={race.iracing_track_id}
-          className="absolute right-6 top-1/2 -translate-y-1/2 w-48 h-48 object-contain select-none pointer-events-none hidden md:block"
-          style={{ opacity: 0.9 }}
-          fallbackStyle={{ opacity: 0.55, filter: "invert(1) brightness(3)" }}
-        />
-        <div className="absolute inset-0" style={{ background: "linear-gradient(90deg, rgba(14,14,22,0.95) 0%, rgba(14,14,22,0.7) 55%, rgba(14,14,22,0.3) 100%)" }} />
-        <div className="absolute inset-0" style={{ background: "linear-gradient(to top, rgba(14,14,22,1) 0%, transparent 50%)" }} />
-        <div className="absolute top-0 left-0 right-0 h-0.5" style={{ background: "linear-gradient(90deg, #f97316, transparent)" }} />
-
-        <div className="relative px-8 pt-8 pb-6">
-          <div className="flex items-center gap-3 mb-3">
-            <span className="text-xs font-bold px-2.5 py-1 rounded-full" style={{ background: statusBg, color: statusColor }}>
-              {statusLabel}
-            </span>
-            {race.leagues && <span className="text-xs text-gray-500">{race.leagues.name}</span>}
+    <div className="ac-detail">
+      <div className="ac-hero">
+        <img src={trackPhoto} alt="" className={trackPhoto.endsWith("nurburgring-nordschleife.webp") ? "ac-mark" : "ac-scene"} />
+        <div className="ac-track"><TrackMap track={race.track} trackId={race.iracing_track_id} className="w-full h-full object-contain" fallbackStyle={{ filter: "invert(1)" }} /></div>
+        <div className="ac-intro">
+          <div className="ac-row ac-eyebrow"><i /><span style={{color:statusColor}}>{statusLabel}</span><b style={{background:statusBg}}>{race.name}</b></div>
+          {race.leagues && <p className="ac-league">{race.leagues.name}</p>}
+          <h2>{circuit}</h2>
+          <p className="ac-row ac-location"><MapPin size={15}/>{layout.join(" - ")} {trackInfo && <span><CalendarFlag flag={trackInfo.flag} /> {trackInfo.country}</span>}</p>
+          <div className="ac-row ac-start"><Clock size={16}/>{dateStr}<strong>{timeStr}</strong></div>
+        </div>
+        <div className="ac-data">
+          {countdown && <CalendarClock countdown={countdown} />}
+          <div className="ac-row ac-conditions">
+            {race.weather && <span><CloudSun size={15}/>{race.weather}</span>}
+            {race.setup && <span><Gauge size={15}/>{race.setup}</span>}
+            {registrants.length > 0 && <span><Users size={15}/>{registrants.length} {en ? "drivers" : "deelnemers"}</span>}
           </div>
-
-          <h2 className="font-heading font-black text-3xl md:text-4xl text-white leading-none mb-3">
-            {race.name}
-          </h2>
-
-          <div className="flex items-center gap-2 mb-4 text-gray-400">
-            <MapPin className="w-4 h-4 text-orange-500 shrink-0" />
-            <span className="font-medium">{race.track}</span>
-            {trackInfo?.country && <span className="text-gray-600">· {trackInfo.country}</span>}
-          </div>
-
-          <div className="flex flex-wrap gap-x-5 gap-y-2 mb-4 text-sm text-gray-500">
-            <div className="flex items-center gap-2">
-              <Clock className="w-4 h-4" />
-              <span>{dateStr}</span>
-              <span className="font-bold text-orange-400 px-2 py-0.5 rounded text-xs" style={{ background: "rgba(249,115,22,0.08)" }}>{timeStr}</span>
-            </div>
-            {race.weather && <div className="flex items-center gap-1.5"><CloudSun className="w-4 h-4" />{race.weather}</div>}
-            {race.setup   && <div className="flex items-center gap-1.5"><Gauge className="w-4 h-4" />{race.setup}</div>}
-            {registrants.length > 0 && <div className="flex items-center gap-1.5"><Users className="w-4 h-4" />{registrants.length} deelnemers</div>}
-          </div>
-
-          {sessions.length > 0 && (
-            <div className="flex gap-2 flex-wrap">
-              {sessions.map((s) => (
-                <span key={s.label} className="text-xs font-bold px-3 py-1.5 rounded-lg" style={{ background: s.bg, color: s.color, border: `1px solid ${s.color}25` }}>
-                  {s.label} · {s.dur}
-                </span>
-              ))}
-            </div>
-          )}
-
+        </div>
+        {sessions.length > 0 && <div className="ac-line">{sessions.map(s => <div key={s.label} style={{borderColor:s.color}}><span>{s.label}</span><b>{s.dur}</b></div>)}</div>}
+        <div className="ac-entry">
           {/* Details / inschrijven / lobby */}
           {registration && isRaceRegistrationOpen(race, now) && (
             <div className="mt-5 pt-5 flex flex-col lg:flex-row lg:items-start gap-4" style={{ borderTop: "1px solid rgba(255,255,255,0.07)" }}>
               <div className="flex-1 min-w-0">
               {!registration.isAuthenticated ? (
-                <div className="flex items-center gap-2 text-sm text-yellow-500/80 px-4 py-2.5 rounded-xl w-fit"
-                  style={{ background: "rgba(234,179,8,0.08)", border: "1px solid rgba(234,179,8,0.15)" }}>
-                  <AlertCircle className="w-4 h-4" />
-                  Log eerst in om je in te schrijven
-                </div>
+                <Link to="/auth" className="ac-login"><LogIn size={16}/><span>Log eerst in om je in te schrijven</span></Link>
               ) : !registration.profileComplete ? (
                 <div className="flex items-center gap-2 text-sm text-yellow-500/80 px-4 py-2.5 rounded-xl w-fit"
                   style={{ background: "rgba(234,179,8,0.08)", border: "1px solid rgba(234,179,8,0.15)" }}>
@@ -425,7 +390,7 @@ const RaceModal = ({ race, registration }: Props) => {
       </div>
 
       {/* Content */}
-      <div className="px-8 pb-8">
+      <div className="ac-grid-list">
 
         {/* ── COMPLETED: summary stats + uitslag ── */}
         {showResults && (
@@ -509,7 +474,7 @@ const RaceModal = ({ race, registration }: Props) => {
             </div>
 
             {registrants.length > 0 ? (
-              <div className="rounded-2xl overflow-hidden relative" style={{ border: "1px solid rgba(255,255,255,0.06)" }}>
+              <div className="ac-entrants rounded-2xl overflow-hidden relative" style={{ border: "1px solid rgba(255,255,255,0.06)" }}>
                 <div className="overflow-y-auto" style={{ maxHeight: "20rem", overscrollBehavior: "contain" }}>
                 {registrants.map((r, i) => {
                   const team = teams.find((t) => t.id === r.team_id);
@@ -526,7 +491,7 @@ const RaceModal = ({ race, registration }: Props) => {
                         <div className="absolute left-0 top-0 bottom-0 w-0.5" style={{ background: team.color, boxShadow: `2px 0 6px ${team.color}50` }} />
                       )}
                       <div
-                        className="flex items-center gap-3 pl-5 pr-5 py-3"
+                        className="flex items-center gap-3 px-3 py-2"
                         style={{
                           background: team?.color
                             ? `linear-gradient(90deg, ${team.color}08 0%, transparent 40%)`
@@ -535,14 +500,14 @@ const RaceModal = ({ race, registration }: Props) => {
                       >
                         <div
                           className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-black shrink-0"
-                          style={{ background: "rgba(255,255,255,0.05)", color: "#4b5563" }}
+                          style={{ background: "rgba(255,255,255,0.05)", color: "#c2ccdb" }}
                         >
                           {i + 1}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-sm font-bold text-white truncate">{r.display_name}</div>
+                          <div className="text-sm font-bold text-white break-words">{r.display_name}</div>
                           {team && (
-                            <div className="text-[10px] mt-0.5" style={{ color: team.color + "99" }}>{team.name}</div>
+                            <div className="text-xs text-slate-400">{team.name}</div>
                           )}
                         </div>
                       </div>
