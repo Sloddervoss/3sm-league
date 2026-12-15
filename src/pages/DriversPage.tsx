@@ -59,12 +59,11 @@ const DriversPage = () => {
   const drivers = profiles as DriverModalProfile[];
   const typedTeams = teams as Team[];
 
-  const filtered = drivers.filter((p) =>
-    !search || (p.display_name || p.iracing_name || "").toLowerCase().includes(search.toLowerCase())
-  );
-
-  const sorted = [...filtered].sort((a, b) =>
+  const ranked = [...drivers].sort((a,b) =>
     (stats?.get(b.user_id)?.points || 0) - (stats?.get(a.user_id)?.points || 0)
+  );
+  const sorted = ranked.filter((p) =>
+    !search || (p.display_name || p.iracing_name || "").toLowerCase().includes(search.toLowerCase())
   );
 
   useEffect(() => {
@@ -125,13 +124,13 @@ const DriversPage = () => {
             </div>
           ) : (
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {sorted.map((driver, i) => (
+              {sorted.map((driver) => (
                 <NewDriverCard
                   key={driver.user_id}
                   driver={driver}
                   stats={stats?.get(driver.user_id)}
                   team={typedTeams.find((t) => t.id === driver.team_id)}
-                  rank={i + 1}
+                  rank={ranked.indexOf(driver) + 1}
                   onSelect={() => setSelectedDriver(driver)}
                 />
               ))}
