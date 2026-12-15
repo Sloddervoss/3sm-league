@@ -1,6 +1,11 @@
-import type { ReactNode } from "react";
+import { gradeEn, lapsEn, projectionEn, reasonEn, tyreReasonEn } from "./decisionEnglish";
+import { useContext, type ReactNode } from "react";
+import "./decisionCall.css";
+import { LanguageContext } from "@/i18n/languageContextCore";
+import { withoutLiveTelemetry } from "./strategy/advise";
 import { Disc3, Fuel, TriangleAlert, Wrench } from "lucide-react";
 import type { Advice, RepairState } from "./strategy/types";
+import { formatLitres } from "./strategy/stopProjection";
 import type { TyreAdvice } from "./strategy/tyreWear";
 import { TyreAdviceLine } from "./TyreAdviceLine";
 import { TyreFuelCompare } from "./TyreFuelCompare";
@@ -86,14 +91,53 @@ const repairTone: Record<RepairState, string> = {
   unknown: "border-white/10 bg-white/[0.03] text-gray-400",
 };
 
-export function DecisionBand({ advice }: { advice: Advice }) {
+interface DecisionBandProps {
+  advice: Advice;
+  live?: boolean;
+  capturedAt?: string | null;
+  currentDriver?: string | null;
+  nextDriver?: string | null;
+}
+
+export function DecisionBand({ advice: source, live, capturedAt, currentDriver, nextDriver }: DecisionBandProps) {
+  const en = useContext(LanguageContext)?.language === "en";
+  const advice = live === false || source.reasonCode === "stale_telemetry"
+    ? withoutLiveTelemetry(source, source.reasonCode === "stale_telemetry" ? source.reason : undefined) : source;
+  const stale = live === false || advice.reasonCode === "stale_telemetry";
+  const building = !stale && live === true && advice.decision === "NO_ADVICE" && advice.reasonCode === "no_consumption";
+  const pit = advice.decision === "PIT_IN_LAPS" || advice.decision === "PIT_THIS_LAP";
+  const cause = !pit ? null : advice.reasonCode === "fuel_save_required" ? (en ? "Fuel saving" : "Brandstof sparen")
+    : advice.binding === "tyres" ? (en ? "Tyres" : "Banden")
+    : advice.binding === "both" ? (en ? "Fuel and tyres" : "Brandstof en banden")
+    : advice.binding === "fuel" ? (en ? "Fuel" : "Brandstof") : null;
+  const laps = advice.lapsUntilPit;
+  const action = !en ? decisionLabel(advice) : advice.decision === "STAY_OUT" ? "STAY OUT"
+    : advice.decision === "PIT_THIS_LAP" ? "PIT THIS LAP" : !pit ? "NO ADVICE"
+    : laps == null ? "PIT" : `PIT IN ${laps} ${laps === 1 ? "LAP" : "LAPS"}`;
+  const measurement = Date.parse(capturedAt ?? "");
+  const stamp = Number.isFinite(measurement) ? new Date(measurement).toISOString().slice(11, 19) + " UTC" : null;
+  const litres = (n: number, step?: number | null) => en ? formatLitres(n, step).replace(",", ".") : formatLitres(n, step);
+  const context = (stamp || (live && !stale && currentDriver) || nextDriver) ? (
+    <div className="pitwall-call-context mt-1 flex flex-wrap gap-x-3 text-sm text-slate-300">
+      {stamp && <span>{stale ? (en ? "Last sample" : "Laatste meting") : (en ? "Sample" : "Meting")} {stamp}</span>}
+      {live && !stale && currentDriver && <span>{en ? "Now" : "Nu"}: <b>{currentDriver}</b></span>}
+      {nextDriver && <span>{en ? "Planned" : "Gepland"}: <b>{nextDriver}</b></span>}
+    </div>
+  ) : null;
   const rustig = advice.decision === "NO_ADVICE";
-  const naarBinnen = advice.decision === "PIT_THIS_LAP";
+  const naarBinnen = pit;
   const banden = advice.tyres ?? null;
   const estimate = advice.tyreEstimate ?? null;
-  // De pitbox-fase komt uit de motor en is alleen gevuld zolang de auto binnen
-  // staat; buiten de stop is er geen strook en geen reparatievraag.
+  // The pit deadline includes an extra lap of margin; it is not the range.
+  // A descriptive wear percentage alone cannot prove both limits hold.
+  const finishWear = !estimate?.experimenteel && estimate?.restPct != null &&
+    advice.lapsToFinish != null && advice.tyreFuel?.tyres.laps != null &&
+    advice.tyreFuel.tyres.laps >= advice.lapsToFinish ? estimate.restPct : null;
+  // The repair strip is scoped to pit road, not proof of being in the stall.
   const inBox = advice.inBox ?? null;
+  // De stopprojectie hoort bij de stop die dit advies noemt. Ze is null bij
+  // "blijven buiten" en bij een leeg advies; nooit een half gevuld object.
+  const projectie = pit ? advice.stopProjection ?? null : null;
 
   const rand = rustig
     ? "border-white/10 bg-white/[0.03]"
@@ -109,8 +153,12 @@ export function DecisionBand({ advice }: { advice: Advice }) {
 
   return (
     <section
-      className={`flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-start sm:justify-between ${rand}`}
+      className={`pitwall-call-layout rounded-2xl border ${rand}`}
+      tabIndex={-1}
       data-pitwall-decision-band="true"
+      data-pitwall-call={advice.decision}
+      data-fuel-source={advice.fuel?.basis}
+      data-fuel-per-lap={advice.decision === "NO_ADVICE" ? undefined : advice.fuel?.perLap ?? undefined}
     >
       <div className="pitwall-decision-content min-w-0 flex-1">
         {/* Alleen de korte beslissing zit in de live region: één keer per ronde
@@ -121,9 +169,66 @@ export function DecisionBand({ advice }: { advice: Advice }) {
           aria-live="polite"
           aria-atomic="true"
         >
-          {decisionLabel(advice)}
+          <span>{action}</span>{cause && <span className="pitwall-call-reason"> · {cause}</span>}
+          {building && <span className="pitwall-call-reason"> · {en ? "Learning fuel use" : "Verbruik in opbouw"}</span>}
         </p>
-        <p className="mt-1 max-w-2xl text-sm leading-5 text-gray-400">{advice.reason}</p>
+        <p className="mt-1 max-w-2xl text-sm leading-5 text-gray-400">{en ? reasonEn(advice) : advice.reason}</p>
+
+        {/* De stopprojectie: alleen het volume voor de genoemde stop. De andere
+            vier grootheden staan als data-attribuut klaar en niet als tweede
+            opdracht in beeld; "ruimte nu" is geen tankadvies. */}
+        {projectie && (
+          <div
+            className="mt-2 space-y-0.5 font-mono text-[12px] tabular-nums text-gray-300"
+            data-pitwall-stop-projection={projectie.reasonCode}
+            data-pitwall-arrival={projectie.arrivalLitres == null ? "unknown" : projectie.arrivalLitres}
+            data-pitwall-room-now={projectie.roomNowLitres == null ? "unknown" : projectie.roomNowLitres}
+            data-pitwall-room-arrival={
+              projectie.roomAtArrivalLitres == null ? "unknown" : projectie.roomAtArrivalLitres
+            }
+            data-pitwall-stop-target={
+              projectie.targetAfterServiceLitres == null ? "unknown" : projectie.targetAfterServiceLitres
+            }
+            data-pitwall-stop-add={
+              projectie.fuelToAddLitres == null ? "unknown" : projectie.fuelToAddLitres
+            }
+            data-pitwall-stop-shortfall={
+              projectie.uncoveredLitres == null ? "unknown" : projectie.uncoveredLitres
+            }
+            data-pitwall-finish-feasible={
+              projectie.race?.finishFeasible == null
+                ? "unknown"
+                : String(projectie.race.finishFeasible)
+            }
+            data-pitwall-stops-used={
+              projectie.race?.stopsUsed == null ? "unknown" : projectie.race.stopsUsed
+            }
+          >
+            {projectie.arrivalLitres != null && (
+              <p data-pitwall-stop-arrival>
+                {en ? "On arrival" : "verwacht bij aankomst"}{" "}
+                <span className="font-bold text-gray-100">
+                  {litres(projectie.arrivalLitres, projectie.fillStepLitres)} L
+                </span>
+                {projectie.roomAtArrivalLitres != null && (
+                  <> · {en ? "room" : "ruimte"} {litres(projectie.roomAtArrivalLitres, projectie.fillStepLitres)} L</>
+                )}
+                {projectie.targetAfterServiceLitres != null && (
+                  <>
+                    {" "}
+                    · {en ? "after service" : "doel na service"}{" "}
+                    {litres(projectie.targetAfterServiceLitres, projectie.fillStepLitres)} L
+                  </>
+                )}
+              </p>
+            )}
+            {projectie.fuelToAddLitres == null && (
+              <p className="text-amber-300/90" data-pitwall-stop-unknown>
+                {en ? projectionEn[projectie.reasonCode] : projectie.reason}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Reparatiestrook: één regel over wat er in de box moet gebeuren. Geen
             paneel en geen tabel — dezelfde strook als de bandenrij eronder. */}
@@ -134,16 +239,16 @@ export function DecisionBand({ advice }: { advice: Advice }) {
           >
             <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider">
               <Wrench className="h-3 w-3" aria-hidden />
-              in de box
+              {en ? "Pit lane" : "pitstraat"}
             </span>
-            <span className="text-[12px] font-bold">{repairLabel[inBox.repair]}</span>
+            <span className="text-[12px] font-bold">{en ? ({ mandatory: "Repairs required", optional: "Repairs optional", unknown: "Repair status unknown" })[inBox.repair] : repairLabel[inBox.repair]}</span>
             <span
               className="ml-auto font-mono text-[12px] tabular-nums"
               data-pitwall-repair-seconds={inBox.repairSeconds == null ? "unknown" : Math.round(inBox.repairSeconds)}
               aria-label={
                 inBox.repairSeconds == null
-                  ? "reparatietijd onbekend"
-                  : `reparatietijd ${Math.round(inBox.repairSeconds)} seconden`
+                  ? (en ? "Repair time unknown" : "reparatietijd onbekend")
+                  : en ? `Repair time ${Math.round(inBox.repairSeconds)} seconds` : `reparatietijd ${Math.round(inBox.repairSeconds)} seconden`
               }
             >
               {inBox.repairSeconds == null ? "—" : `${Math.round(inBox.repairSeconds)} s`}
@@ -158,30 +263,34 @@ export function DecisionBand({ advice }: { advice: Advice }) {
                 className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${tyreTone[banden.action]}`}
               >
                 <Disc3 className="h-3 w-3" />
-                {tyreLabel[banden.action]}
+                {en ? ({ NO_CHANGE: "Tyres OK", CHANGE_AT_PLANNED_STOP: "Change at stop", CHANGE_BEFORE_PLANNED_STOP: "Change before stop", NO_ADVICE: "No tyre advice" })[banden.action] : tyreLabel[banden.action]}
               </span>
               {estimate ? (
                 <span
                   className="text-[10px] font-bold uppercase tracking-wider text-gray-500"
                   data-pitwall-tyre-grade-label={estimate.grade}
                 >
-                  {estimate.grade} · {gradeWord(estimate.grade)}
+                  {estimate.grade} · {en ? gradeEn[estimate.grade] : gradeWord(estimate.grade)}
                 </span>
               ) : (
                 <span className={banden.action === "NO_ADVICE" ? "text-gray-500" : "text-gray-300"}>
-                  {banden.reason}
+                  {en ? tyreReasonEn(banden) : banden.reason}
                 </span>
               )}
             </p>
-            {estimate && <TyreAdviceLine estimate={estimate} />}
+            {estimate && <TyreAdviceLine en={en} estimate={estimate} />}
           </div>
         )}
 
         {advice.decision === "STAY_OUT" && (
           <p className="mt-3 font-mono text-[12px] tabular-nums text-gray-300" data-pitwall-stay-out>
-            {stayOutLine({
-              restPct: estimate?.restPct ?? null,
-              fuelLaps: advice.tyreFuel?.fuel.laps ?? null,
+            {en ? [
+              finishWear != null && `Tyres ${Math.floor(finishWear)}%`,
+              advice.lapsOnFuel != null && `Fuel ${lapsEn(advice.lapsOnFuel)}`,
+              advice.lapsToFinish == null ? "No stop needed" : `${lapsEn(advice.lapsToFinish)} to finish`,
+            ].filter(Boolean).join(" · ") : stayOutLine({
+              restPct: finishWear,
+              fuelLaps: advice.lapsOnFuel,
               lapsToFinish: advice.lapsToFinish,
             })}
           </p>
@@ -189,6 +298,7 @@ export function DecisionBand({ advice }: { advice: Advice }) {
 
         <div className="pitwall-decision-compare mt-3">
           <TyreFuelCompare
+            en={en}
             comparison={advice.tyreFuel ?? null}
             binding={advice.binding ?? null}
             laps={advice.lapsUntilPit}
@@ -196,21 +306,28 @@ export function DecisionBand({ advice }: { advice: Advice }) {
         </div>
       </div>
 
-      {!rustig && (
-        <div className="flex shrink-0 items-stretch gap-2">
-          <Stat
-            icon={<Fuel className="h-4 w-4" />}
-            label="tanken"
-            waarde={advice.fuelToAddLitres == null ? "—" : `${Math.round(advice.fuelToAddLitres)} L`}
-            onbekend={advice.fuelToAddLitres == null}
-          />
-          <div className="flex min-w-[104px] flex-col justify-center rounded-xl border border-white/5 bg-black/20 px-3 py-2">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500">zekerheid tank</span>
-            <span className="mt-0.5 flex items-center gap-1.5 text-sm font-bold text-gray-200">
-              {advice.confidence === "none" && <TriangleAlert className="h-3.5 w-3.5 text-amber-300" />}
-              {confidenceLabel[advice.confidence]}
-            </span>
+      {rustig ? context : (
+        <div className="pitwall-call-stats shrink-0" data-pitwall-call-fuel="true">
+          <div className="flex items-stretch gap-2">
+            <Stat
+              icon={<Fuel className="h-4 w-4" />}
+              label={en ? "Fuel to add" : "bijtanken"}
+              waarde={
+                advice.fuelToAddLitres == null
+                  ? "—"
+                  : `${litres(advice.fuelToAddLitres, projectie?.fillStepLitres)} L`
+              }
+              onbekend={advice.fuelToAddLitres == null}
+            />
+            <div className="flex min-w-[104px] flex-col justify-center rounded-xl border border-white/5 bg-black/20 px-3 py-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500">{en ? "Fuel confidence" : "zekerheid tank"}</span>
+              <span className="mt-0.5 flex items-center gap-1.5 text-sm font-bold text-gray-200">
+                {advice.confidence === "none" && <TriangleAlert className="h-3.5 w-3.5 text-amber-300" />}
+                {en ? ({ high: "high", medium: "medium", low: "provisional", none: "insufficient" })[advice.confidence] : confidenceLabel[advice.confidence]}
+              </span>
+            </div>
           </div>
+          {context}
         </div>
       )}
     </section>

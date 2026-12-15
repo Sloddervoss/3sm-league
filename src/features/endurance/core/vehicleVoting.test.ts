@@ -13,10 +13,20 @@ describe("iRacing endurance vehicle voting", () => {
     expect(enduranceCarsForClass("HPD").map((car) => car.name)).toEqual(["HPD ARX-01c"]);
     expect(enduranceCarsForClass("GT1")).toHaveLength(2);
     expect(enduranceCarsForClass("GT2").map((car) => car.name)).toEqual(["Ford GT GT2/GT3"]);
-    expect(enduranceCarsForClass("GT3")).toHaveLength(11);
+    // 0d90954e added the Temerario without retiring the Huracán.
+    const gt3Ids = [
+      "acura-nsx-gt3-evo-22", "aston-martin-vantage-gt3-evo", "audi-r8-lms-evo-ii-gt3",
+      "bmw-m4-gt3-evo", "chevrolet-corvette-z06-gt3-r", "ferrari-296-gt3", "ford-mustang-gt3",
+      "lamborghini-temerario-gt3", "lamborghini-huracan-gt3-evo", "mclaren-720s-gt3-evo",
+      "mercedes-amg-gt3-2020", "porsche-911-gt3-r-992",
+    ];
+    expect(enduranceCarsForClass("GT3").map((car) => car.id)).toEqual(gt3Ids);
     expect(getEnduranceCar("porsche-911-gt3-r-992")?.name).toBe("Porsche 911 GT3 R (992)");
-    expect(allowedEnduranceCarsForClass("GT3", null)).toHaveLength(11);
+    expect(allowedEnduranceCarsForClass("GT3", undefined).map((car) => car.id)).toEqual(gt3Ids);
     expect(allowedEnduranceCarsForClass("GT3", [])).toHaveLength(0);
+    expect(allowedEnduranceCarsForClass("GT3", ["lamborghini-temerario-gt3", "dallara-p217", "unknown"]).map((car) => car.id))
+      .toEqual(["lamborghini-temerario-gt3"]);
+    expect(allowedEnduranceCarsForClass("GT3", ["dallara-p217", "unknown"])).toEqual([]);
   });
 
   it("uses active registrations as votes and requires a unique winner", () => {

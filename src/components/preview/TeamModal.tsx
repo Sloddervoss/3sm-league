@@ -31,7 +31,7 @@ const TeamModal = ({ team }: Props) => {
     queryKey: ["team-memberships-basic"],
     queryFn: async () => {
       const { data } = await supabase.from("team_memberships").select("id, team_id, user_id, role");
-      return (data || []) as Array<{ id: string; team_id: string; user_id: string; role?: string | null }>;
+      return (data || []);
     },
   });
 

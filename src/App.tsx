@@ -67,6 +67,14 @@ const RouteFallback = () => (
   </div>
 );
 
+// End the previous actor's Pitwall cache lifetime before rendering a new session.
+// Leave unrelated queries and same-user token refreshes alone.
+const clearPitwallQueries = () => {
+  for (const root of ["pitwall", "pitwall-pace", "pitwall-test", "personal-pitwall"]) {
+    queryClient.removeQueries({ queryKey: [root] });
+  }
+};
+
 const App = () => (
   <QueryClientProvider client={queryClient}>
     <TooltipProvider>
@@ -74,7 +82,7 @@ const App = () => (
       <Sonner />
       <BrowserRouter>
         <LanguageProvider>
-          <AuthProvider>
+          <AuthProvider onActorExit={clearPitwallQueries}>
             <CommunitySupportProvider>
               <ErrorBoundary>
                 <Suspense fallback={<RouteFallback />}>

@@ -1,3 +1,4 @@
+import { parseStopEvidence, type StopEvidence } from "./stopEvidence.ts";
 import { parsePaceCapture, type PaceCapture } from "./paceCapture.ts";
 import { parseLapTimesNeverFatal, type LapTimeEntry } from "./lapTimes.ts";
 import { exactKeysAllowExtra, parseOpponents, type V3Opponent } from "./opponents.ts";
@@ -409,6 +410,7 @@ export type NormalizedTelemetryEnvelope = {
   pitVisits?: PitVisitBlock[] | null;
   /** 0.7.6.7 — live sectorklok (afgeleid uit baanpositie). Nooit fataal. */
   sectorProgress?: SectorProgressBlock | null;
+  stopEvidence?: StopEvidence | null;
   measurementReport?: {
     events: SeriesReport<MeasurementEvent>;
     laps: SeriesReport<LapSummary>;
@@ -432,6 +434,19 @@ export type TelemetrySourceInfo = {
 const raceFlagValues = new Set<SimHubRaceFlag>(["green", "yellow", "red", "white", "checkered", "blue", "black", "meatball", "disqualify"]);
 const sessionStateValues = new Set<SimHubSessionState>(["not_in_world", "warmup", "parade_laps", "racing", "checkered", "cool_down", "unknown"]);
 const trackSurfaceValues = new Set<SimHubTrackSurface>(["on_track", "off_track", "in_pit_stall", "approaching_pits", "not_in_world", "unknown"]);
+
+// Exact spellings from the previous V3 SessionPhaseText producer only.
+// A session flag never means the local driver crossed the line.
+const v3SessionState = (value: unknown): SimHubSessionState => {
+  switch (value) {
+    case "ended": return "cool_down";
+    case "garage": return "not_in_world";
+    case "gridding": return "warmup";
+    case "formation": case "countdown": return "parade_laps";
+    case "fullcourseyellow": return "unknown";
+    default: return v3Enum(value, sessionStateValues, "session.sessionState");
+  }
+};
 
 type V3NumberRule = {
   nullable?: boolean;
@@ -504,7 +519,7 @@ const v3SignedGap = (value: unknown, path: string): number | null => {
     value === undefined || value === null ? null : v3Boolean(value, path);
 
 const V3RequiredRootKeys = ["protocolVersion", "sequence", "capturedAt", "transportSessionId", "identity", "session", "timing", "position", "track", "fuel", "raceState", "pitService"];
-const V3OptionalRootKeys = ["opponents", "vehicle", "tyres", "brakes", "weather", "source", "schemaRevision", "capabilities", "environment", "measurementEvents", "lapSummaries", "paceCapture", "lapTimes", "pitVisits", "sectorProgress"];
+const V3OptionalRootKeys = ["opponents", "vehicle", "tyres", "brakes", "weather", "source", "schemaRevision", "capabilities", "environment", "measurementEvents", "lapSummaries", "paceCapture", "lapTimes", "pitVisits", "sectorProgress", "stopEvidence"];
 
 /**
  * Rootkeys van een V3-frame: de verplichte moeten er zijn, de bekende optionele
@@ -534,6 +549,11 @@ const rootKeys = (
  * poort kwam hier niet alsnog wordt goedgekeurd op onmogelijke waarden.
  */
 const PitVisitMaxEntries = 50;
+const pitVisitNumber = (value: unknown, path: string, options: { min: number; max: number }): number => {
+  const parsed = numberValue(value, path, options);
+  if (parsed === null) throw new Error(`${path} is required`);
+  return parsed;
+};
 const parsePitVisitsNeverFatal = (input: unknown): PitVisitBlock[] | null => {
   if (input === undefined || input === null) return null;
   try {
@@ -543,10 +563,10 @@ const parsePitVisitsNeverFatal = (input: unknown): PitVisitBlock[] | null => {
     for (let i = 0; i < input.length; i += 1) {
       const row = asRecord(input[i], `pitVisits[${i}]`);
       rows.push({
-        entryPct: numberValue(row.entryPct, `pitVisits[${i}].entryPct`, { min: 0, max: 1 }),
-        exitPct: numberValue(row.exitPct, `pitVisits[${i}].exitPct`, { min: 0, max: 1 }),
-        laneSeconds: numberValue(row.laneSeconds, `pitVisits[${i}].laneSeconds`, { min: 0, max: 900 }),
-        standingSeconds: numberValue(row.standingSeconds, `pitVisits[${i}].standingSeconds`, { min: 0, max: 600 }),
+        entryPct: pitVisitNumber(row.entryPct, `pitVisits[${i}].entryPct`, { min: 0, max: 1 }),
+        exitPct: pitVisitNumber(row.exitPct, `pitVisits[${i}].exitPct`, { min: 0, max: 1 }),
+        laneSeconds: pitVisitNumber(row.laneSeconds, `pitVisits[${i}].laneSeconds`, { min: 0, max: 900 }),
+        standingSeconds: pitVisitNumber(row.standingSeconds, `pitVisits[${i}].standingSeconds`, { min: 0, max: 600 }),
         stretchSeconds: row.stretchSeconds == null
           ? null
           : numberValue(row.stretchSeconds, `pitVisits[${i}].stretchSeconds`, { min: 0, max: 900 }),
@@ -653,7 +673,7 @@ export const parseTelemetryV3Envelope = (
     console.warn("[ingest] lapSummaries-reeks afgekeurd:", measurementReport.laps.blockError);
   }
 
-  return {
+  const normalized: NormalizedTelemetryEnvelope = {
     protocolVersion: 3,
     sequence,
     capturedAt,
@@ -680,7 +700,7 @@ export const parseTelemetryV3Envelope = (
       sessionTimeRemainingSeconds: v3Number(session.sessionTimeRemainingSeconds, "session.sessionTimeRemainingSeconds", { nullable: true, min: 0, max: 604800, sentinels: [-1, 604800] }),
       sessionLapsRemaining: v3Number(session.sessionLapsRemaining, "session.sessionLapsRemaining", { nullable: true, integer: true, min: 0, max: 100000, sentinels: [-1, 32767] }),
       flags: v3Flags(session.flags, "session.flags"),
-      sessionState: v3Enum(session.sessionState, sessionStateValues, "session.sessionState"),
+      sessionState: v3SessionState(session.sessionState),
       primaryFlag: v3OptionalText(session.primaryFlag, "session.primaryFlag", 32),
       flagColour: v3OptionalText(session.flagColour, "session.flagColour", 16),
       flagSeverity: v3OptionalNumber(session.flagSeverity, "session.flagSeverity", { integer: true, min: 0, max: 99 }),
@@ -759,6 +779,8 @@ export const parseTelemetryV3Envelope = (
     lapSummaries: measurementReport.laps.rows.length ? measurementReport.laps.rows : null,
     measurementReport,
   };
+  normalized.stopEvidence = parseStopEvidence(root.stopEvidence, normalized);
+  return normalized;
 };
 
 const v12FlagToFlags = (flag: SimHubFlag, path: string): SimHubRaceFlag[] | null => {

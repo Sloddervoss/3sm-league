@@ -70,9 +70,24 @@ describe("buildStrategySnapshot", () => {
     expect(snapshot.sampleAgeSeconds).toBe(9);
   });
 
-  it("gebruikt het raceverbruik als prior en niet het losse getal", () => {
+  it("verbergt een oude tankstand en verwerpt fysiek onmogelijke waarden",()=>{
+    const stale=strategy({updated_at:"2026-10-24T13:00:00Z"});
+    for (const fuelLitres of [undefined,NaN,-1,101]) {
+      const snap=buildStrategySnapshot({strategy:stale,v3:{...v3,fuel:{fuelLitres,fuelCapacityLitres:100,fuelPerLapLitres:3}},nowMs:Date.parse(v3.capturedAt!)});
+      expect(snap.fuelLitres).toBeNull();
+      expect(advise(snap).decision).toBe("NO_ADVICE");
+    }
+  });
+  it("gebruikt racegemiddelde uitsluitend als vergelijking", () => {
     const snapshot = buildStrategySnapshot({ strategy: strategy(), v3 });
-    expect(snapshot.fuelPerLapPrior).toBe(3.0);
+    expect(snapshot.fuelPerLapPrior).toBe(2.95);
+    expect(snapshot.fuelPriorSource).toBe("team");
+    expect(buildStrategySnapshot({strategy:strategy({fuel_per_lap_litres:null}),v3}).fuelPerLapPrior).toBeNull();
+  });
+  it("gebruikt geldige connectorbron boven een oudere teamwaarde en telt de reserve één keer", () => {
+    const result = advise(buildStrategySnapshot({strategy:strategy(), v3:{...v3,fuel:{fuelLitres:38,fuelPerLapLitres:3.2}},nowMs:Date.parse(v3.capturedAt!)}));
+    expect(result.fuel).toMatchObject({perLap:3.2,basis:"connector",samples:0,sigma:null,reserveLaps:0.5});
+    expect(result.lapsOnFuel).toBe(11);
   });
 
   it("geeft geen advies als alles ontbreekt", () => {
@@ -115,7 +130,7 @@ describe("buildStrategySnapshot — tijdrace", () => {
   it("rekent de gemiddelde rondetijd uit de gemeten rondes", () => {
     const snapshot = buildStrategySnapshot({
       strategy: strategy(),
-      v3: tijdraceV3,
+      v3: {...tijdraceV3, timing:{...tijdraceV3.timing,bestLapTimeSeconds:90}},
       nowMs: Date.parse("2026-10-24T14:00:02.000Z"),
       lapTimeSamples: [90, 90.4, 363.6],
     });
@@ -162,7 +177,77 @@ describe("buildStrategySnapshot — tijdrace", () => {
     );
     expect(advice.fuelToFinish!.reasonCode).toBe("ok");
     // Rondetijd is de mediaan van de gemeten rondes (90,2 s), niet de laatste.
-    expect(advice.fuelToFinish!.litres).toBeCloseTo((3600 / 90.2) * advice.fuel.perLap!, 2);
+    expect(advice.fuelToFinish!.litres).toBeCloseTo(Math.ceil(3600 / 90.2) * advice.fuel.perLap!, 2);
+  });
+});
+
+describe("buildStrategySnapshot — finishbronnen", () => {
+  it("leest de resterende raceafstand en de sessiestatus uit het contract", () => {
+    const snapshot = buildStrategySnapshot({
+      strategy: strategy(),
+      v3: {
+        capturedAt: "2026-10-24T14:00:01.000Z",
+        session: { sessionTimeRemainingSeconds: 900, sessionLapsRemaining: 7, sessionState: "racing" },
+      },
+      nowMs: Date.parse("2026-10-24T14:00:02.000Z"),
+    });
+
+    expect(snapshot.sessionLapsRemaining).toBe(7);
+    expect(snapshot.sessionState).toBe("racing");
+  });
+
+  it("neemt de positie van de leider uit de tegenstanderssnapshot", () => {
+    const snapshot = buildStrategySnapshot({
+      strategy: strategy(),
+      v3: {
+        capturedAt: "2026-10-24T14:00:01.000Z",
+        timing: { completedLaps: 90 },
+        track: { lapDistancePct: 0.2 },
+        position: { position: 4, gapToLeaderSeconds: 42 },
+        opponents: [
+          { id: "p1", position: 1, lap: 113, lapDistancePct: 0.4 },
+          { id: "me", position: 4, lap: 90, lapDistancePct: 0.2, isPlayer: true },
+        ],
+      },
+      nowMs: Date.parse("2026-10-24T14:00:02.000Z"),
+      plannedLaps: 120,
+    });
+
+    expect(snapshot.leaderLapsCompleted).toBe(113);
+    expect(snapshot.leaderLapDistancePct).toBe(0.4);
+    expect(snapshot.lapDistancePct).toBe(0.2);
+  });
+
+  it("gebruikt de eigen auto als leider als die op P1 staat", () => {
+    const snapshot = buildStrategySnapshot({
+      strategy: strategy(),
+      v3: {
+        capturedAt: "2026-10-24T14:00:01.000Z",
+        timing: { completedLaps: 90 },
+        track: { lapDistancePct: 0.2 },
+        position: { position: 1 },
+        opponents: [],
+      },
+      nowMs: Date.parse("2026-10-24T14:00:02.000Z"),
+    });
+
+    expect(snapshot.leaderLapsCompleted).toBe(90);
+    expect(snapshot.leaderLapDistancePct).toBe(0.2);
+  });
+
+  it("laat de finish onbekend zonder sessieklok in plaats van de duur te gebruiken", () => {
+    const advice = advise(
+      buildStrategySnapshot({
+        strategy: strategy(),
+        v3: { capturedAt: "2026-10-24T14:00:01.000Z", timing: { completedLaps: 23 } },
+        nowMs: Date.parse("2026-10-24T14:00:02.000Z"),
+        plannedDurationMinutes: 120,
+      }),
+    );
+
+    expect(advice.lapsToFinish).toBeNull();
+    expect(advice.finish!.reasonCode).toBe("no_clock");
+    expect(advice.decision).not.toBe("NO_ADVICE");
   });
 });
 
@@ -182,4 +267,43 @@ describe("fuelPerLapFromSamples", () => {
     expect(fuelPerLapFromSamples(null)).toEqual([]);
     expect(fuelPerLapFromSamples(undefined)).toEqual([]);
   });
+});
+it("does not revive a slow last lap when a session best contradicts it",()=>{
+ const snapshot=buildStrategySnapshot({strategy:null,v3:{...v3,timing:{lastLapTimeSeconds:364,bestLapTimeSeconds:89},
+   session:{sessionTimeRemainingSeconds:3600},fuel:{fuelLitres:50,fuelPerLapLitres:3}},nowMs:Date.parse(v3.capturedAt!)});
+ expect(advise(snapshot).lapsToFinish).toBeNull();
+ expect(advise(snapshot).decision).not.toBe("STAY_OUT");
+});
+it("cannot confirm staying out based solely on a consistent unverified pace",()=>{
+ for(const series of [[363,364],[363,364,365],[363,364,365,364]]){
+  const snap=buildStrategySnapshot({strategy:null,v3:{...v3,timing:{lastLapTimeSeconds:364},
+   session:{sessionTimeRemainingSeconds:3600},fuel:{fuelLitres:50,fuelPerLapLitres:3}},lapTimeSamples:series,nowMs:Date.parse(v3.capturedAt!)});
+  expect(advise(snap).decision).not.toBe("STAY_OUT");
+ }
+});
+describe("zero clock is not independent pace confirmation",()=>{
+ for(const series of [[363,364,365],[89,90,91]]) {
+  it.each([null,7])(`withholds a last-lap stay-out for ${series.join("/")} and remaining %s`, remaining=>{
+   const snap=buildStrategySnapshot({strategy:null,v3:{...v3,timing:{lastLapTimeSeconds:series[1]},
+    session:{sessionTimeRemainingSeconds:0,sessionLapsRemaining:remaining ?? undefined},fuel:{fuelLitres:50,fuelPerLapLitres:3}},
+    lapTimeSamples:series,nowMs:Date.parse(v3.capturedAt!)});
+   expect(advise(snap)).toMatchObject({decision:"NO_ADVICE",reasonCode:"unconfirmed_pace",finish:{phase:"last_lap",finished:false}});
+   expect(advise({...snap,paceConfirmed:undefined}).decision).not.toBe("STAY_OUT");
+   expect(advise({...snap,paceConfirmed:true}).decision).toBe("STAY_OUT");
+  });
+ }
+});
+it("keeps the provisional clock horizon with an empty optional history, never a rejected pit lap", () => {
+  const input = { strategy: null, nowMs: Date.parse(v3.capturedAt!), v3: { ...v3,
+    timing: { lastLapTimeSeconds: 90 }, session: { sessionTimeRemainingSeconds: 3600 },
+    fuel: { fuelLitres: 50, fuelPerLapLitres: 3 } } };
+  const team = advise(buildStrategySnapshot(input));
+  const device = advise(buildStrategySnapshot({ ...input, lapTimeSamples: [] }));
+  expect(team.lapsToFinish).toBe(40);
+  expect(device.lapsToFinish).toBe(team.lapsToFinish);
+  expect(device.decision).not.toBe("STAY_OUT");
+  expect(device.decision).toBe("PIT_IN_LAPS");
+  expect(device.stopProjection?.reasonCode).toBe("unknown_distance");
+  expect(device.fuelToAddLitres).toBeNull();
+  expect(buildStrategySnapshot({ ...input, lapTimeSamples: [], excludeLastLap: true }).currentLapSeconds).toBeNull();
 });

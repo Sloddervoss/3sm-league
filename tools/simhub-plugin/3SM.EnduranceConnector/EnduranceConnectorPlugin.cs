@@ -65,6 +65,7 @@ namespace ThreeSM.EnduranceConnector
         // Leert per circuit de pitpunten en de stretch; elke afgeronde bezoek gaat
         // één keer mee in het eerstvolgende frame.
         private readonly PitVisitLearner _pitVisits = new PitVisitLearner();
+        private readonly PitwallWire _pitwallWire = new PitwallWire();
         private readonly SectorProgressMonitor _sectorProgress = new SectorProgressMonitor();
         private long _lastSectorLayoutProbeMs = -3000;
         private readonly List<V3PitVisit> _pendingPitVisits = new List<V3PitVisit>();
@@ -104,7 +105,6 @@ namespace ThreeSM.EnduranceConnector
         // 0.7.2.0: directe lezer van de iRacing-shared-memory, read-only. Lazy: zonder
         // iRacing bestaat de map niet en blijft elke waarde null; de plugin werkt door.
         private IrSdkMemoryReader _irSdk;
-        private long _pitLimiterSinceMs;
         // Meetlaag (0.7.2.0). Vier velden, één keer gevuld in Init. Blijft het geheel null
         // (bijvoorbeeld omdat de map niet beschrijfbaar is), dan loopt de gewone telemetrie
         // gewoon door: meten is een toevoeging, geen voorwaarde.
@@ -722,6 +722,7 @@ namespace ThreeSM.EnduranceConnector
                 {
                     _sectorProgress.Interrupt();
                     _pitVisits.Interrupt();
+                    _pitwallWire.Reset();
                 }
                 _gameWasRunning = running;
                 // Meetlaag: elke tick een monster, vóór de pairing- en intervalpoort. Of er
@@ -1538,39 +1539,6 @@ namespace ThreeSM.EnduranceConnector
             }
         }
 
-        // Genormaliseerde sessiefase (iRacing SessionState / LMU GamePhase).
-        private string SessionPhaseText(PluginManager manager)
-        {
-            var state = GetDouble(manager, "DataCorePlugin.GameRawData.SessionData.SessionState", -1);
-            if (state >= 0)
-            {
-                switch ((int)state)
-                {
-                    case 1: return "garage";
-                    case 2: return "gridding";
-                    case 3: return "formation";
-                    case 4: return "racing";
-                    case 5: return "checkered";
-                    case 6: return "ended";
-                }
-            }
-            var phase = GetDouble(manager, "DataCorePlugin.GameRawData.GamePhase", -1);
-            if (phase >= 0)
-            {
-                switch ((int)phase)
-                {
-                    case 0: return "garage";
-                    case 1: case 2: return "gridding";
-                    case 3: return "formation";
-                    case 4: return "countdown";
-                    case 5: return "racing";
-                    case 6: return "fullcourseyellow";
-                    case 7: return "racing";
-                    case 8: return "ended";
-                }
-            }
-            return "unknown";
-        }
 
         private void StartLightsFor(PluginManager manager, out int? startLights, out bool isStartSequence)
         {
@@ -1635,11 +1603,11 @@ namespace ThreeSM.EnduranceConnector
             var currentLapElapsed = GetNullableSeconds(manager, Settings.CurrentLapElapsedProperty)
                 ?? GetNullableSeconds(manager, "DataCorePlugin.GameData.NewData.CurrentLapTime");
             var bestLapTime = GetNullableSeconds(manager, Settings.BestLapTimeProperty);
-            var lapDistancePct = GetNullableDouble(manager, Settings.LapDistancePctProperty, false)
+            var lapDistancePct = RawChannelReader.CaptureNumber(GetRaw(manager, Settings.LapDistancePctProperty))
                 ?? (player == null ? null : Clamp01(NullableSeconds(player.TrackPositionPercent)));
             // Ontbrekende brandstof is null, geen 0. 0 is een echte meting (lege tank in
             // de garage) en blijft 0. Zie CaptureValueRules en CaptureNullSemanticsTests.
-            var fuel = CaptureValueRules.FuelLitres(GetNullableDouble(manager, Settings.FuelProperty, false));
+            var fuel = CaptureValueRules.FuelLitres(RawChannelReader.CaptureNumber(GetRaw(manager, Settings.FuelProperty)));
             var fuelCapacity = ResolveFuelCapacity(manager);
             if (fuel.HasValue) UpdateFuelStint(fuel.Value, completedLaps);
             var incidents = NonNegativeOrNull(GetNullableInt(manager, Settings.IncidentsProperty));
@@ -1663,14 +1631,10 @@ namespace ThreeSM.EnduranceConnector
 
             int? startLights; bool isStartSequence;
             StartLightsFor(manager, out startLights, out isStartSequence);
-            var sessionPhase = SessionPhaseText(manager);
-            bool? pitLaneOpen = null;
-            var pitsOpen = GetNullableDouble(manager, "DataCorePlugin.GameRawData.Telemetry.PitsOpen", false);
-            if (pitsOpen.HasValue) pitLaneOpen = pitsOpen.Value != 0;
-
             // 0.7.0: één lezer voor alle ruwe iRacing-kanalen (property-pad, dan reflectie).
             // Wordt pas gebruikt als het bijbehorende blok aan staat; de lezer doet zelf niets.
             var rawChannels = new RawChannelReader(snapshot, property => GetRaw(manager, property));
+            var pitLaneOpen = rawChannels.StopFlag("PitsOpen");
             var onPitRoad = CaptureValueRules.OnPitRoad(rawChannels.ReadBool("OnPitRoad"), inPitLaneProperty);
 
             var observedSession = BuildObservedSessionId(rawChannels, requireStrong: true);
@@ -1703,7 +1667,7 @@ namespace ThreeSM.EnduranceConnector
             var opponents = BuildOpponentSnapshot(snapshot, rawChannels);
             LogDriverRatingSnapshot(opponents);
 
-            return new TelemetryEnvelopeV3
+            var frame = new TelemetryEnvelopeV3
             {
                 ProtocolVersion = 3,
                 Sequence = nextSequence,
@@ -1747,7 +1711,7 @@ namespace ThreeSM.EnduranceConnector
                     SessionTimeRemainingSeconds = NormalizeTimeRemaining(sessionTimeRemaining),
                     SessionLapsRemaining = NormalizeRemainingLaps(sessionLapsRemaining),
                     Flags = flags == null || flags.Count == 0 ? null : flags.ToArray(),
-                    SessionState = sessionPhase,
+                    SessionState = rawChannels.ReadSessionPhase(),
                     StartLights = startLights,
                     PitLaneOpen = pitLaneOpen,
                     IsStartSequence = isStartSequence,
@@ -1809,6 +1773,8 @@ namespace ThreeSM.EnduranceConnector
                     ? PublishTyres(CaptureTyres(rawChannels, sessionTimeSeconds, completedLaps, inPitLaneProperty), Settings.TyreSnapshotIntervalMilliseconds, onPitRoad == true)
                     : null,
             };
+            frame.StopEvidence = _pitwallWire.Observe(frame, rawChannels, evidence);
+            return frame;
         }
 
         private static double? VehicleNumber(PluginManager manager, string name, double maximum, bool positive = false)
@@ -1830,9 +1796,9 @@ namespace ThreeSM.EnduranceConnector
             };
             foreach (var path in paths)
             {
-                var value = GetNullableDouble(manager, path, true);
+                var value = RawChannelReader.CaptureNumber(GetRaw(manager, path));
                 if (value.HasValue && value.Value > 0 && value.Value <= 300)
-                    return (double?)Math.Round(value.Value, 2);
+                    return value; // Preserve the measured denominator; round only for display.
             }
             return null;
         }
@@ -2471,7 +2437,8 @@ namespace ThreeSM.EnduranceConnector
                     try { return SerializeWithinBudget(envelope); }
                     finally { envelope.PaceCapture = pace; }
                 }, endpoint, identity, attemptUtc,
-                    body => PaceCaptureBuffer.AppendWithinBudget(body, pace),
+                    body => PitwallWire.AppendWithinBudget(PaceCaptureBuffer.AppendWithinBudget(body, pace),
+                        envelope.StopEvidence, MaxPayloadBytes),
                     () => SendLegacyV3Async(envelope, endpoint, token, identity, cancellationToken), cancellationToken).ConfigureAwait(false);
                 if (result != null)
                 {
@@ -2522,6 +2489,7 @@ namespace ThreeSM.EnduranceConnector
                     if (withMeasurements != null) body = withMeasurements;
                 }
                 body=PaceCaptureBuffer.AppendWithinBudget(body,paceCapture);
+                body = PitwallWire.AppendWithinBudget(body, envelope.StopEvidence, MaxPayloadBytes);
                 if(Encoding.UTF8.GetByteCount(body)>MaxPayloadBytes) throw new InvalidOperationException("payload_too_large");
                 string responseBody = null;
                 using (var request = new HttpRequestMessage(HttpMethod.Post, endpoint))

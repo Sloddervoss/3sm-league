@@ -50,6 +50,7 @@ export function estimateFuelPerLap(
   const min = options.minPlausible ?? 0.2;
   const max = options.maxPlausible ?? 15;
 
+  if (prior != null && (!Number.isFinite(prior) || prior < min || prior > max)) prior = null;
   const plausibel = samples.filter(
     (v) => Number.isFinite(v) && v >= min && v <= max,
   );
@@ -75,14 +76,14 @@ export function estimateFuelPerLap(
   const basisMediaan = median(basis)!;
   const basisSigma = madSigma(basis) ?? 0;
 
-  if (basis.length < MIN_SAMPLES_MEASURED && prior == null) {
-    // Te weinig data en geen startpunt: wel een getal, maar zonder vertrouwen.
+  if (basis.length < MIN_SAMPLES_MEASURED) {
+    // Een paar losse rondes mogen een bruikbare bron niet verdringen.
     return {
-      perLap: basisMediaan,
-      sigma: basisSigma,
-      samples: basis.length,
-      rejected: samples.length - basis.length,
-      source: "measured",
+      perLap: prior,
+      sigma: null,
+      samples: 0,
+      rejected: samples.length,
+      source: prior == null ? "none" : "prior",
     };
   }
 
@@ -116,8 +117,61 @@ export function fuelForLaps(laps: number, perLap: number | null): number | null 
   return laps * perLap;
 }
 
+/** Marge waarmee zwevende-kommagetallen niet als "net niet" worden gelezen. */
+const EPSILON = 1e-9;
+
 /**
- * Liters die bij de volgende stop bij moeten om de finish te halen.
+ * Brandstofniveau bij aankomst in de box.
+ *
+ * Het nog te rijden deel van de huidige ronde telt mee: "deze ronde" is niet
+ * automatisch nul verbruik. De afstand moet bewezen zijn; zonder afstand is er
+ * geen aankomstniveau en dus ook geen tankvolume.
+ */
+export function litresAtArrival(
+  fuelLitres: number | null,
+  fuelPerLap: number | null,
+  lapsToBox: number | null,
+): number | null {
+  if (fuelLitres == null || !Number.isFinite(fuelLitres) || fuelLitres < 0) return null;
+  if (fuelPerLap == null || !Number.isFinite(fuelPerLap) || fuelPerLap <= 0) return null;
+  if (lapsToBox == null || !Number.isFinite(lapsToBox) || lapsToBox < 0) return null;
+  return fuelLitres - fuelPerLap * lapsToBox;
+}
+
+/** Ruimte tot een toegestaan maximum; nooit negatief. Null zonder maximum. */
+export function roomToLimit(
+  allowedMaxLitres: number | null,
+  fuelLitres: number | null,
+): number | null {
+  if (allowedMaxLitres == null || !Number.isFinite(allowedMaxLitres) || allowedMaxLitres <= 0) {
+    return null;
+  }
+  if (fuelLitres == null || !Number.isFinite(fuelLitres) || fuelLitres < 0) return null;
+  return Math.max(0, allowedMaxLitres - fuelLitres);
+}
+
+/** Rond een hoeveelheid naar boven af op een bewezen instelstap. */
+export function ceilToStep(value: number, step: number | null | undefined): number | null {
+  if (step == null || !Number.isFinite(step) || step <= 0) return null;
+  if (!Number.isFinite(value)) return null;
+  return Math.round(Math.ceil(value / step - EPSILON) * step * 1e6) / 1e6;
+}
+
+/** Rond een hoeveelheid naar beneden af op een bewezen instelstap. */
+export function floorToStep(value: number, step: number | null | undefined): number | null {
+  if (step == null || !Number.isFinite(step) || step <= 0) return null;
+  if (!Number.isFinite(value)) return null;
+  return Math.round(Math.floor(value / step + EPSILON) * step * 1e6) / 1e6;
+}
+
+/**
+ * Liters die er op dit moment bij zouden moeten om de finish te halen.
+ *
+ * Let op: dit rekent met de ruimte van nu, niet met de aankomst bij een
+ * toekomstige stop. Het is de oude momentopname en blijft alleen bestaan voor
+ * bestaande aanroepers/tests. Het advies gebruikt `projectStop`, want tussen nu
+ * en de box wordt er nog brandstof verbruikt.
+ *
  * Geeft null als de finishafstand onbekend is: bij een tijdrace zonder duur is
  * er geen finish om naartoe te rekenen en dan is elk getal een verzinsel.
  */
@@ -131,6 +185,7 @@ export function fuelToAddForFinish(
   if (lapsToFinish == null || perLap == null || fuelLitres == null) return null;
   const nodig = (lapsToFinish + reserveLaps) * perLap - fuelLitres;
   if (nodig <= 0) return 0;
-  if (tankCapacityLitres == null) return null;
-  return Math.min(nodig, Math.max(0, tankCapacityLitres - fuelLitres));
+  const ruimte = roomToLimit(tankCapacityLitres, fuelLitres);
+  if (ruimte == null) return null;
+  return Math.min(nodig, ruimte);
 }

@@ -72,7 +72,7 @@ const PacePresentation = ({ strategy, pace, lapTimes = [], points = [], v3, live
   // Uitlooprondes (pit, spin, herstart) mogen het gemiddelde niet bepalen.
   const eigen = lapTimes.filter((n) => Number.isFinite(n) && n > 0 && n < 600);
 
-  const lastLap = pace?.lastLapSeconds ?? (eigen.length ? eigen[eigen.length - 1] : null);
+  const lastLap = live ? pace?.lastLapSeconds ?? (eigen.length ? eigen[eigen.length - 1] : null) : null;
   const bestLap = pace?.bestLapSeconds ?? (eigen.length ? Math.min(...eigen) : null);
   const stintAvg = pace?.stintAvgSeconds ?? (eigen.length ? eigen.reduce((a, b) => a + b, 0) / eigen.length : null);
   const target = pace?.targetSeconds;

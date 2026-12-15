@@ -151,6 +151,7 @@ const details: Record<string, ReturnType<typeof detailFor>> = {
   "device-2": detailFor("device-2", "BEEST"),
 };
 
+let slowLap=false;
 const calls = vi.fn();
 const rpc = vi.fn(async (fn: string, args: Record<string, unknown> = {}) => {
   calls(fn, args);
@@ -159,6 +160,8 @@ const rpc = vi.fn(async (fn: string, args: Record<string, unknown> = {}) => {
     const id = String(args.p_device_id ?? "");
     return { data: details[id] ?? details["device-1"], error: null };
   }
+  if (fn === "pitwall_sandbox_v1" && slowLap) return {data:{device:{id:"device-1"},v3_normalized:{transportSessionId:"session-device-1"},
+    lap_samples:[89,90,91,363].map((seconds,i)=>({lap:i+15,seconds,driver:"Vincent"}))},error:null};
   if (fn === "pitwall_sandbox_v1") {
     return {
       data: {
@@ -398,12 +401,12 @@ describe("pitwall-test premium — focusweergave is presentatie op dezelfde boom
   const enterFocus = async (view: ReturnType<typeof render>) => {
     await waitFor(() => expect(premiumShell(view)).not.toBeNull());
     const entry = screen.getByRole("button", { name: "Focus mode" });
-    enterFocus.trigger = entry;
+    expect(entry).toBeInstanceOf(HTMLButtonElement);
     fireEvent.click(entry);
     await waitFor(() => expect(view.container.querySelector('[data-ptp-focus="true"]')).not.toBeNull());
     return entry;
   };
-  enterFocus.trigger = null as HTMLButtonElement | null;
+
 
   it("houdt hetzelfde dashboard, dezelfde rijder en dezelfde telemetrie bij focus aan/uit", async () => {
     const { view } = await renderPage();
@@ -528,4 +531,18 @@ describe("pitwall-test premium — focusweergave is presentatie op dezelfde boom
     expect(view.container.querySelector('[data-premium-timing]')).not.toBeNull();
     expect(view.container.querySelector('[data-ptp-archive]')).not.toBeNull();
   });
+});
+it.each(["premium","classic"])("uses session laps on the %s device page",async mode=>{
+ const original=details["device-1"];
+ const detail=detailFor("device-1","DESKTOP-GR4NN00");
+ const capturedAt=new Date().toISOString();
+ detail.telemetry.captured_at=detail.telemetry.received_at=capturedAt;
+ detail.telemetry.v3_normalized={...v3,capturedAt,transportSessionId:"session-device-1",session:{...v3.session,sessionTimeRemainingSeconds:3600},
+  timing:{...v3.timing,lastLapTimeSeconds:363},fuel:{fuelLitres:50,fuelPerLapLitres:3}} as typeof v3;
+ details["device-1"]=detail;slowLap=true;
+ try {
+  const {view}=await renderPage(`/admin/pitwall-test?pitwallView=${mode}`);
+  await waitFor(()=>expect(view.container.querySelector("[data-pitwall-decision-band]")).toHaveTextContent("PIT OVER"));
+  expect(view.container.querySelector('[data-pitwall-slot="fuel"]')).toHaveTextContent(/Tot finish excl. reserve120[.,]0L/);
+ } finally {slowLap=false;details["device-1"]=original;}
 });

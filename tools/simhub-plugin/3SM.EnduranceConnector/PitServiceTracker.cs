@@ -353,7 +353,9 @@ namespace ThreeSM.EnduranceConnector
                 visit.Intent.FastRepair = PitServiceFlags.FastRepairRequested(raw);
                 visit.Result.ServiceFlagsSeen = true;
             }
-            if (sample.RequestedFuelLitres.HasValue)
+            // PitSvFuel may retain the prior quantity when fuel service is off.
+            if (sample.PitServiceFlagsRaw.HasValue) visit.Intent.RequestedFuelLitres = null;
+            if (PitServiceFlags.FuelRequested(sample.PitServiceFlagsRaw) && sample.RequestedFuelLitres.HasValue)
             {
                 var requested = sample.RequestedFuelLitres.Value;
                 if (!double.IsNaN(requested) && !double.IsInfinity(requested) && requested >= 0 && requested <= 300)

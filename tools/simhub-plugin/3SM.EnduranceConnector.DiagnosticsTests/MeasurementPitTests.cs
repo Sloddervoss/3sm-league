@@ -36,6 +36,12 @@ internal static class MeasurementPitTests
             count++;
         }
 
+        var cancelled = new PitServiceTracker("seg-pit");
+        cancelled.Update(Pit(0, 10, false, 30, null));
+        cancelled.Update(Pit(1, 10, true, 30, PitServiceFlags.FuelFill, 25));
+        cancelled.Update(Pit(2, 10, true, 30, 0, 25));
+        Check("P-cancel", !cancelled.Current.Intent.FuelRequested && cancelled.Current.Intent.RequestedFuelLitres == null,
+            "stale PitSvFuel is not an active request after deselection");
         var tracker = new PitServiceTracker("seg-pit");
         tracker.Update(Pit(0.0, 10, false, 30, null));
         tracker.Update(Pit(0.5, 10, null, 30, null));

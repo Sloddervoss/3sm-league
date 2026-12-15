@@ -62,4 +62,32 @@ describe("brandstof tot de finish bij een race op afstand", () => {
     expect(uitkomst.sufficient).toBe(true);
     expect(uitkomst.litres).toBe(29.4);
   });
+
+  it("telt bij een klok op nul de laatste ronde nog", () => {
+    const uitkomst = estimateFuelToFinish({
+      lapsRemaining: null,
+      remainingSeconds: 0,
+      averageLapSeconds: 95.67,
+      fuelPerLap: 2.94,
+      fuelLitres: 42.6,
+    });
+
+    expect(uitkomst.lapsRemaining).toBe(1);
+    expect(uitkomst.litres).toBe(2.94);
+    expect(uitkomst.reasonCode).toBe("last_lap");
+  });
+
+  it("geeft nul liters als de raceafstand echt voltooid is", () => {
+    const uitkomst = estimateFuelToFinish({
+      lapsRemaining: 0,
+      remainingSeconds: 3600, // de klok telt nog, maar de afstand is op
+      averageLapSeconds: 95.67,
+      fuelPerLap: 2.94,
+      fuelLitres: 42.6,
+    });
+
+    expect(uitkomst.lapsRemaining).toBe(0);
+    expect(uitkomst.litres).toBe(0);
+    expect(uitkomst.sufficient).toBe(true);
+  });
 });

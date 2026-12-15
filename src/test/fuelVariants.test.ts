@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitsInOneStop, fuelVariants, usableFuelSamples } from "@/features/endurance/pitwall/strategy/fuelVariants";
+import { teamFuelComparison, fitsInOneStop, fuelVariants, usableFuelSamples } from "@/features/endurance/pitwall/strategy/fuelVariants";
 
 /**
  * De vier varianten mogen elkaar niet tegenspreken over de invoer: EST is de
@@ -90,4 +90,26 @@ describe("fitsInOneStop", () => {
     expect(fitsInOneStop(variant, null)).toBeNull();
     expect(fitsInOneStop({ ...variant, toAddLitres: null }, 60)).toBeNull();
   });
+});
+it("counts identical laps once, excludes conflicting laps and rejects non-integral laps",()=>{
+  const rows=[{lap:4,used:2.9},{lap:4,used:2.9},{lap:6,used:3},{lap:6,used:4},{lap:5,used:3},{lap:1.2,used:3}];
+  expect(usableFuelSamples(rows)).toEqual([{lap:5,used:3},{lap:4,used:2.9}]);
+});
+describe("team comparison, never a personal stint",()=>{
+ const t=Date.parse("2026-01-01T10:00:00Z");
+ const row=(lap:number, used=3, lap_time=90)=>({lap,used,lap_time,captured_at:new Date(t+lap*90000).toISOString()});
+ const compare=(rows:ReturnType<typeof row>[])=>teamFuelComparison(rows,4,t+360000);
+ it("requires distinct consecutive laps with complete timing",()=>{
+   expect(compare([row(1),row(3),row(4)])).toEqual([]);
+   expect(compare([row(1),row(2),row(3,3,45)])).toEqual([]);
+   expect(compare([row(1),row(2),row(3),row(3,9)])).toEqual([]);
+   expect(compare([row(1),row(2),{...row(3),captured_at:"invalid"}])).toEqual([]);
+   expect(compare([row(1),row(2),{...row(3),captured_at:row(4).captured_at}])).toEqual([]);
+ });
+ it("ignores duplicate deliveries and isolated fuel spikes",()=>{
+   const series=[row(1),row(2),row(3)];
+   expect(compare([...series,row(4,9.9),row(3)])).toEqual([{lap:3,used:3},{lap:2,used:3},{lap:1,used:3}]);
+   expect(teamFuelComparison(series,2,t+360000)).toEqual([]);
+   expect(teamFuelComparison(series,3,t+240000)).toEqual([]);
+ });
 });

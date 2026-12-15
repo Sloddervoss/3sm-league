@@ -137,16 +137,86 @@ describe("estimateFuelToFinish", () => {
     expect(uitkomst.litres).toBeNull();
   });
 
-  it("geeft nul als de sessie is afgelopen", () => {
+  it("geeft nul als de finish echt bereikt is", () => {
+    const uitkomst = estimateFuelToFinish({
+      remainingSeconds: 0,
+      averageLapSeconds: 90,
+      fuelPerLap: 3,
+      fuelLitres: 10,
+      finished: true,
+    });
+    expect(uitkomst.litres).toBe(0);
+    expect(uitkomst.lapsRemaining).toBe(0);
+    expect(uitkomst.sufficient).toBe(true);
+    expect(uitkomst.reasonCode).toBe("race_finished");
+  });
+
+  it("telt de laatste ronde als de klok op nul staat en de finish niet bewezen is", () => {
+    // De klok is op, maar de auto is nog niet over de lijn: de laatste ronde
+    // telt. Nul liter zou hier een onterechte finishclaim zijn.
     const uitkomst = estimateFuelToFinish({
       remainingSeconds: 0,
       averageLapSeconds: 90,
       fuelPerLap: 3,
       fuelLitres: 10,
     });
+    expect(uitkomst.litres).toBe(3);
+    expect(uitkomst.lapsRemaining).toBe(1);
+    expect(uitkomst.sufficient).toBe(true);
+    expect(uitkomst.reasonCode).toBe("last_lap");
+    expect(uitkomst.reason).toMatch(/laatste ronde/i);
+  });
+
+  it("geeft nul liters bij een afstandsrace zonder resterende rondes", () => {
+    const uitkomst = estimateFuelToFinish({
+      lapsRemaining: 0,
+      remainingSeconds: null,
+      averageLapSeconds: null,
+      fuelPerLap: 3,
+      fuelLitres: 10,
+    });
     expect(uitkomst.litres).toBe(0);
     expect(uitkomst.lapsRemaining).toBe(0);
     expect(uitkomst.sufficient).toBe(true);
+    expect(uitkomst.reasonCode).toBe("ok");
+  });
+
+  it("noemt een ontbrekende raceafstand bij naam", () => {
+    const uitkomst = estimateFuelToFinish({
+      lapsRemaining: null,
+      remainingSeconds: null,
+      averageLapSeconds: null,
+      fuelPerLap: 3,
+      noDistance: true,
+    });
+    expect(uitkomst.litres).toBeNull();
+    expect(uitkomst.reasonCode).toBe("no_race_limit");
+    expect(uitkomst.reason).toMatch(/raceafstand/i);
+  });
+
+  it("rekent de reserve mee in een apart getal", () => {
+    const uitkomst = estimateFuelToFinish({
+      remainingSeconds: 900,
+      averageLapSeconds: 90,
+      fuelPerLap: 3,
+      fuelLitres: 40,
+      reserveLaps: 0.5,
+    });
+    expect(uitkomst.litres).toBe(30);
+    expect(uitkomst.litresWithReserve).toBe(31.5);
+    expect(uitkomst.reserveLaps).toBe(0.5);
+  });
+
+  it("noemt een bovengrens als de leider onbekend is", () => {
+    const uitkomst = estimateFuelToFinish({
+      lapsRemaining: 29.5,
+      remainingSeconds: null,
+      averageLapSeconds: null,
+      fuelPerLap: 3,
+      upperBound: true,
+    });
+    expect(uitkomst.litres).toBe(88.5);
+    expect(uitkomst.reason).toMatch(/bovengrens/i);
   });
 });
 
@@ -157,7 +227,8 @@ describe("averageLapSecondsFromLaps", () => {
   });
 
   it("negeert lege en onbruikbare waarden", () => {
-    expect(averageLapSecondsFromLaps([null, undefined, 0, Number.NaN, 91, 89])).toBe(90);
+    expect(averageLapSecondsFromLaps([null, undefined, 0, Number.NaN, 91, 89])).toBeNull();
+    expect(averageLapSecondsFromLaps([null, undefined, 0, Number.NaN, 91, 89],89)).toBe(90);
   });
 
   it("geeft null zonder bruikbare rondetijd", () => {

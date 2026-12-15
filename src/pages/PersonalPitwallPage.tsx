@@ -1,3 +1,5 @@
+import { useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
+import { sourceInputFromV3, useSourceIdentity } from "@/features/endurance/pitwall/sourceIdentity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -23,8 +25,8 @@ import type { V3Normalized } from "@/features/endurance/pitwall/pitwallHelpers";
 import {
   devicePace,
   deviceStrategyRow,
+  deviceReference,
   deviceTrackLabel,
-  isTelemetryLive,
 } from "@/features/endurance/pitwall/devicePitwallAdapters";
 import { PitwallPremiumView } from "@/features/endurance/pitwall/test-premium/PitwallPremiumView";
 import { PremiumFocusBar } from "@/features/endurance/pitwall/test-premium/PremiumFocusBar";
@@ -294,15 +296,15 @@ export default function PersonalPitwallPage() {
   const selected = devices.find((d) => d.id === deviceId) ?? null;
 
   const detailQuery = useQuery({
-    queryKey: ["personal-pitwall", "detail", deviceId],
+    queryKey: ["personal-pitwall", "detail", deviceId, user?.id],
     enabled: Boolean(user) && Boolean(deviceId) && Boolean(selected?.fresh),
     queryFn: () => loadOwnerDeviceDetail(deviceId!),
     refetchInterval: 1_000,
-    retry: 1,
+    retry:false, gcTime:0,
   });
 
   const sandboxQuery = useQuery({
-    queryKey: ["personal-pitwall", "sandbox", deviceId],
+    queryKey: ["personal-pitwall", "sandbox", deviceId, user?.id],
     enabled: Boolean(user) && Boolean(deviceId) && Boolean(selected?.fresh),
     queryFn: async () => {
       const readRpc = supabase.rpc.bind(supabase) as unknown as (
@@ -313,6 +315,8 @@ export default function PersonalPitwallPage() {
       if (error) throw error;
       return data as {
         drivers?: { name: string }[];
+        device?: { id?: string };
+        v3_normalized?: { transportSessionId?: string | null };
         lap_samples?: { lap: number; seconds: number | null; driver: string | null }[];
         pace?: { fastest: number | null; median: number | null; count: number };
       };
@@ -320,13 +324,29 @@ export default function PersonalPitwallPage() {
     refetchInterval: 5_000,
   });
 
-  const detail = detailQuery.data ?? null;
+  const detail = user && Boolean(selected?.fresh) && !devicesQuery.error && detailQuery.data?.device?.id === deviceId ? detailQuery.data : null;
   const v3: V3Normalized | null = useMemo(
     () => (detail?.telemetry?.v3_normalized as V3Normalized | null) ?? null,
     [detail],
   );
   const tele = detail?.telemetry;
-  const live = Boolean(detail) && !detailQuery.error && isTelemetryLive(tele?.received_at);
+  /* Bewezen bron: apparaat + sessie + fysieke auto + circuit. Ontbrekende
+   * velden in één poll erven de vorige bewezen waarde; alleen een andere
+   * bekende waarde wisselt de sleutel en dus de bewaarde reeks. */
+  const source = useSourceIdentity(JSON.stringify(["personal", user?.id ?? "", deviceId ?? ""]), sourceInputFromV3(v3, {
+    session: tele?.session_id ?? null,
+    car: tele?.car_id ?? null,
+    trackConfig: tele?.track_config ?? null,
+    trackName: tele?.track_name ?? null,
+    driver: tele?.current_driver_id ?? null,
+  }));
+  const contextKey = source.key;
+  const freshness = useTelemetryState({
+    scope: JSON.stringify(["personal", user?.id ?? "", deviceId ?? ""]), identity: contextKey, received:tele?.received_at,
+    captured:v3?.capturedAt ?? tele?.captured_at,
+    failed:Boolean(detailQuery.error),wrongSource:Boolean(detail?.device?.id && detail.device.id !== deviceId),
+  });
+  const live = Boolean(detail) && freshness.canAdvise;
   const online = isHealthOnline(detail?.health?.received_at);
 
   const eventId = ((detail?.endurance_event ?? {}) as Record<string, unknown>)["id"] as string | undefined;
@@ -340,10 +360,13 @@ export default function PersonalPitwallPage() {
   });
   const tyreEstimate: TyreEstimate | null = useMemo(() => naarTyreEstimate(tyre.estimate), [tyre.estimate]);
   const strategy = useMemo(() => deviceStrategyRow(live ? v3 : null), [v3, live]);
-  const strategyAdvice = usePitwallStrategy({ strategy, v3, nowMs: Date.now(), learnedFuelUpper: null });
+  const reference = useMemo(() => deviceReference(sandboxQuery.error ? null : sandboxQuery.data, deviceId, live ? v3 : null),
+    [sandboxQuery.error, sandboxQuery.data, deviceId, live, v3]);
+  const strategyAdvice = usePitwallStrategy({ strategy, v3: live ? v3 : null, ...reference,
+    sourceKey: contextKey, nowMs: Date.now(), learnedFuelUpper: null });
   const effectiveAdvice = live ? strategyAdvice : withoutLiveTelemetry(strategyAdvice);
-  const standings = useMemo(() => deriveStandings(v3, 40), [v3]);
-  const pace = devicePace(v3);
+  const standings = useMemo(() => deriveStandings(live ? v3 : null, 40), [v3,live]);
+  const pace = devicePace(live ? v3 : null);
 
   const points = (sandboxQuery.data?.lap_samples ?? [])
     .filter((r) => typeof r.seconds === "number" && Number.isFinite(r.seconds) && r.seconds > 0)
@@ -370,14 +393,6 @@ export default function PersonalPitwallPage() {
   const trackLabel = deviceTrackLabel(v3, tele?.track_name) || "";
   const linkedTeamName = (detail?.endurance_team as Record<string, unknown> | null)?.["name"] as string | null | undefined;
   const sessionPace = sandboxQuery.data?.pace ?? null;
-  const contextKey = [
-    deviceId ?? "",
-    detail?.device?.last_session_id ?? "",
-    tele?.session_id ?? "",
-    tele?.race_run_id ?? "",
-    trackLabel,
-    ownDriverName ?? "",
-  ].join("|");
 
   const showArchive = useCallback(() => {
     const archive = archiveRef.current;
@@ -616,6 +631,8 @@ export default function PersonalPitwallPage() {
                 copied={copied}
               />
               <PitwallPremiumView
+                key={contextKey}
+                statusNote={freshness.message}
                 detail={detail as SimHubDeviceDetail}
                 deviceId={deviceId!}
                 live={live}

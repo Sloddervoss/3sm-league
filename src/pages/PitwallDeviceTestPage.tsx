@@ -1,3 +1,5 @@
+import { useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
+import { sourceInputFromV3, useSourceIdentity } from "@/features/endurance/pitwall/sourceIdentity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,8 +15,8 @@ import {
   devicePace,
   deviceRaceClock,
   deviceStrategyRow,
+  deviceReference,
   deviceTrackLabel,
-  isTelemetryLive,
 } from "@/features/endurance/pitwall/devicePitwallAdapters";
 import { DecisionBand } from "@/features/endurance/pitwall/DecisionBand";
 import { TyreModelPanel } from "@/features/endurance/pitwall/TyreModelPanel";
@@ -202,7 +204,7 @@ export default function PitwallDeviceTestPage() {
   /* Fleet: connected SimHub profiles, online-first (same read RPC as the
    * Control Room). Refreshes so new/offline devices appear without reload. */
   const fleetQuery = useQuery({
-    queryKey: ["pitwall-test", "fleet"],
+    queryKey: ["pitwall-test", "fleet", user?.id],
     enabled: Boolean(user) && Boolean(isSuperAdmin),
     queryFn: async (): Promise<SimHubFleetRow[]> => {
       const { data, error } = await readRpc("get_simhub_fleet");
@@ -214,22 +216,23 @@ export default function PitwallDeviceTestPage() {
 
   /* Selected device live detail (v3 telemetry + device/health/binding). */
   const detailQuery = useQuery({
-    queryKey: ["pitwall-test", "device", deviceId],
+    queryKey: ["pitwall-test", "device", deviceId, user?.id],
     enabled: Boolean(user) && Boolean(isSuperAdmin) && Boolean(deviceId),
     queryFn: async (): Promise<SimHubDeviceDetail> => {
       const { data, error } = await readRpc("get_simhub_device_details", { p_device_id: deviceId });
       if (error) throw error;
       const result = data as SimHubDeviceDetail;
       // A slower RPC response must not replace a newer Realtime snapshot.
-      const cached = queryClient.getQueryData<SimHubDeviceDetail>(['pitwall-test', 'device', deviceId]);
+      const cached = queryClient.getQueryData<SimHubDeviceDetail>(['pitwall-test', 'device', deviceId, user?.id]);
       return newestDeviceTelemetry(result, cached?.telemetry ?? null, deviceId!) ?? result;
     },
     refetchInterval: 1_000,
+    retry:false, gcTime:0,
   });
 
   /* Rondes en coureurs van dit apparaat, ook zonder event. */
   const sandboxQuery = useQuery({
-    queryKey: ["pitwall-test", "sandbox", deviceId],
+    queryKey: ["pitwall-test", "sandbox", deviceId, user?.id],
     enabled: Boolean(user) && Boolean(isSuperAdmin) && Boolean(deviceId),
     queryFn: async () => {
       const [{ data, error }, learning] = await Promise.all([
@@ -240,6 +243,8 @@ export default function PitwallDeviceTestPage() {
       return { ...(data as object), learningFuel: learning.error ? null : learning.data } as {
         learningFuel?: unknown;
         drivers?: { name: string }[];
+        device?: { id?: string };
+        v3_normalized?: { transportSessionId?: string | null };
         lap_samples?: { lap: number; seconds: number | null; driver: string | null }[];
         pace?: { fastest: number | null; median: number | null; count: number };
       };
@@ -262,19 +267,38 @@ export default function PitwallDeviceTestPage() {
     return [...perRijder.entries()].map(([naam, w]) => ({ naam, ...w }));
   })();
 
-  const detail = detailQuery.data ?? null;
+  const detail = user && isSuperAdmin && detailQuery.data?.device?.id === deviceId ? detailQuery.data : null;
   const online = isOnline(detail);
-  const live = !detailQuery.error && isTelemetryLive(detail?.telemetry?.received_at);
 
   const v3: V3Normalized | null = useMemo(
     () => (detail?.telemetry?.v3_normalized as V3Normalized | null) ?? null,
     [detail],
   );
   const tele = detail?.telemetry;
+  /* Bewezen bron: apparaat + sessie + fysieke auto + circuit. Een ontbrekend
+   * veld in één poll is onbekend en erft de vorige bewezen waarde; alleen een
+   * andere bekende waarde wisselt de sleutel en de bewaarde historie. */
+  const source = useSourceIdentity(JSON.stringify(["device", user?.id ?? "", deviceId ?? ""]), sourceInputFromV3(v3, {
+    session: tele?.session_id ?? null,
+    car: tele?.car_id ?? null,
+    trackConfig: tele?.track_config ?? null,
+    trackName: tele?.track_name ?? null,
+    driver: tele?.current_driver_id ?? null,
+  }));
+  const contextKey = source.key;
+  const freshness = useTelemetryState({
+    scope: JSON.stringify(["device", user?.id ?? "", deviceId ?? ""]), identity: contextKey, received:tele?.received_at,
+    captured:v3?.capturedAt ?? tele?.captured_at,
+    failed:Boolean(detailQuery.error),wrongSource:Boolean(detail?.device?.id && detail.device.id !== deviceId),
+  });
+  const live = Boolean(detail) && freshness.canAdvise;
 
   const strategy = useMemo(() => deviceStrategyRow(live ? v3 : null), [v3, live]);
   const learnedFuel = resolveFuelLearning(sandboxQuery.error ? null : sandboxQuery.data?.learningFuel, live ? v3 : null, Date.now());
-  const strategyAdvice = usePitwallStrategy({ strategy, v3, nowMs: Date.now(), learnedFuelUpper: learnedFuel?.upper });
+  const reference = useMemo(() => deviceReference(sandboxQuery.error ? null : sandboxQuery.data, deviceId, live ? v3 : null),
+    [sandboxQuery.error, sandboxQuery.data, deviceId, live, v3]);
+  const strategyAdvice = usePitwallStrategy({ strategy, v3: live ? v3 : null, ...reference,
+    sourceKey: contextKey, nowMs: Date.now(), learnedFuelUpper: learnedFuel?.upper, learnedFuelVersion: learnedFuel?.modelVersion });
   // Een verversde strategierij is geen nieuw telemetrieframe. Zonder live feed
   // mag de band geen oude stop of tankinhoud blijven voorstellen.
   const effectiveAdvice = live ? strategyAdvice : withoutLiveTelemetry(strategyAdvice);
@@ -300,9 +324,9 @@ export default function PitwallDeviceTestPage() {
   // onbekend" terwijl v2 juist een bereik heeft. Zie `naarTyreEstimate`.
   const tyreEstimate: TyreEstimate | null = useMemo(() => naarTyreEstimate(tyreModel), [tyreModel]);
   const position = devicePosition(v3);
-  const pace = devicePace(v3);
+  const pace = devicePace(live ? v3 : null);
   const raceClock = deviceRaceClock(v3);
-  const standings = useMemo(() => deriveStandings(v3, 40), [v3]);
+  const standings = useMemo(() => deriveStandings(live ? v3 : null, 40), [v3,live]);
 
   if (loading || rolesLoading) {
     return <div className="flex min-h-screen items-center justify-center bg-background" role="status"><span className="sr-only">Toegangsrechten laden…</span></div>;
@@ -336,15 +360,7 @@ export default function PitwallDeviceTestPage() {
   const ownCarName = tele?.car_name ?? v3?.identity?.carName ?? null;
   const trackLabel = deviceTrackLabel(v3, tele?.track_name) || "";
   const linkedTeamName = (detail?.endurance_team as Record<string, unknown> | null)?.["name"] as string | null | undefined;
-  const contextKey = [
-    deviceId ?? "",
-    detail?.device?.last_session_id ?? "",
-    tele?.session_id ?? "",
-    tele?.race_run_id ?? "",
-    trackLabel,
-    ownDriverName ?? "",
-  ].join("|");
-  const dataGap = Boolean(detailQuery.error) || !tele;
+  const dataGap = !live;
   const lastSeen = relTime(detail?.health?.received_at);
 
   /* Brok buiten het dashboard. Staat in beide weergaven op dezelfde plek in de
@@ -485,33 +501,35 @@ export default function PitwallDeviceTestPage() {
 
                 {deviceId && detail && (
                   <div className="space-y-3 bg-[#07080A]" data-pitwall-mode="test">
-                    <PitwallContextBar
-                      eyebrow="3SM · Pitwall test"
-                      title={detail.device.device_name}
-                      state={live ? "live" : online ? "stale" : "offline"}
-                      stateLabel={live ? "LIVE" : online ? "ONLINE — geen telemetrie" : "OFFLINE"}
-                      stateDetail={
-                        live
-                          ? "1s polling"
-                          : tele?.received_at
-                            ? `laatste telemetrie ${relTime(tele.received_at)} · 1s polling`
-                            : "nog geen telemetrie · 1s polling"
+                    <PitwallDashboard key={contextKey}
+                      context={
+                        <PitwallContextBar
+                          eyebrow="3SM · Pitwall test"
+                          title={detail.device.device_name}
+                          state={live ? "live" : online ? "stale" : "offline"}
+                          stateLabel={live ? "LIVE" : online ? "ONLINE — geen telemetrie" : "OFFLINE"}
+                          stateDetail={
+                            live
+                              ? "1s polling"
+                              : tele?.received_at
+                                ? `laatste telemetrie ${relTime(tele.received_at)} · 1s polling`
+                                : "nog geen telemetrie · 1s polling"
+                          }
+                          items={[
+                            { label: "Circuit", value: trackLabel || "geen sessie" },
+                            { label: "Connector", value: detail.health?.connector_version ?? "—" },
+                            { label: "Laatst gezien", value: relTime(detail.health?.received_at) },
+                            ...(linkedTeamName ? [{ label: "Team", value: linkedTeamName, tone: "accent" as const }] : []),
+                          ]}
+                          note={freshness.message || undefined}
+                        />
                       }
-                      items={[
-                        { label: "Circuit", value: trackLabel || "geen sessie" },
-                        { label: "Connector", value: detail.health?.connector_version ?? "—" },
-                        { label: "Laatst gezien", value: relTime(detail.health?.received_at) },
-                        ...(linkedTeamName ? [{ label: "Team", value: linkedTeamName, tone: "accent" as const }] : []),
-                      ]}
-                      note={live || online ? undefined : "Wissel naar een gebonden team-pitwall voor pit-in / fuel-to-add."}
-                    />
-
-                    <PitwallDashboard
-                      kpi={<RaceTelemetryStrip v3={v3} live={live} />}
-                      decision={<DecisionBand advice={{ ...effectiveAdvice, tyreEstimate: live ? tyreEstimate : null }} />}
-                      track={<><LiveTrackPanel v3={v3} live={live} fallbackTrack={trackLabel || detail.device.device_name} /><OwnCarPanel driverName={ownDriverName} carName={ownCarName} teamName={null} carNumber={live ? v3?.opponents?.find(c => c.isPlayer)?.carNumber : null} completedLaps={live ? v3?.timing?.completedLaps : null} lastLapSeconds={live ? v3?.timing?.lastLapTimeSeconds ?? null : null} bestLapSeconds={live ? v3?.timing?.bestLapTimeSeconds ?? null : null} gapToLeaderSeconds={live ? v3?.position?.gapToLeaderSeconds ?? null : null} /></>}
+                      kpi={<RaceTelemetryStrip contextKey={contextKey} v3={live ? v3 : null} live={live} />}
+                      decision={<DecisionBand advice={{ ...effectiveAdvice, tyreEstimate: live ? tyreEstimate : null }}
+                        live={live} capturedAt={v3?.capturedAt} currentDriver={v3?.identity?.currentDriverName} />}
+                      track={<><LiveTrackPanel v3={live ? v3 : null} live={live} fallbackTrack={trackLabel || detail.device.device_name} /><OwnCarPanel driverName={ownDriverName} carName={ownCarName} teamName={null} carNumber={live ? v3?.opponents?.find(c => c.isPlayer)?.carNumber : null} completedLaps={live ? v3?.timing?.completedLaps : null} lastLapSeconds={live ? v3?.timing?.lastLapTimeSeconds ?? null : null} bestLapSeconds={live ? v3?.timing?.bestLapTimeSeconds ?? null : null} gapToLeaderSeconds={live ? v3?.position?.gapToLeaderSeconds ?? null : null} /></>}
                       timing={
-                        <StandingsWidget v3={v3}
+                        <StandingsWidget contextKey={contextKey} v3={live ? v3 : null}
                           standings={standings}
                           ownCarLabel={ownCarName ?? detail.device.device_name}
                           ownCarNumber={null}
@@ -529,7 +547,7 @@ export default function PitwallDeviceTestPage() {
                           fastestSeconds={sessionPace?.fastest ?? null}
                           medianSeconds={sessionPace?.median ?? null}
                         />,
-                        <FuelPanel key="fuel" strategy={strategy} />,
+                        <FuelPanel key="fuel" strategy={live ? strategy : null} advice={effectiveAdvice} currentLitres={v3?.fuel?.fuelLitres} />,
                         <VehicleTelemetryPanel key="tyres" v3={v3} live={live} tyreEstimate={tyreEstimate} tyreModel={tyreModel} />,
                       ]}
                       extra={
@@ -625,6 +643,8 @@ export default function PitwallDeviceTestPage() {
 
             {deviceId && detail && (
               <PitwallPremiumView
+                key={contextKey}
+                statusNote={freshness.message}
                 detail={detail}
                 deviceId={deviceId}
                 live={live}

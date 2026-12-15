@@ -7,20 +7,39 @@ const walk = (directory: string): string[] => readdirSync(directory).flatMap((na
   const path = join(directory, name);
   return statSync(path).isDirectory() ? walk(path) : [path];
 });
-const allEnduranceFiles = walk(enduranceRoot).filter((path) => /\.[jt]sx?$/.test(path));
+const allEnduranceFiles = walk(enduranceRoot).filter((path) => /\.[jt]sx?$/.test(path) && !/\.(test|spec)\.[jt]sx?$/.test(path));
 const enduranceSource = allEnduranceFiles.map((path) => readFileSync(path, "utf8")).join("\n");
 
-// De centrale relay-integratie is bewust het enige Supabase-touchpoint van het
-// lokale Race Control-pad (device-based). Daarnaast is de data-laag (repository/)
-// expliciet de geëxpliciteerde Supabase-toegang van Fase 3: die IMPORTER supaabase
-// by design. De planning-kern (core/, alles behalve relay + repository) blijft
-// falende-closed geïsoleerd en mag geen data-platform-ontsnapping zijn.
+// Repository and relay are data adapters. Later additions are allowed only at
+// their exact call sites, not by excluding calendar/ or pitwall/ wholesale.
 const relayFile = "src/features/endurance/race-control/SimHubTelemetryPanel.tsx";
 const dataAccessRoot = "src/features/endurance/repository";
-const coreSource = allEnduranceFiles
-  .filter((path) => path.replace(/\\/g, "/") !== relayFile && !path.replace(/\\/g, "/").startsWith(dataAccessRoot))
-  .map((path) => readFileSync(path, "utf8"))
-  .join("\n");
+const clientImport = 'import { supabase } from "@/integrations/supabase/client";';
+const adapterCalls: Record<string, string[]> = {
+  // ed1d82b8: static, same-origin, read-only schedule preview.
+  [`${enduranceRoot}/calendar/preliminaryEndurance.ts`]: [
+    'fetch("/downloads/iracing-endurance-preview.json", { cache: "no-cache" })',
+  ],
+  // e07b59d5 and bb4545ed: learned loss and the member's sharing preference.
+  [`${enduranceRoot}/pitwall/useLearnedPitLoss.ts`]: [clientImport, "loadLearnedPitLoss(supabase, scope)"],
+  [`${enduranceRoot}/pitwall/usePoolingPreference.ts`]: [
+    clientImport, 'supabase.rpc("pitwall_pooling_state")',
+    'supabase.rpc("pitwall_set_pooling", { p_enabled: enabled })',
+  ],
+};
+const coreFiles = allEnduranceFiles.filter((path) => path.replace(/\\/g, "/") !== relayFile
+  && !path.replace(/\\/g, "/").startsWith(`${dataAccessRoot}/`));
+const assertPlanningIsolation = (path: string, source: string) => {
+  for (const call of adapterCalls[path.replace(/\\/g, "/")] ?? []) {
+    expect(source, `${path}: missing documented adapter call`).toContain(call);
+    source = source.replace(call, ""); // Remove exactly one occurrence; duplicates remain forbidden.
+  }
+  expect(source, path).not.toMatch(/\bfetch\s*\(/);
+  for (const forbidden of ["@/integrations/supabase", "@supabase/supabase-js", "supabase.from(", "supabase.functions", "supabase.channel", "XMLHttpRequest", "new WebSocket", "sendBeacon("]) {
+    expect(source, path).not.toContain(forbidden);
+  }
+  expect(source, path).not.toMatch(/\bsupabase\s*(?:\.|\[)/);
+};
 
 describe("endurance integration and isolation (super-admin-only canary)", () => {
   it("is a super-admin-only project: gate op route, menu en footer", () => {
@@ -43,11 +62,25 @@ describe("endurance integration and isolation (super-admin-only canary)", () => 
   });
 
   it("keeps the planning core free of data-platform escape hatches", () => {
-    expect(coreSource).not.toMatch(/\bfetch\s*\(/);
-    // Kernel/planning mag nooit netwerk of het Supabase-datapatform aanraken buiten de relay-panel.
-    for (const forbidden of ["@/integrations/supabase", "@supabase/supabase-js", "supabase.from(", "supabase.functions", "supabase.channel", "XMLHttpRequest", "new WebSocket", "sendBeacon("]) {
-      expect(coreSource).not.toContain(forbidden);
+    expect(coreFiles).toContain(`${enduranceRoot}/core/actions.ts`);
+    for (const path of coreFiles) assertPlanningIsolation(path, readFileSync(path, "utf8"));
+  });
+
+  it("rejects escape hatches in core and in every narrowly allowed adapter", () => {
+    const paths = [`${enduranceRoot}/core/actions.ts`, ...Object.keys(adapterCalls)];
+    for (const path of paths) {
+      const source = readFileSync(path, "utf8");
+      assertPlanningIsolation(path, source);
+      for (const escape of ['fetch("https://example.invalid")', 'supabase.from("profiles")',
+        'supabase.rpc("unapproved")', "new XMLHttpRequest()", 'new WebSocket("wss://example.invalid")',
+        'navigator.sendBeacon("/leak")', 'import { createClient } from "@supabase/supabase-js";']) {
+        expect(() => assertPlanningIsolation(path, `${source}\n${escape}`), `${path}: ${escape}`).toThrow();
+      }
     }
+    const feedPath = `${enduranceRoot}/calendar/preliminaryEndurance.ts`;
+    const feed = readFileSync(feedPath, "utf8");
+    expect(() => assertPlanningIsolation(feedPath, feed.replace("no-cache", "force-cache"))).toThrow();
+    expect(() => assertPlanningIsolation(`${enduranceRoot}/core/injected.ts`, feed)).toThrow();
   });
 
   it("scopes the central SimHub relay to the telemetry panel only", () => {

@@ -10,7 +10,8 @@ import {
   type SectorSlot,
 } from "./sectorTiming";
 import { lapDifference } from './elementPresentation';
-import type { ReactNode } from 'react';
+import { useContext, type ReactNode } from 'react';
+import { LanguageContext } from '@/i18n/languageContextCore';
 import type { V3Normalized } from './pitwallHelpers';
 import { preciseLapTime as lap } from './telemetryFormat';
 
@@ -41,6 +42,7 @@ const second = (value: number | null | undefined): string =>
  * De rondedelta vergelijkt uitsluitend laatste met beste; sessietijd is geen stinttijd.
  */
 export function RaceTelemetryStrip({ v3, live, plannedLaps, plannedDurationMinutes, showClassPosition = true, sectorCountOverride, stableLayout = false, contextKey }: { v3: V3Normalized | null; live: boolean; plannedLaps?: number | null; plannedDurationMinutes?: number | null; showClassPosition?: boolean; sectorCountOverride?: number; stableLayout?: boolean; contextKey?: string }) {
+  const english = useContext(LanguageContext)?.language === "en";
   const data = live ? v3 : null;
   const planLaps = typeof plannedLaps === "number" && Number.isSafeInteger(plannedLaps) && plannedLaps > 0 ? plannedLaps : null;
   const planMinutes = typeof plannedDurationMinutes === "number" && Number.isSafeInteger(plannedDurationMinutes) && plannedDurationMinutes > 0 ? plannedDurationMinutes : null;
@@ -91,7 +93,13 @@ export function RaceTelemetryStrip({ v3, live, plannedLaps, plannedDurationMinut
       data-sector-count={sectorCount}
       data-sector-source={usingSectorUpdates ? "live" : sectors ? "verified-lap" : "unknown"}
     >
-      <KpiGroup label={sectorLabel} group="sectoren" className={`${sectorCount>3 ? "pitwall-many-sectors" : ""}${(previous || (sectors != null && !usingSectorUpdates && !live)) ? " opacity-60" : ""}`} dimmed={sectors != null && !usingSectorUpdates && (!live || previous)}>
+      <KpiGroup label={<>{sectorLabel}<button type="button" className="pitwall-jump-call" onClick={event => {
+        const root = event.currentTarget.closest('[data-pitwall-mode="endurance"]')
+          ?? event.currentTarget.closest(".ptp-root, [data-pitwall-look], [data-pitwall]");
+        const band = root?.querySelector<HTMLElement>("[data-pitwall-decision-band]");
+        band?.focus({ preventScroll: true });
+        band?.scrollIntoView({ block: "start" });
+      }}>{english ? "Pit advice ↑" : "Pitadvies ↑"}</button></>} group="sectoren" className={`${sectorCount>3 ? "pitwall-many-sectors" : ""}${(previous || (sectors != null && !usingSectorUpdates && !live)) ? " opacity-60" : ""}`} dimmed={sectors != null && !usingSectorUpdates && (!live || previous)}>
         {sectorCount === 0 && <Cell label="Sectorindeling onbekend" value="—" compact />}
         {usingSectorUpdates && Array.from({length:sectorCount},(_,i)=>(
           <SectorKpi key={i} label={`S${i+1}`} slot={playerTiming?.slots[i] ?? null} compact={sectorCount>3} />
@@ -160,7 +168,7 @@ function KpiGroup({
   dimmed = false,
   children,
 }: {
-  label: string;
+  label: ReactNode;
   group: string;
   className?: string;
   dimmed?: boolean;

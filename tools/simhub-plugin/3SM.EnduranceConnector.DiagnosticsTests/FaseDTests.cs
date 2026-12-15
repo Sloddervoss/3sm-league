@@ -450,6 +450,22 @@ internal static class FaseDTests
                 Console.WriteLine("EXPORTED " + args[1]);
                 return 0;
             }
+            if (string.Equals(args[0], "--only-pitwall-wire", StringComparison.Ordinal))
+            {
+                Group("PitwallWireTests", () => PitwallWireTests.Run(Check));
+                Console.WriteLine("SUMMARY PASS=" + passed + " FAIL=" + failed);
+                return failed == 0 && passed > 0 ? 0 : 1;
+            }
+            if (string.Equals(args[0], "--replay-pitwall-states", StringComparison.Ordinal))
+            {
+                Console.Write(PitwallWireTests.ReplayStates(File.ReadLines(args[1]).Select(int.Parse)));
+                return 0;
+            }
+            if (string.Equals(args[0], "--dump-pitwall-wire", StringComparison.Ordinal))
+            {
+                Console.Write(PitwallWireTests.Export());
+                return 0;
+            }
             if (string.Equals(args[0], "--dump-v3", StringComparison.Ordinal))
             {
                 Console.Write(V3PayloadFixtureTests.Serialize(V3PayloadFixtureTests.BuildRepresentativeFrame()));
@@ -513,6 +529,7 @@ internal static class FaseDTests
             baselineChecks += Group("CaptureNullSemanticsTests", () => CaptureNullSemanticsTests.Run(Check));
             baselineChecks += Group("UpdatePathTests", () => UpdatePathTests.Run(Check));
             baselineChecks += Group("V3PayloadFixtureTests", () => V3PayloadFixtureTests.Run(Check));
+            baselineChecks += Group("PitwallWireTests", () => PitwallWireTests.Run(Check));
             baselineChecks += Group("SettingsCompatibilityTests", () => SettingsCompatibilityTests.Run(Check));
             baselineChecks += Group("UpdaterTransitionTests", () => UpdaterTransitionTests.Run(Check));
             baselineChecks += Group("PaceCaptureTests", () => PaceCaptureTests.Run(Check));

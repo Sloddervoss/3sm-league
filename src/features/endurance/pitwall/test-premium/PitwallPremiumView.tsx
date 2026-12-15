@@ -27,6 +27,7 @@ import "./premiumFocus.css";
 // Leesbaarheidsondergrens; staat na de bestaande lagen zodat dezelfde
 // selectors winnen zonder de oorspronkelijke opmaak te herschrijven.
 import "./pitwallReadability.css";
+import "../pitwallScreen.css";
 // Structuur- en copyopruiming; staat na de leesbaarheidslaag, verandert geen
 // query, sortering, autorisatie of berekening.
 import "./premiumClean.css";
@@ -37,6 +38,7 @@ export interface PitwallPremiumViewProps {
   detail: SimHubDeviceDetail;
   deviceId: string;
   live: boolean;
+  statusNote?: string;
   online: boolean;
   v3: V3Normalized | null;
   trackLabel: string;
@@ -81,6 +83,7 @@ export function PitwallPremiumView({
   detail,
   deviceId,
   live,
+  statusNote,
   online,
   v3,
   trackLabel,
@@ -118,7 +121,7 @@ export function PitwallPremiumView({
     const iso = detail.telemetry?.received_at;
     if (!iso) return null;
     const t = Date.parse(iso);
-    if (Number.isNaN(t)) return null;
+    if (!live || !Number.isFinite(t) || t > Date.now()) return null;
     const s = Math.max(0, Math.round((Date.now() - t) / 1000));
     if (s < 5) return "nu";
     if (s < 60) return `${s}s geleden`;
@@ -135,6 +138,12 @@ export function PitwallPremiumView({
 
   return (
     <div className="ptp-root" data-pitwall-test-premium="true" data-motion={motionEnabled ? "on" : "off"}>
+      {statusNote && <p role="status" className="px-3 py-2 text-sm text-amber-300">{statusNote}</p>}
+      {/* Zonder live telemetrie geen bandenbeeld uit een oude meting naast een
+          "geen advies"-beslissing. De band komt uit dezelfde live staat. */}
+      <DecisionBand advice={{ ...strategyAdvice, tyreEstimate: live ? tyreEstimate : null }}
+        live={live} capturedAt={v3?.capturedAt} currentDriver={v3?.identity?.currentDriverName} />
+
       <PremiumMasthead
         deviceName={detail.device.device_name}
         trackLabel={trackLabel}
@@ -155,10 +164,6 @@ export function PitwallPremiumView({
         <RaceTelemetryStrip v3={v3} live={live} showClassPosition={false} sectorCountOverride={sectorCount} stableLayout contextKey={contextKey} />
       </div>
 
-      {/* Zonder live telemetrie geen bandenbeeld uit een oude meting naast een
-          "geen advies"-beslissing. De band komt uit dezelfde live staat. */}
-      <DecisionBand advice={{ ...strategyAdvice, tyreEstimate: live ? tyreEstimate : null }} />
-
       {/* De gemeten pitduur is een aparte, bruto laatste-stop-benchmark. Hij
           wordt nooit bij het model opgeteld en vervangt de modeltransit niet. */}
       {!readOnly && pitDuration && (
@@ -169,7 +174,7 @@ export function PitwallPremiumView({
 
       <div className="ptp-main" data-pitwall-row="track-timing">
         <div className="ptp-track-col" data-pitwall-col="track">
-          <PremiumCircuitPanel v3={v3} live={live} fallbackTrack={trackLabel || detail.device.device_name} />
+          <PremiumCircuitPanel v3={live ? v3 : null} live={live} fallbackTrack={trackLabel || detail.device.device_name} />
           <OwnCarPanel
             driverName={ownDriverName}
             carName={ownCarName}
@@ -190,7 +195,7 @@ export function PitwallPremiumView({
             ownCarNumber={live ? v3?.opponents?.find((c) => c.isPlayer)?.carNumber ?? null : null}
             live={live}
             contextKey={contextKey}
-            gap={gap}
+            gap={gap || !live}
             motionEnabled={motionEnabled}
             layoutSectorCount={sectorCount}
           />
@@ -220,7 +225,7 @@ export function PitwallPremiumView({
             medianSeconds={sessionPace?.median ?? null}
           />,
         )}
-        {panel("fuel", <FuelPanel strategy={strategy} />)}
+        {panel("fuel", <FuelPanel strategy={live ? strategy : null} advice={strategyAdvice} currentLitres={v3?.fuel?.fuelLitres} />)}
         {panel(
           "tyres",
           <VehicleTelemetryPanel v3={v3} live={live} tyreEstimate={tyreEstimate} tyreModel={tyre.estimate} />,

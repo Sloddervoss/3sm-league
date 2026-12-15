@@ -23,6 +23,7 @@ interface Props {
   ownCarNumber: string | null;
   /** Valse feed mag niet als live staan. */
   live?: boolean;
+  contextKey?: string;
 }
 
 /** Coureur is de hoofdregel; het team alleen als het gevuld is. */
@@ -80,8 +81,8 @@ const TrendMark = ({ rate }: { rate: number | null }) => {
  * Klassepositie blijft beschikbaar voor klassesortering, maar de losse K-kolom
  * vervalt. Ontbrekende ratings blijven onbekend, ook met een oudere connector.
  */
-export const StandingsWidget = ({ v3, standings, ownCarLabel, ownCarNumber, live = true, plannedStints = [], events = [] }: Props) => {
-  const retained = useRetainedLapSectors(v3);
+export const StandingsWidget = ({ v3, standings, ownCarLabel, ownCarNumber, live = true, contextKey, plannedStints = [], events = [] }: Props) => {
+  const retained = useRetainedLapSectors(v3, contextKey);
   const sectorCount = retained.count;
   const sectorColumns = Array.from({length:sectorCount},(_,n)=>n);
   const sectorTimings = live

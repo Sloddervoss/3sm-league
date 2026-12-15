@@ -1,5 +1,8 @@
+import { teamFuelComparison } from "./strategy/fuelVariants";
+import { useTelemetryState } from "./telemetryState";
 import { useState, useMemo, useRef, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { sourceInputFromV3, telemetrySession, useSourceIdentity } from "./sourceIdentity";
 import { fetchPitwallData, fetchPersonalFuelLearning } from "../repository/pitwallRepository";
 import { resolveFuelLearning } from "./learning/fuelServing";
 import type {
@@ -133,6 +136,8 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
     queryKey: ["pitwall", "rpc", eventId, selectedTeamId, actorId],
     enabled: Boolean(eventId) && Boolean(selectedTeamId),
     refetchInterval: 1_000,
+    retry: false,
+    gcTime: 0,
     queryFn: async () => await fetchPitwallData(eventId, selectedTeamId!) as PitwallRpcResponse,
   });
 
@@ -143,26 +148,46 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
    * terugzetten. Een contextwissel (ander team/event) start een nieuwe reeks.
    */
   const orderedRpc = useRef<{ context: string; data: PitwallRpcResponse } | null>(null);
-  const rpcContext = `${eventId}:${selectedTeamId ?? ""}`;
-  const rawRpcData = rpcQuery.data;
+  const rpcContext = JSON.stringify([actorId,eventId,selectedTeamId]);
+  const row = rpcQuery.data?.strategy;
+  const run = rpcQuery.data?.context?.race_run_id;
+  const mismatch = Boolean((rpcQuery.data?.team?.id && rpcQuery.data.team.id !== selectedTeamId) ||
+    (row?.team_id && row.team_id !== selectedTeamId) || (row?.event_id && row.event_id !== eventId) ||
+    (run && row?.race_run_id && run !== row.race_run_id));
+  const rawRpcData = mismatch ? undefined : rpcQuery.data;
   if (orderedRpc.current && orderedRpc.current.context !== rpcContext) orderedRpc.current = null;
   if (rawRpcData) {
     const previous = orderedRpc.current?.data ?? null;
     const asOrder = (value: PitwallRpcResponse | null): SnapshotOrder | null => value ? {
-      sessionId: typeof value.telemetry?.session_id === "string"
-        ? value.telemetry.session_id
-        : value.v3_normalized?.transportSessionId ?? null,
+      sessionId: telemetrySession(value.telemetry?.session_id, value.v3_normalized?.transportSessionId),
       sequence: typeof value.telemetry?.sequence === "number" ? value.telemetry.sequence : null,
       capturedAt: typeof value.telemetry?.captured_at === "string"
         ? value.telemetry.captured_at
         : value.v3_normalized?.capturedAt ?? null,
     } : null;
-    if (previous && snapshotIsOlder(asOrder(previous), asOrder(rawRpcData))) {
+    const receipt = (value: PitwallRpcResponse | null): number | null => {
+      const iso = value?.telemetry?.received_at;
+      const parsed = typeof iso === "string" ? Date.parse(iso) : NaN;
+      return Number.isFinite(parsed) ? parsed : null;
+    };
+    const previousSession = telemetrySession(previous?.telemetry?.session_id, previous?.v3_normalized?.transportSessionId);
+    const nextSession = telemetrySession(rawRpcData.telemetry?.session_id, rawRpcData.v3_normalized?.transportSessionId);
+    // Een aantoonbaar nieuwe sessie is nieuwer, ook als de connectorklok
+    // terugspringt. Binnen dezelfde sessie blijft de bestaande volgorde leidend;
+    // de serverontvangsttijd is dan alleen een tiebreak tussen sessies.
+    const sessionSwitch = previousSession != null && nextSession != null && previousSession !== nextSession;
+    const previousReceipt = receipt(previous);
+    const nextReceipt = receipt(rawRpcData);
+    const older = previous != null && (sessionSwitch
+      ? (previousReceipt != null && nextReceipt != null && nextReceipt < previousReceipt)
+      : snapshotIsOlder(asOrder(previous), asOrder(rawRpcData)));
+    if (older) {
       traceSector("stale_poll_ignored", {
         scope: rpcContext,
         detail: {
-          previous_sequence: typeof previous.telemetry?.sequence === "number" ? previous.telemetry.sequence : null,
+          previous_sequence: typeof previous?.telemetry?.sequence === "number" ? previous.telemetry.sequence : null,
           next_sequence: typeof rawRpcData.telemetry?.sequence === "number" ? rawRpcData.telemetry.sequence : null,
+          session_switch: sessionSwitch,
         },
       });
     } else {
@@ -177,21 +202,50 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
       });
     }
   }
-  const rpcData = orderedRpc.current?.data ?? null;
+  const candidate = orderedRpc.current?.data ?? null;
+  const wrongSource = mismatch || Boolean(candidate?.team?.id && candidate.team.id !== selectedTeamId);
+  const rpcData = wrongSource ? null : candidate;
+  const v3 = rpcData?.v3_normalized ?? null;
+
+  /* Identiteit is een aparte, korte hold: een ontbrekend veld in één poll is
+   * "onbekend", geen wissel. De sleutel bewaart alleen bewezen historie; de
+   * actuele strategie en metingen komen altijd uit dit frame en nooit uit de
+   * vorige stand. */
+  const source = useSourceIdentity(rpcContext, sourceInputFromV3(v3, {
+    session: typeof rpcData?.telemetry?.session_id === "string" ? rpcData.telemetry.session_id : null,
+    car: typeof rpcData?.team?.car_id === "string" ? rpcData.team.car_id : null,
+  }));
+  const sourceKey = source.key;
+
+  // The team/event-bound RPC can return a fresh car without an active race.
+  // Only the explicit telemetry-only view may bypass the race-context check.
+  const context = rpcData?.context;
+  const telemetryOnly = context?.view === "none" && !context.race_run_id &&
+    (context.status === "inactive_run" || (context.status === "unlinked_telemetry" && !context.telemetry_run_id));
   const receivedAt = rpcData?.telemetry?.received_at;
-  const isLive = !rpcQuery.error && typeof receivedAt === "string" && now - Date.parse(receivedAt) < 10_000;
+  const telemetryState = useTelemetryState({scope:rpcContext,identity:sourceKey,received:receivedAt,
+    captured:rpcData?.v3_normalized?.capturedAt ?? rpcData?.telemetry?.captured_at,
+    failed:Boolean(rpcQuery.error),wrongSource: wrongSource || Boolean(!telemetryOnly && rpcData?.context && (
+      rpcData.context.status !== "live" || (rpcData.context.view && rpcData.context.view !== "live") ||
+      (rpcData.context.race_run_id && rpcData.context.telemetry_run_id !== rpcData.context.race_run_id)
+    ))});
+  const isLive = telemetryState.canAdvise;
+  const canAdvise = isLive && !telemetryOnly;
   const loading = rpcQuery.isLoading;
   const error = rpcQuery.error;
 
   /* Extract data from RPC response */
-  const strategy = rpcData?.strategy ?? null;
-  const events = rpcData?.timeline ?? [];
+  const strategy = telemetryOnly ? null : rpcData?.strategy ?? null;
+  const events = telemetryOnly ? [] : rpcData?.timeline ?? [];
   const teams = rpcData ? extractTeams(rpcData) : [];
-  const v3 = rpcData?.v3_normalized ?? null;
   // Optional learning must never delay or fail the existing telemetry query.
-  const learningEnabled = Boolean(eventId && selectedTeamId && actorId && isLive);
+  const learningEnabled = Boolean(eventId && selectedTeamId && actorId && canAdvise && source.verified &&
+    v3?.identity?.currentDriverId?.trim());
   const learningQuery = useQuery({
-    queryKey: ["pitwall", "personal-fuel", eventId, selectedTeamId, actorId],
+    // De persoonlijke reeks hangt aan de rijder; de voertuighistorie aan
+    // sourceKey. Een korte leemte in het rijdersveld houdt de oude reeks,
+    // een bewezen andere rijder start een nieuwe query.
+    queryKey: ["pitwall", "personal-fuel", eventId, selectedTeamId, actorId, sourceKey, source.driverKey],
     enabled: learningEnabled,
     queryFn: () => fetchPersonalFuelLearning(eventId, selectedTeamId!),
     refetchInterval: 5_000,
@@ -207,7 +261,7 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
   const position = extractPosition(v3);
   const pace = extractPace(v3);
   const raceClock = extractRaceClock(v3);
-  const plannedStints = rpcData?.planned_stints ?? [];
+  const plannedStints = telemetryOnly ? [] : rpcData?.planned_stints ?? [];
 
   /* S4: het bandenbeeld met zijn graad. De RPC levert één jsonb-blok; wat er
    * niet in staat wordt niet verzonnen. Ontbreekt het blok, dan valt de motor
@@ -230,7 +284,7 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
  *  get_pitwall_data.opponent_trends comes from the server-side sampled history.
  *  Client-side OpponentHistory is retained DEV-only for diagnostics (never the
  *  production authority). Two competing live trend sources are avoided. */
-  const historyRef = useRef<OpponentHistory | null>(null);
+  const history = useMemo(() => import.meta.env.DEV && sourceKey ? new OpponentHistory() : null, [sourceKey]);
   const trends: Record<string, number | null> = useMemo(() => {
     // Production: consume server-derived trends when present.
     const server = rpcData?.opponent_trends;
@@ -240,17 +294,16 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
       return map;
     }
     // DEV-only: browser-local sampled history as a diagnostics fallback.
-    if (import.meta.env.DEV) {
-      if (!historyRef.current) historyRef.current = new OpponentHistory();
+    if (history && isLive) {
       const now = Date.now() / 1000;
-      historyRef.current.record(opponents, now);
+      history.record(opponents, now);
       const map: Record<string, number | null> = {};
-      for (const o of opponents) if (o.id) map[o.id] = historyRef.current.trendFor(o.id);
+      for (const o of opponents) if (o.id) map[o.id] = history.trendFor(o.id);
       return map;
     }
     // Production without server trends yet => no trend (null).
     return {};
-  }, [rpcData, opponents]);
+  }, [rpcData, opponents, history, isLive]);
 
   /* Derive alert conditions from strategy data */
   const alerts = useMemo(() => {
@@ -258,18 +311,7 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
     if (!isLive) return [{ severity: "medium" as const, message: "Geen actuele telemetrie — controleer de verbinding; eerdere waarden kunnen verouderd zijn." }];
     if (!strategy) return list;
 
-    const lapsRemaining = strategy.fuel_laps_remaining;
-
-    if (lapsRemaining != null) {
-      if (lapsRemaining < 1) {
-        list.push({ severity: "high", message: "PIT DEZE RONDE — brandstof kritiek" });
-      } else if (lapsRemaining < 3) {
-        list.push({ severity: "high", message: `PIT OVER ${Math.floor(lapsRemaining)} — brandstof` });
-      } else if (lapsRemaining < 5) {
-        list.push({ severity: "medium", message: `PIT OVER ${Math.floor(lapsRemaining)}` });
-      }
-    }
-
+    // The decision band is the only source of pit timing.
     if (strategy.strategy_status === "low_sample") {
       list.push({ severity: "info", message: "Strategie: weinig data" });
     }
@@ -281,6 +323,7 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
   }, [strategy, isLive]);
 
   return {
+    telemetryState: { ...telemetryState, canAdvise }, sourceKey, canAdvise,
     now: new Date(now).toISOString(),
     strategy,
     events,
@@ -302,9 +345,11 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
      * componenttests zouden dan groen blijven terwijl de keten stuk is. */
     context: rpcData?.context ?? null,
     isLive,
-    tyreEstimate,
+    tyreEstimate: telemetryOnly ? null : tyreEstimate,
     learnedFuelUpper: learnedFuel?.upper ?? null,
-    fuelSamples: rpcData?.fuel_samples ?? [],
+    learnedFuelVersion: learnedFuel?.modelVersion ?? null,
+    // No stint, driver or interval evidence in this RPC. Comparisons only.
+    fuelSamples: canAdvise ? teamFuelComparison(rpcData?.fuel_samples, v3?.timing?.completedLaps, Date.parse(v3?.capturedAt ?? "")) : [],
     pitStopMeasurement,
     pitLaneSeconds: pitStopMeasurement.pitLaneSeconds,
   };

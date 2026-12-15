@@ -210,10 +210,15 @@ export const parseCapabilities = (value: unknown): SimHubCapabilities | null => 
   if (value === undefined || value === null) return null;
   const path = "payload.capabilities";
   const record = asObject(value, path);
-  allowKeys(record, ["revision", "supported"], path);
+  // The DataContract serializer emits named members; never mix the two shapes.
+  const nested = Object.prototype.hasOwnProperty.call(record, "supported");
+  allowKeys(record, nested ? ["revision", "supported"] : ["revision", "pitService", "wearObservation",
+    "lapSummary", "directIrSdk", "measurementEvents", "lapSummaries", "environment", "paceCapture",
+    "pitVisits", "sectorProgress", "stopEvidence"], path);
   const revision = optInteger(record.revision, `${path}.revision`, 1, 1000);
   if (revision === null) throw new Error(`${path}.revision is required`);
-  const supportedRecord = asObject(record.supported ?? {}, `${path}.supported`);
+  const supportedRecord = nested ? asObject(record.supported ?? {}, `${path}.supported`)
+    : Object.fromEntries(Object.entries(record).filter(([key]) => key !== "revision"));
   const keys = Object.keys(supportedRecord);
   if (keys.length > MaxCapabilityKeys) throw new Error(`${path}.supported has too many entries`);
   const supported: Record<string, number> = {};
@@ -746,7 +751,7 @@ export const parseLapSummary = (
   // Geen eigen tekenlijst: iRacing-namen bevatten accenten en punten. Alleen
   // stuurtekens zijn ongeldig; de lengte is de grens. Zo is de Edge niet
   // strenger dan de database (simhub_jvalid 'string', 1..64).
-  if (currentDriverName !== null && /[\u0000-\u001f\u007f]/.test(currentDriverName)) {
+  if (currentDriverName !== null && Array.from(currentDriverName).some(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) {
     throw new Error(`${path}.currentDriverName is invalid`);
   }
 

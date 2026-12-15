@@ -18,7 +18,7 @@ const slot = (id: string, sessionStartAt: string) => ({
   practice_start_at: null, practice_duration_minutes: null, qualifying_start_at: null,
   qualifying_duration_minutes: null, transition_duration_minutes: null, estimated_race_start_at: null,
   race_duration_minutes: null, race_lap_limit: null, session_duration_minutes: null,
-  session_timing_status: "exact" as const, label: id, active: true,
+  session_timing_status: "partial" as const, label: id, active: true,
 });
 
 describe("isRaceableCatalogEvent", () => {

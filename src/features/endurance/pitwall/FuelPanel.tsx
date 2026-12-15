@@ -1,5 +1,6 @@
+import { estimateFuelPerLap } from "./strategy/fuelModel";
 import { Fuel } from "lucide-react";
-import type { PitWindow } from "./strategy/types";
+import type { Advice, PitWindow } from "./strategy/types";
 import { finiteNonNegative } from "./elementPresentation";
 import type { PitwallPlannedStint } from "./pitwallHelpers";
 import type { PitwallStrategyRow } from "./pitwallHelpers";
@@ -9,6 +10,8 @@ import { fuelVariants, usableFuelSamples, type FuelSample } from "./strategy/fue
 import { PitwallPanel } from "./PitwallPanel";
 
 interface Props {
+  advice?: Advice;
+  currentLitres?: number | null;
   window?: PitWindow | null;
   plannedStints?: PitwallPlannedStint[];
   strategy: PitwallStrategyRow | null;
@@ -25,11 +28,9 @@ interface Props {
  * finishbehoefte en de meetbasis. Het bestaande adviesvenster wordt alleen
  * weergegeven, niet opnieuw berekend. De lijst komt uit de echte planning.
  *
- * In de testmodus levert de adapter alleen de tankinhoud. Dan staat hier de
- * meting en verder niets: geen range, geen verbruik, geen strategie die er niet
- * is.
+ * Op alle dashboards is het motoradvies leidend, ook als daar een getal ontbreekt.
  */
-export const FuelPanel = ({ strategy, window, plannedStints = [], fuelSamples = [], tankCapacityLitres = null }: Props) => {
+export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStints = [], fuelSamples = [], tankCapacityLitres = null }: Props) => {
   if (!strategy) {
     return (
       <PitwallPanel title="Brandstof & stint" slot="fuel">
@@ -38,33 +39,42 @@ export const FuelPanel = ({ strategy, window, plannedStints = [], fuelSamples = 
     );
   }
 
-  const samples = strategy.valid_fuel_sample_count;
-  const isLowSample = strategy.strategy_status === "low_sample" || samples < 5;
-  const isInsufficient = strategy.strategy_status === "insufficient_data";
-  const fuel = strategy.current_fuel_litres;
-  const laps = strategy.fuel_laps_remaining;
-  const perLap = strategy.fuel_per_lap_litres;
-  const raceAvg = strategy.race_fuel_per_lap_litres;
-  const toFinish = strategy.fuel_to_finish_litres;
-  const sufficient = strategy.fuel_sufficient_to_finish;
-  const currentLap = strategy.last_completed_laps;
-  const validWindow = window && finiteNonNegative(window.earliestLap) && finiteNonNegative(window.latestLap) && window.latestLap >= window.earliestLap ? window : null;
-  const windowPosition = validWindow && finiteNonNegative(currentLap) ? Math.max(0, Math.min(100, (currentLap - validWindow.earliestLap) / Math.max(1, validWindow.latestLap - validWindow.earliestLap) * 100)) : null;
+  // A missing model value is not permission to fall back to another calculation.
+  const samples = advice ? advice.fuel.samples : strategy.valid_fuel_sample_count;
+  const isLowSample = advice ? advice.confidence === "low" : strategy.strategy_status === "low_sample" || samples < 5;
+  const isInsufficient = advice ? advice.decision === "NO_ADVICE" : strategy.strategy_status === "insufficient_data";
+  const fuel = advice?.fuel.tankLitres !== undefined ? advice.fuel.tankLitres
+    : currentLitres !== undefined ? currentLitres : strategy.current_fuel_litres;
+  const laps = advice ? isInsufficient ? null : advice.lapsOnFuel : strategy.fuel_laps_remaining;
+  const perLap = advice ? isInsufficient ? null : advice.fuel.perLap : strategy.fuel_per_lap_litres;
+  const average = strategy.race_fuel_per_lap_litres;
+  const raceAvg = finiteNonNegative(average) && average >= .2 && average <= 15 ? average : null;
+  // Never mix a fractional clock estimate with the band’s full-lap horizon.
+  const toFinish = advice ? (isInsufficient ? null : advice.fuelToFinish?.litres ?? null)
+    : strategy.fuel_to_finish_litres;
+  const sufficient = advice ? null : strategy.fuel_sufficient_to_finish;
+  const pitLap = advice ? advice.lapsCompleted ?? null : strategy.last_completed_laps;
+  const pitWindow = advice ? advice.window : window;
+  const validWindow = pitWindow && finiteNonNegative(pitWindow.earliestLap) && finiteNonNegative(pitWindow.latestLap) && pitWindow.latestLap >= pitWindow.earliestLap ? pitWindow : null;
+  const windowPosition = validWindow && finiteNonNegative(pitLap) ? Math.max(0, Math.min(100, (pitLap - validWindow.earliestLap) / Math.max(1, validWindow.latestLap - validWindow.earliestLap) * 100)) : null;
   const consumptionDelta = finiteNonNegative(perLap) && perLap > 0 && finiteNonNegative(raceAvg) && raceAvg > 0 ? perLap - raceAvg : null;
-  const status = strategyStatusInfo(strategy.strategy_status);
+  const status = advice ? {label: isInsufficient ? "Geen advies" : isLowSample ? "Voorlopig" : "Adviesbasis"} : strategyStatusInfo(strategy.strategy_status);
   // De finishbehoefte is in liters bekend; het aantal rondes volgt daaruit, zodat
   // de scenario's met dezelfde invoer rekenen als de rest van het paneel.
-  const lapsToFinish = toFinish != null && perLap != null && perLap > 0 ? toFinish / perLap : null;
-  const scenarios = fuelScenarios({ fuelLitres: fuel, perLap, lapsRemaining: lapsToFinish, tankCapacityLitres });
+  const lapsToFinish = advice ? (isInsufficient ? null : advice.lapsToFinish) : toFinish != null && perLap != null && perLap > 0 ? toFinish / perLap : null;
+  const scenarios = fuelScenarios({ reserveLaps: advice?.fuel.reserveLaps, fuelLitres: fuel, perLap, lapsRemaining: lapsToFinish, tankCapacityLitres });
   // Vier schattingen naast elkaar. EST komt uit de rekenkern, de rest uit de
   // gemeten reeks; zonder monsters blijven die leeg in plaats van verzonnen.
   const variants = fuelVariants({ samples: fuelSamples, estPerLap: perLap, fuelLitres: fuel, lapsToFinish, tankCapacityLitres });
-  const history = usableFuelSamples(fuelSamples).slice(0, 3);
+  const comparisons = usableFuelSamples(fuelSamples);
+  const teamEstimate = estimateFuelPerLap(comparisons.map(row => row.used));
+  const history = comparisons.slice(0, 3);
 
   if (isInsufficient && fuel == null) {
     return (
       <PitwallPanel title="Brandstof & stint" slot="fuel" meta={status.label}>
-        <p className="text-[12px] text-slate-500">Geen live telemetrie</p>
+        <p className="text-[12px] text-slate-500">{advice?.reasonCode === "finish_pending" || advice?.reasonCode === "race_finished"
+          ? advice.reason : "Geen live telemetrie"}</p>
       </PitwallPanel>
     );
   }
@@ -87,7 +97,7 @@ export const FuelPanel = ({ strategy, window, plannedStints = [], fuelSamples = 
         </div>
         {laps != null && (
           <div className="text-right">
-            <p className="text-[12px] font-semibold uppercase tracking-[0.12em] text-slate-500">Nog</p>
+            <p className="text-[12px] font-semibold uppercase tracking-[0.12em] text-slate-500">{advice ? "Bereik met reserve" : "Nog"}</p>
             <p className="mt-1 font-mono text-[22px] font-bold leading-none tabular-nums text-emerald-300">{laps.toFixed(1)}</p>
             <p className="mt-1 text-[11px] text-slate-500">ronden</p>
           </div>
@@ -97,7 +107,7 @@ export const FuelPanel = ({ strategy, window, plannedStints = [], fuelSamples = 
       <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 border-t border-[#161C27] pt-2 text-[12px] leading-4">
         {perLap != null && <Row label="Verbruik" value={`${perLap.toFixed(3)} L/ronde`} />}
         {raceAvg != null && <Row label="Race gem." value={`${raceAvg.toFixed(3)} L/ronde`} />}
-        {toFinish != null && <Row label="Tot finish" value={formatFuel(toFinish)} />}
+        {toFinish != null && <Row label={advice ? "Tot finish excl. reserve" : "Tot finish"} value={formatFuel(toFinish)} />}
         {sufficient != null && (
           <Row
             label="Voldoende (zonder reserve)"
@@ -129,19 +139,13 @@ export const FuelPanel = ({ strategy, window, plannedStints = [], fuelSamples = 
             <span className="text-slate-500">L/ronde</span>
             {variants.map((variant) => (
               <span key={variant.key} className="text-right font-mono tabular-nums text-slate-200">
-                {variant.perLap != null ? variant.perLap.toFixed(3) : "—"}
+                {variant.key === "est" && perLap != null ? perLap.toFixed(3) : variant.perLap != null ? variant.perLap.toFixed(3) : "—"}
               </span>
             ))}
-            <span className="text-slate-500">Rondes</span>
+            <span className="text-slate-500">Zonder reserve (r)</span>
             {variants.map((variant) => (
               <span key={variant.key} className="text-right font-mono tabular-nums text-slate-200">
                 {variant.lapsLeft != null ? variant.lapsLeft : "—"}
-              </span>
-            ))}
-            <span className="text-slate-500">Tanken</span>
-            {variants.map((variant) => (
-              <span key={variant.key} className="text-right font-mono tabular-nums text-slate-200">
-                {variant.toAddLitres == null ? "—" : variant.toAddLitres > 0 ? formatFuel(variant.toAddLitres) : "0"}
               </span>
             ))}
           </div>
@@ -150,7 +154,9 @@ export const FuelPanel = ({ strategy, window, plannedStints = [], fuelSamples = 
 
       {history.length > 0 && (
         <p className="mt-1 text-[11px] text-slate-500" data-pitwall-fuel-history="true">
-          Laatste rondes: {history.map((sample) => `R${sample.lap} ${sample.used.toFixed(2)} L`).join(" · ")}
+          Teamhistorie · alleen vergelijking: {teamEstimate.perLap != null && teamEstimate.sigma != null &&
+            `${teamEstimate.samples} rondes · ${teamEstimate.perLap.toFixed(3)} L/ronde · spreiding ${teamEstimate.sigma.toFixed(3)} L/ronde · `}
+          {history.map((sample) => `R${sample.lap} ${sample.used.toFixed(2)} L`).join(" · ")}
         </p>
       )}
 
@@ -167,8 +173,8 @@ export const FuelPanel = ({ strategy, window, plannedStints = [], fuelSamples = 
 
       {consumptionDelta != null && <p className={`mt-1 text-[11px] ${consumptionDelta < 0 ? "text-emerald-300" : "text-orange-300"}`}>Δ vs racegem. {consumptionDelta >= 0 ? '+' : ''}{consumptionDelta.toFixed(3)} L/r</p>}
       {validWindow && <div className="mt-2 text-[12px]" data-pitwall-window="true">
-        <p className="flex justify-between text-slate-400"><span>Pitwindow{currentLap != null ? ` · nu R${currentLap}` : ""}</span><span className="font-mono text-emerald-300">R{validWindow.earliestLap}–{validWindow.latestLap}</span></p>
-        <div className="relative mt-1 h-2 rounded bg-emerald-400/20" role="img" aria-label={`Pitwindow ronde ${validWindow.earliestLap} tot ${validWindow.latestLap}${windowPosition != null ? `, huidige ronde ${currentLap}` : ''}`}>
+        <p className="flex justify-between text-slate-400"><span>Pitwindow{pitLap != null ? ` · nu R${pitLap}` : ""}</span><span className="font-mono text-emerald-300">R{validWindow.earliestLap}–{validWindow.latestLap}</span></p>
+        <div className="relative mt-1 h-2 rounded bg-emerald-400/20" role="img" aria-label={`Pitwindow ronde ${validWindow.earliestLap} tot ${validWindow.latestLap}${windowPosition != null ? `, huidige ronde ${pitLap}` : ''}`}>
           {windowPosition != null && <span className="absolute -top-0.5 h-3 w-1 bg-orange-400" style={{ left: `calc(${windowPosition}% - 2px)` }} />}
         </div>
 
@@ -180,9 +186,15 @@ export const FuelPanel = ({ strategy, window, plannedStints = [], fuelSamples = 
         </ol>
       </div>}
       <p className={`mt-1 text-[11px] ${isLowSample ? "text-amber-300/90" : "text-slate-500"}`} data-pitwall-fuel-basis="true">
-        {isInsufficient
-          ? "Alleen tankinhoud; verbruik en bereik vereisen een gebonden race."
+        {advice?.reasonCode === "pit_lane" ? "Tankstand tijdens de stop. Nieuw advies na het uitrijden."
+          : advice?.reasonCode === "finish_pending" ? advice.reason
+          : advice?.reasonCode === "race_finished" ? "Finish bereikt. Geen nieuw stopadvies."
+          : isInsufficient
+          ? advice ? "Alleen tankinhoud; nog geen betrouwbaar verbruik of bereik." : "Alleen tankinhoud; verbruik en bereik vereisen een gebonden race."
+          : advice?.fuel.basis === "learned" ? `Persoonlijke bovengrens · ${advice.fuel.modelVersion ?? "voorzichtigere schatting"} · ${samples} eigen rondes${advice.fuel.sigma == null ? " · spreiding onbekend" : ""}`
+          : advice?.fuel.source === "prior" ? `Voorlopige schatting · ${advice.fuel.basis === "connector" ? "connector" : advice.fuel.basis === "team" ? "teamverbruik" : "startwaarde"} · geen eigen meetreeks · 0 eigen rondes · spreiding onbekend`
           : `Meetbasis: ${samples} geldige samples${isLowSample ? " — weinig data" : ""}`}
+        {!isInsufficient && advice?.fuel.source === "measured" && advice.fuel.sigma != null && ` · spreiding ${advice.fuel.sigma.toFixed(3)} L/ronde`}
       </p>
     </PitwallPanel>
   );

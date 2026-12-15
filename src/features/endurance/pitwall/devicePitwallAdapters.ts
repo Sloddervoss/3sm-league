@@ -1,3 +1,4 @@
+import { representativeLapTimes } from "./strategy/fuelToFinish";
 /* Device-scope Pitwall adapters — DEV/staff "Pitwall Test" page.
  *
  * Maps a SimHub device's scoped telemetry (simhub_telemetry_latest.v3_normalized,
@@ -94,4 +95,37 @@ export function deviceTrackLabel(
   const name = v3?.identity?.trackName || legacyTrackName || "";
   const config = v3?.identity?.trackConfig ?? "";
   return [name, config].filter(Boolean).join(" - ") || "";
+}
+/** Timing only: never copy sandbox data to a different device/session or to the fuel series. */
+export function deviceLapTimes(data: {
+  device?: { id?: string };
+  v3_normalized?: { transportSessionId?: string | null };
+  lap_samples?: { lap: number; seconds: number | null; driver: string | null }[];
+} | null | undefined, deviceId: string | null | undefined, live: V3Normalized | null): number[] {
+  const session = live?.transportSessionId;
+  const completed = live?.timing?.completedLaps;
+  if (!deviceId || data?.device?.id !== deviceId || !session || session === "onbekend" ||
+      data.v3_normalized?.transportSessionId !== session || !Array.isArray(data.lap_samples) ||
+      completed == null || !Number.isSafeInteger(completed)) return [];
+  const laps = new Map<number, number | null>();
+  for (const row of data.lap_samples) {
+    if (!row || !Number.isSafeInteger(row.lap) || row.lap < 1 || row.lap > completed) continue;
+    const prior = laps.get(row.lap);
+    const seconds = row.seconds;
+    const valid = typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 20 && seconds <= 600;
+    laps.set(row.lap, valid && (prior === undefined || prior === seconds) ? seconds : null);
+  }
+  const values = [...laps].sort(([a],[b]) => b-a).slice(0,20).flatMap(([,s]) => s == null ? [] : [s]);
+  return representativeLapTimes(values, live?.timing?.bestLapTimeSeconds);
+}
+/** An unavailable optional RPC says nothing about the live lap. A matching
+ * series that failed the pace checks must not be re-used via its last value. */
+export function deviceReference(...args: Parameters<typeof deviceLapTimes>) {
+  const [data, deviceId, live] = args;
+  const lapTimeSamples = deviceLapTimes(...args);
+  const session = live?.transportSessionId;
+  const excludeLastLap = Boolean(lapTimeSamples.length === 0 && deviceId && data?.device?.id === deviceId &&
+    session && session !== "onbekend" && data.v3_normalized?.transportSessionId === session &&
+    Array.isArray(data.lap_samples) && data.lap_samples.length > 0);
+  return { lapTimeSamples, excludeLastLap };
 }

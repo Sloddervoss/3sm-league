@@ -70,7 +70,7 @@ export function PitwallContextBar({
         </div>
       ))}
 
-      {note && <p className="min-w-0 truncate text-[11px] text-slate-500">{note}</p>}
+      {note && <p className="min-w-0 break-words text-[11px] text-amber-300">{note}</p>}
 
       <div className="ml-auto flex flex-wrap items-center gap-2">
         <span
