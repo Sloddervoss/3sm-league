@@ -79,6 +79,12 @@ const resolve = async (body: unknown) => {
   return resolveTelemetryContext("test-token", body, db, async () => "hash");
 };
 
+it("isoleert ongeldige rijen en pitstatus zonder geldige tegenstanders te verliezen", async () => {
+  const result = await resolve({ ...frame([]), opponents: [null, [], 4, tegenstander({ id: "2", inPit: "false" }), tegenstander({ id: "3", inPit: false })] });
+  expect(result.result).toBe("accepted_device_context");
+  expect(result.normalized?.opponents).toMatchObject([{ id: "2", inPit: null }, { id: "3", inPit: false }]);
+});
+
 it("isoleert ontbrekende klasse en startnummer bij device-ingest; logt geen ruwe foutgegevens", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   try {

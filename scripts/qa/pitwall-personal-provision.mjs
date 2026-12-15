@@ -22,6 +22,7 @@ try {
     ${versionCheck}
     create table pitwall_learning.account_policy(owner_user_id uuid primary key, capture_enabled boolean, personal_fit_enabled boolean, serving_enabled boolean, pooling_enabled boolean default true, policy_version int default 1, check(not pooling_enabled or policy_version>=2));
     create table public.simhub_devices(id uuid, owner_user_id uuid, device_status text, device_role text, endurance_event_id uuid, endurance_team_id uuid, revoked_at timestamptz, expires_at timestamptz, last_seen_at timestamptz, paired_at timestamptz, updated_at timestamptz, last_session_id text, last_sequence bigint);
+    alter table public.simhub_devices add column race_id uuid, add column team_id uuid;
     create table public.simhub_device_health(device_id uuid,connector_version text);
     create table public.simhub_telemetry_latest(device_id uuid,owner_user_id uuid,session_id text,sequence bigint,received_at timestamptz,connector_version text,v3_normalized jsonb);
     insert into auth.users values(gen_random_uuid());
@@ -51,6 +52,8 @@ try {
   await check("delete from simhub_telemetry_latest; update simhub_devices set device_status='active_binding'", 1);
   for (const change of [
     "delete from simhub_telemetry_latest", "delete from simhub_device_health",
+    "update simhub_devices set team_id=gen_random_uuid()", "update simhub_devices set race_id=gen_random_uuid()",
+    "update simhub_devices set expires_at=now()+interval '1 hour'",
     "update simhub_devices set revoked_at=now()", "update simhub_devices set expires_at=now()",
     "update simhub_devices set device_status='revoked'", "update simhub_devices set paired_at=now()+interval '1 hour'",
     "update simhub_devices set last_seen_at=now()-interval '6 minutes',updated_at=now()-interval '6 minutes'; update simhub_telemetry_latest set received_at=now()-interval '6 minutes'",

@@ -22,6 +22,7 @@ BEGIN
     -- 'inactive' can be a paired personal sender without a team. Require
     -- a newly accepted frame, not just a heartbeat or an old attachment.
     OR (d.device_status='inactive' AND d.device_role IS NULL
+        AND d.race_id IS NULL AND d.team_id IS NULL AND d.expires_at IS NULL
         AND d.endurance_event_id IS NULL AND d.endurance_team_id IS NULL
         AND EXISTS (
           SELECT 1 FROM public.simhub_telemetry_latest t

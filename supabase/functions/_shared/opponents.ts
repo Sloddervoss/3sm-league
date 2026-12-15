@@ -40,10 +40,7 @@ export const exactKeysAllowExtra = (value: Record<string, unknown>, keys: string
   }
 };
 
-const asRecord = (value: unknown, path: string): Record<string, unknown> => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} must be an object`);
-  return value as Record<string, unknown>;
-};
+
 
 // Descriptive fields are optional, not part of device authentication. Never
 // coerce values or truncate an identifier into another driver's identifier.
@@ -113,11 +110,7 @@ const signedGap = (value: unknown, path: string): number | null => {
   return value;
 };
 
-const v3Bool = (value: unknown, path: string): boolean | null => {
-  if (value === null) return null;
-  if (typeof value !== "boolean") throw new Error(`${path} is invalid`);
-  return value;
-};
+
 
 /**
  * Parse a bounded opponent array. Accepts null/undefined => null (0.3.16/0.4.0 compat).
@@ -128,7 +121,8 @@ export const parseOpponents = (value: unknown, path = "opponents"): V3Opponent[]
   if (!Array.isArray(value)) throw new Error(`${path} must be an array or null`);
   if (value.length > MaxOpponentsPerSnapshot) throw new Error(`${path} exceeds cap ${MaxOpponentsPerSnapshot}`);
   return value.flatMap((raw, index) => {
-    const o = asRecord(raw, `${path}[${index}]`);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+    const o = raw as Record<string, unknown>;
     const id = nullableText(o.id);
     if (!id) {
       console.error("[ingest] tegenstander zonder id overgeslagen", { pad: `${path}[${index}]` });
@@ -171,7 +165,7 @@ export const parseOpponents = (value: unknown, path = "opponents"): V3Opponent[]
       gapToLeaderSeconds: gat(o.gapToLeaderSeconds, `${path}[${index}].gapToLeaderSeconds`),
       lastLapSeconds: num(o.lastLapSeconds, `${path}[${index}].lastLapSeconds`),
       bestLapSeconds: num(o.bestLapSeconds, `${path}[${index}].bestLapSeconds`),
-      inPit: v3Bool(o.inPit, `${path}[${index}].inPit`),
+      inPit: typeof o.inPit === "boolean" ? o.inPit : null,
       speedKph: num(o.speedKph, `${path}[${index}].speedKph`),
       connected: o.connected === true,
       isPlayer: o.isPlayer === true,
