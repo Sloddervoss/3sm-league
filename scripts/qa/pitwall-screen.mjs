@@ -1,0 +1,80 @@
+// Exercise the existing preservation fixtures, adding opening-viewport gates.
+// Every non-loopback request is blocked, including images, fonts and sockets.
+import { readFile, writeFile, unlink } from 'node:fs/promises';
+const file = new URL(`./.pitwall-screen-${process.pid}.mjs`, import.meta.url);
+let harness = await readFile(new URL('./pitwall-p4-preservation.mjs', import.meta.url), 'utf8');
+function inject(before, after) {
+  if (!harness.includes(before)) throw Error(`Missing QA hook: ${before}`);
+  harness = harness.replace(before, () => after);
+}
+inject('const ALL_VIEWPORTS = [', 'const ALL_VIEWPORTS = [\n  { id: "390", width: 390, height: 844, deviceScaleFactor: 1 },\n  { id: "2560", width: 2560, height: 1440, deviceScaleFactor: 1 },');
+inject('const LANGS = ["nl"]', 'const LANGS = ["nl", "en"]');
+inject('  const page = await context.newPage();', `
+  const blockedExternal = [];
+  await context.route('**/*', request => {
+    const url = new URL(request.request().url());
+    if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') return request.continue();
+    blockedExternal.push(url.origin + url.pathname);
+    return request.abort('blockedbyclient');
+  });
+  await context.routeWebSocket(/.*/, ws => {
+    const url = new URL(ws.url());
+    if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') ws.connectToServer();
+    else ws.close();
+  });
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    window.__qaScrolls = [];
+    for (const [owner, method] of [[window, 'scrollTo'], [window, 'scrollBy'], [Element.prototype, 'scrollIntoView']]) {
+      const original = owner[method];
+      owner[method] = function (...args) { window.__qaScrolls.push(method); return original.apply(this, args); };
+    }
+  });`);
+inject('    const decision = root.querySelector("[data-pitwall-decision-band]");', `
+    const decision = root.querySelector("[data-pitwall-decision-band]");
+    const call = decision?.querySelector('[role="status"]');
+    const fuel = decision?.querySelector('[data-pitwall-call-fuel]') || decision?.querySelector('.pitwall-call-stats > div');
+    const fits = el => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth)) return false;
+      for (let node = el; node; node = node.parentElement) {
+        const style = getComputedStyle(node), b = node.getBoundingClientRect();
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        if (/(hidden|clip|auto|scroll)/.test(style.overflowY) && (r.top < b.top - 1 || r.bottom > b.bottom + 1)) return false;
+      }
+      return true;
+    };
+    const opening = { call: norm(call?.innerText), fuel: norm(fuel?.innerText),
+      callBox: mark(call), fuelBox: mark(fuel), callFits: fits(call), fuelFits: fits(fuel),
+      scrollY, scriptedScrolls: [...window.__qaScrolls],
+      textOverflows: [...root.querySelectorAll('p, dt, dd, button, h2, h3')].filter(el =>
+        el.getBoundingClientRect().width > 0 && el.scrollWidth > el.clientWidth + 2 &&
+        !el.closest('table, [data-pitwall-pace-graph]')).map(el => ({text: norm(el.innerText), className: el.className,
+          delta: el.scrollWidth - el.clientWidth})).slice(0, 40)
+    };`);
+inject('      decision: {\n        present:', '      opening,\n      decision: {\n        present:');
+inject('    const normal = await collectDom(page, route.marker);', '    const normal = await collectDom(page, route.marker);\n    cell.blockedExternal = blockedExternal;');
+inject('  return issues;\n}', `
+  for (const [mode, view] of [['normal', normal], ['focus', focus]]) {
+    if (!view) continue;
+    if (!view.opening.callFits) issues.push(mode + ': opening call not fully readable');
+    if (!view.opening.fuelFits) issues.push(mode + ': opening litres not fully readable');
+    if (view.opening.scrollY !== 0 || view.opening.scriptedScrolls.length) issues.push(mode + ': automatic scroll');
+    if (view.opening.textOverflows.length) issues.push(mode + ': local text overflow');
+    if (view.overflow?.some(el => !el.contained)) issues.push(mode + ': uncontained local overflow');
+  }
+  return issues;
+}`);
+inject('    cell.extra = await measureExtra(page, route);', '    if (route.focusKind === "unsupported") cell.extra = await measureExtra(page, route);');
+inject('    cell.layout.focus = focus;', '    cell.layout.focus = focus;\n    cell.extra = await measureExtra(page, route);');
+// Avoid NL/EN screenshot collisions in the older harness.
+harness = harness.replaceAll('${viewport.id}-', '${viewport.id}-${lang}-');
+inject('main().catch((error) => {', 'export { main };\nif (false) main().catch((error) => {');
+try {
+  await writeFile(file, harness, { flag: 'wx' });
+  const { main } = await import(file.href);
+  await main();
+} finally {
+  await unlink(file);
+}

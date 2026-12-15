@@ -94,11 +94,11 @@ export function RaceTelemetryStrip({ v3, live, plannedLaps, plannedDurationMinut
       data-sector-source={usingSectorUpdates ? "live" : sectors ? "verified-lap" : "unknown"}
     >
       <KpiGroup label={<>{sectorLabel}<button type="button" className="pitwall-jump-call" onClick={event => {
-        const root = event.currentTarget.closest(".ptp-root, [data-pitwall-look]");
+        const root = event.currentTarget.closest(".ptp-root, [data-pitwall-look], [data-pitwall]");
         const band = root?.querySelector<HTMLElement>("[data-pitwall-decision-band]");
         band?.focus({ preventScroll: true });
         band?.scrollIntoView({ block: "start" });
-      }}>{english ? "Pit advice ↓" : "Pitadvies ↓"}</button></>} group="sectoren" className={`${sectorCount>3 ? "pitwall-many-sectors" : ""}${(previous || (sectors != null && !usingSectorUpdates && !live)) ? " opacity-60" : ""}`} dimmed={sectors != null && !usingSectorUpdates && (!live || previous)}>
+      }}>{english ? "Pit advice ↑" : "Pitadvies ↑"}</button></>} group="sectoren" className={`${sectorCount>3 ? "pitwall-many-sectors" : ""}${(previous || (sectors != null && !usingSectorUpdates && !live)) ? " opacity-60" : ""}`} dimmed={sectors != null && !usingSectorUpdates && (!live || previous)}>
         {sectorCount === 0 && <Cell label="Sectorindeling onbekend" value="—" compact />}
         {usingSectorUpdates && Array.from({length:sectorCount},(_,i)=>(
           <SectorKpi key={i} label={`S${i+1}`} slot={playerTiming?.slots[i] ?? null} compact={sectorCount>3} />

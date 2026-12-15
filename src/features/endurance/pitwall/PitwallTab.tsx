@@ -229,6 +229,10 @@ export const PitwallTab = ({ event }: Props) => {
       data-pitwall-focus={isFocusMode ? "true" : undefined}
       data-pitwall-mode="endurance"
     >
+      {strategy ? <DecisionBand advice={canAdvise ? advice : withoutLiveTelemetry(advice)}
+              live={isDemo ? undefined : isLive} capturedAt={isDemo ? null : real.v3?.capturedAt}
+              currentDriver={isDemo ? null : real.v3?.identity?.currentDriverName} nextDriver={nextDriverName} /> : undefined}
+
       {/* === CONTEXTREGEL — race, team, rijder, verbindingsstatus === */}
       <PitwallContextBar
         eyebrow="3SM · Endurance"
@@ -360,9 +364,7 @@ export const PitwallTab = ({ event }: Props) => {
         <div className="min-w-0 space-y-3 2xl:col-start-1 2xl:row-start-1">
           <PitwallDashboard key={sourceKey}
             kpi={<RaceTelemetryStrip contextKey={isLive || real.telemetryState?.status === "delayed" ? sourceKey : undefined} plannedLaps={event.plannedLaps} plannedDurationMinutes={event.plannedDurationMinutes} v3={isDemo ? null : real.v3 ?? null} live={isLive} />}
-            decision={strategy ? <DecisionBand advice={canAdvise ? advice : withoutLiveTelemetry(advice)}
-              live={isDemo ? undefined : isLive} capturedAt={isDemo ? null : real.v3?.capturedAt}
-              currentDriver={isDemo ? null : real.v3?.identity?.currentDriverName} nextDriver={nextDriverName} /> : undefined}
+
             notice={isLive && !canAdvise ? <PitSectorClockLine raw={real.v3?.sectorProgress} /> :
               <PitStopAnchor
                 source={isDemo ? null : { eventId: event.id, teamId: selectedTeamId }}

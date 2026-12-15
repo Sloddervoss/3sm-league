@@ -153,7 +153,7 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
 
   return (
     <section
-      className={`flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-start sm:justify-between ${rand}`}
+      className={`pitwall-call-layout rounded-2xl border ${rand}`}
       tabIndex={-1}
       data-pitwall-decision-band="true"
       data-pitwall-call={advice.decision}
@@ -307,7 +307,7 @@ export function DecisionBand({ advice: source, live, capturedAt, currentDriver, 
       </div>
 
       {rustig ? context : (
-        <div className="pitwall-call-stats shrink-0">
+        <div className="pitwall-call-stats shrink-0" data-pitwall-call-fuel="true">
           <div className="flex items-stretch gap-2">
             <Stat
               icon={<Fuel className="h-4 w-4" />}
