@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MaxOpponentsPerSnapshot } from "../../supabase/functions/_shared/opponents";
 import { resolveTelemetryContext } from "../../supabase/functions/simhub-ingest-v3/context";
 
@@ -78,6 +78,31 @@ const resolve = async (body: unknown) => {
   };
   return resolveTelemetryContext("test-token", body, db, async () => "hash");
 };
+
+it("isoleert ongeldige rijen en pitstatus zonder geldige tegenstanders te verliezen", async () => {
+  const result = await resolve({ ...frame([]), opponents: [null, [], 4, tegenstander({ id: "2", inPit: "false" }), tegenstander({ id: "3", inPit: false })] });
+  expect(result.result).toBe("accepted_device_context");
+  expect(result.normalized?.opponents).toMatchObject([{ id: "2", inPit: null }, { id: "3", inPit: false }]);
+});
+
+it("isoleert ontbrekende klasse en startnummer bij device-ingest; logt geen ruwe foutgegevens", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const body = frame([tegenstander({ carNumber: "", carClass: " " }), tegenstander({ id: "2" })]);
+    const result = await resolve(body);
+    expect(result.result).toBe("accepted_device_context");
+    expect(result.normalized?.opponents).toMatchObject([{ carClass: null, carNumber: null }, { id: "2" }]);
+    expect(result.normalized?.fuel.fuelLitres).toBe(44.8);
+    expect((await resolve({ ...body, sequence: -1 })).result).toBe("invalid_payload");
+    expect((await resolve({ ...body, protocolVersion: "private-value" })).result).toBe("unsupported_version");
+    expect(log.mock.calls).toEqual([
+      ["[ingest] payload afgekeurd", { code: "sequence" }],
+      ["[ingest] payload afgekeurd", { code: "protocol" }],
+    ]);
+  } finally {
+    log.mockRestore();
+  }
+});
 
 const encoder = new TextEncoder();
 const utf8Bytes = (value: unknown): number => encoder.encode(JSON.stringify(value)).byteLength;

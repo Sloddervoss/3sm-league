@@ -40,16 +40,12 @@ export const exactKeysAllowExtra = (value: Record<string, unknown>, keys: string
   }
 };
 
-const asRecord = (value: unknown, path: string): Record<string, unknown> => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} must be an object`);
-  return value as Record<string, unknown>;
-};
 
-const text = (value: unknown, path: string, max = 120): string => {
-  if (typeof value !== "string" || !value.trim() || value.length > max) throw new Error(`${path} is invalid`);
-  return value.trim();
-};
-const nullableText = (value: unknown, path: string): string | null => (value === null ? null : text(value, path));
+
+// Descriptive fields are optional, not part of device authentication. Never
+// coerce values or truncate an identifier into another driver's identifier.
+const nullableText = (value: unknown): string | null =>
+  typeof value === "string" && value.length <= 120 ? value.trim() || null : null;
 
 /** Additief model: de producer mag het veld weglaten (dan null) en mag het bij
  * een vol budget per rij weglaten. De grens is in tekens, zoals de rest van dit
@@ -104,33 +100,30 @@ const SignedGapLimitSeconds = 86400;
 const signedGap = (value: unknown, path: string): number | null => {
   if (value === null || value === undefined) return null;
   if (typeof value !== "number" || !Number.isFinite(value)) {
-    console.error("[ingest] gat is niet-numeriek, veld leeggemaakt", { pad: path, waarde: String(value) });
+    console.error("[ingest] gat is niet-numeriek, veld leeggemaakt", { pad: path });
     return null;
   }
   if (value < -SignedGapLimitSeconds || value > SignedGapLimitSeconds) {
-    console.error("[ingest] gat buiten bereik, veld leeggemaakt", { pad: path, waarde: String(value) });
+    console.error("[ingest] gat buiten bereik, veld leeggemaakt", { pad: path });
     return null;
   }
   return value;
 };
 
-const v3Bool = (value: unknown, path: string): boolean | null => {
-  if (value === null) return null;
-  if (typeof value !== "boolean") throw new Error(`${path} is invalid`);
-  return value;
-};
+
 
 /**
  * Parse a bounded opponent array. Accepts null/undefined => null (0.3.16/0.4.0 compat).
- * Rejects: non-array, > cap, entries missing `id`, NaN/Infinity/out-of-range numerics.
+ * Reject non-arrays and oversized lists. Skip unusable IDs; isolate bad metadata.
  */
 export const parseOpponents = (value: unknown, path = "opponents"): V3Opponent[] | null => {
   if (value === null || value === undefined) return null;
   if (!Array.isArray(value)) throw new Error(`${path} must be an array or null`);
   if (value.length > MaxOpponentsPerSnapshot) throw new Error(`${path} exceeds cap ${MaxOpponentsPerSnapshot}`);
   return value.flatMap((raw, index) => {
-    const o = asRecord(raw, `${path}[${index}]`);
-    const id = nullableText(o.id, `${path}[${index}].id`);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+    const o = raw as Record<string, unknown>;
+    const id = nullableText(o.id);
     if (!id) {
       console.error("[ingest] tegenstander zonder id overgeslagen", { pad: `${path}[${index}]` });
       return [];
@@ -141,7 +134,7 @@ export const parseOpponents = (value: unknown, path = "opponents"): V3Opponent[]
       try {
         return v3Number(v, p, opties);
       } catch {
-        console.error("[ingest] tegenstanderveld ongeldig, veld leeggemaakt", { pad: p, waarde: String(v) });
+        console.error("[ingest] tegenstanderveld ongeldig, veld leeggemaakt", { pad: p });
         return null;
       }
     };
@@ -154,16 +147,16 @@ export const parseOpponents = (value: unknown, path = "opponents"): V3Opponent[]
     const gat = (v: unknown, p: string): number | null => signedGap(v, p);
     const rij: V3Opponent = {
       id,
-      carNumber: nullableText(o.carNumber, `${path}[${index}].carNumber`),
-      driverName: nullableText(o.driverName, `${path}[${index}].driverName`),
+      carNumber: nullableText(o.carNumber),
+      driverName: nullableText(o.driverName),
       carName: opponentCarName(o.carName, `${path}[${index}].carName`),
       // Additive fields: older connectors omit these. Bad rating data never costs a row.
       irating: o.irating == null ? null : zacht(o.irating, `${path}[${index}].irating`, { integer: true, min: 1, max: 100000, sentinels: [0, -1] }),
       safetyRating: o.safetyRating == null ? null : zacht(o.safetyRating, `${path}[${index}].safetyRating`, { min: 0, max: 4.99 }),
       licenseClass: typeof o.licenseClass === "string" && ["R", "D", "C", "B", "A", "Pro", "WC"].includes(o.licenseClass) ? o.licenseClass : null,
-      teamName: nullableText(o.teamName, `${path}[${index}].teamName`),
-      carClass: nullableText(o.carClass, `${path}[${index}].carClass`),
-      carClassId: nullableText(o.carClassId, `${path}[${index}].carClassId`),
+      teamName: nullableText(o.teamName),
+      carClass: nullableText(o.carClass),
+      carClassId: nullableText(o.carClassId),
       position: posNum(o.position, `${path}[${index}].position`),
       classPosition: posNum(o.classPosition, `${path}[${index}].classPosition`),
       lap: lapNum(o.lap, `${path}[${index}].lap`),
@@ -172,7 +165,7 @@ export const parseOpponents = (value: unknown, path = "opponents"): V3Opponent[]
       gapToLeaderSeconds: gat(o.gapToLeaderSeconds, `${path}[${index}].gapToLeaderSeconds`),
       lastLapSeconds: num(o.lastLapSeconds, `${path}[${index}].lastLapSeconds`),
       bestLapSeconds: num(o.bestLapSeconds, `${path}[${index}].bestLapSeconds`),
-      inPit: v3Bool(o.inPit, `${path}[${index}].inPit`),
+      inPit: typeof o.inPit === "boolean" ? o.inPit : null,
       speedKph: num(o.speedKph, `${path}[${index}].speedKph`),
       connected: o.connected === true,
       isPlayer: o.isPlayer === true,

@@ -12,7 +12,11 @@ const load = (name: string) => JSON.parse(Deno.readTextFileSync(`${fixtures}/${n
 Deno.test("normal upgrade metadata is optional, policy/capability scoped and hop-free", () => {
   const allow = { captureAllowed: true, policyVersion: 1 };
   for (const mode of ["off", "unavailable"]) equal(observationUpgradeMetadata(mode, allow, true, device, "owner"), {});
-  for (const policy of [undefined, { captureAllowed: false, policyVersion: null }, { captureAllowed: true, policyVersion: 2 }])
+  const second = { captureAllowed: true, policyVersion: 2 };
+  equal(observationUpgradeMetadata("on", second, true, device, "owner"), { identity: { deviceId: device, ownerUserId: "owner" }, observationSchemas: [1, 2] });
+  equal(observationUpgradeMetadata("on", second, false, device, "owner"), { identity: { deviceId: device, ownerUserId: "owner" } });
+  equal(observationUpgradeMetadata("on", second, true, device, null), {});
+  for (const policy of [undefined, { captureAllowed: false, policyVersion: null }, { captureAllowed: false, policyVersion: 2 }, { captureAllowed: true, policyVersion: 3 }])
     equal(observationUpgradeMetadata("on", policy, true, device, "owner"), {});
   equal(observationUpgradeMetadata("on", allow, false, device, "owner"), { identity: { deviceId: device, ownerUserId: "owner" } });
   equal(observationUpgradeMetadata("on", allow, true, device, "owner"), { identity: { deviceId: device, ownerUserId: "owner" }, observationSchemas: [1, 2] });

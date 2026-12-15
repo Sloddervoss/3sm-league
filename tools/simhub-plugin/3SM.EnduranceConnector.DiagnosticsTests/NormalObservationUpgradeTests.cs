@@ -70,10 +70,12 @@ internal static class NormalObservationUpgradeTests
 
     public static int Run(Action<string, bool, string> check)
     {
-        return RunAsync(check).GetAwaiter().GetResult();
+        return RunAsync(check, Response).GetAwaiter().GetResult()
+            + RunAsync((name, pass, detail) => check("policy2-" + name, pass, detail),
+                Response.Replace("\"policyVersion\":1", "\"policyVersion\":2")).GetAwaiter().GetResult();
     }
 
-    private static async Task<int> RunAsync(Action<string, bool, string> check)
+    private static async Task<int> RunAsync(Action<string, bool, string> check, string Response)
     {
         var count = 0;
         Action<string, bool> ok = (name, pass) => { count++; check("NU-" + name, pass, "real producer seam"); };
@@ -88,7 +90,7 @@ internal static class NormalObservationUpgradeTests
             && !absent.ObservationPairingGeneration.HasValue && !legacy.ObservationPairingGeneration.HasValue);
         var settings = Settings();
         var cache = new ObservationReadinessCache(() => 1000);
-        var handler = new Handler();
+        var handler = new Handler { Body = Response };
         using (var http = new HttpClient(handler))
         {
             using (var host = Host(settings, path, cache, http))

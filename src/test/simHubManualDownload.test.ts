@@ -5,23 +5,23 @@ import { describe, expect, it } from "vitest";
 const page = readFileSync("src/pages/SimHubPairingPage.tsx", "utf8");
 const guide = readFileSync("docs/simhub-update-gids.md", "utf8");
 const runbook = readFileSync("docs/runbooks/simhub-plugin-release.md", "utf8");
-const versionedPath = "public/downloads/3SM.EnduranceConnector-0.7.6.9.zip";
+const versionedPath = "public/downloads/3SM.EnduranceConnector-0.7.6.10.zip";
 const latestPath = "public/downloads/3SM.EnduranceConnector-latest.zip";
-const expectedZipSha = "b62980054b41c6106a6ccf759c29c0fda90001c08af1718d9a3c3b6b0f90ab1d";
+const expectedZipSha = "4c8ad7168a942c9a64e11dd2dbeec64cd31b0e5f4ded94b1601b087a2b006a76";
 const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 describe("public SimHub connector human download", () => {
   it("routes the public-facing button to the stable ZIP, never the updater DLL", () => {
-    expect(page).toContain('href="/downloads/3SM.EnduranceConnector-0.7.6.9.zip"');
-    expect(page).toContain("Versie 0.7.6.9 · Handmatige installatie");
+    expect(page).toContain('href="/downloads/3SM.EnduranceConnector-0.7.6.10.zip"');
+    expect(page).toContain("Versie 0.7.6.10 · Handmatige installatie");
     expect(page).not.toContain('href="/downloads/3SM.EnduranceConnector-0.3.9.0.dll"');
   });
 
   it("ships immutable versioned and stable ZIP artifacts with identical bytes", () => {
     expect(existsSync(versionedPath)).toBe(true);
     expect(existsSync(latestPath)).toBe(true);
-    expect(statSync(versionedPath).size).toBe(470104);
-    expect(statSync(latestPath).size).toBe(470104);
+    expect(statSync(versionedPath).size).toBe(470176);
+    expect(statSync(latestPath).size).toBe(470176);
     expect(sha256(versionedPath)).toBe(expectedZipSha);
     expect(sha256(latestPath)).toBe(expectedZipSha);
   });
@@ -32,6 +32,6 @@ describe("public SimHub connector human download", () => {
     expect(runbook).toContain("The public-facing website button points to the HUMAN ZIP.");
     expect(guide).toContain("3SM.EnduranceConnector-latest.zip");
     expect(guide).toContain("0.3.8.0 → 0.3.9.0");
-    expect(guide).toContain("Huidige versie: `0.7.6.9`");
+    expect(guide).toContain("Huidige versie: `0.7.6.10`");
   });
 });

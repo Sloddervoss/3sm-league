@@ -166,7 +166,7 @@ namespace ThreeSM.EnduranceConnector
 
         /// <summary>
         /// Positive tow time is an observed tow. Zero is safe only with player in
-        /// active car physics on the track (irsdk_TrkLoc OnTrack=3). Other physical
+        /// active car physics on track, approaching/in pit lane or in stall. Other physical
         /// states are unknown, not inferred reset events or proof of absence.
         /// </summary>
         public bool? ReadResetOrTow()
@@ -174,9 +174,13 @@ namespace ThreeSM.EnduranceConnector
             var tow = ReadScalar("PlayerCarTowTime", TypeFloat);
             if (!tow.HasValue || tow.Value < 0 || tow.Value > 86400) return null;
             if (tow.Value > 0) return true;
+            // irsdk_TrkLoc is not OnPitRoad: the approach starts before pit entry.
+            const int inPitStall = 1, approachingPits = 2, onTrack = 3;
+            var location = ReadScalar("PlayerTrackSurface", TypeInt);
             return ReadScalar("IsOnTrack", TypeBool) == 1
                 && ReadScalar("IsOnTrackCar", TypeBool) == 1
-                && ReadScalar("PlayerTrackSurface", TypeInt) == 3 ? (bool?)false : null;
+                && (location == inPitStall || location == approachingPits || location == onTrack)
+                ? (bool?)false : null;
         }
 
         // The production BuildMeasurementSample seam, also exercised on byte images.

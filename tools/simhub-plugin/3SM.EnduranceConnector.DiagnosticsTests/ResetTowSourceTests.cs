@@ -36,7 +36,8 @@ internal static class ResetTowSourceTests
         Array.Copy(BitConverter.GetBytes(tow), 0, bytes, Data, 4);
         bytes[Data + 8] = mode == "not-in-car" ? (byte)0 : mode == "invalid-bool" ? (byte)2 : (byte)1;
         bytes[Data + 16] = mode == "no-physics" ? (byte)0 : (byte)1;
-        Int(bytes, Data + 24, mode == "surface" ? -1 : mode == "surface-range" ? 4 : 3);
+        Int(bytes, Data + 24, mode == "surface" ? -1 : mode == "surface-range" ? 4 :
+            mode == "off-track" ? 0 : mode == "stall" ? 1 : mode == "lane" ? 2 : 3);
         var clock = mode == "source-clock-reset" ? 90 : 100 + step * 0.1;
         if (mode == "source-clock-gap") clock += 2;
         if (mode == "source-clock-null") clock = double.NaN;
@@ -87,6 +88,21 @@ internal static class ResetTowSourceTests
     public static int Run(Action<string, bool, string> check)
     {
         var count = 0;
+        foreach (var middle in new[] { "stall", "lane", "tow", "missing", "off-track", "no-physics" })
+        {
+            var tracker = new PitServiceTracker("segment");
+            for (var i = 0; i <= 420; i++)
+            {
+                var sample = Sample(i, i == 210 ? middle : i >= 5 && i <= 415 ? "lane" : "clean");
+                sample.OnPitRoad = i >= 10 && i < 410;
+                tracker.Update(sample);
+            }
+            var edges = tracker.DrainEdges();
+            check("sdk-visit-" + middle, edges.Count == 2 && edges[0].Valid
+                && edges[0].PitVisitId == edges[1].PitVisitId && edges[1].Kind == "pit_out"
+                && edges[1].Valid == (middle == "stall" || middle == "lane"), "SDK through pit tracker");
+            count++;
+        }
         foreach (var mode in new[] { "clean", "tow", "source-clock-reset", "source-lap-reset", "tick-reset",
             "missing", "null-sdk", "disconnected", "negative", "large", "nan", "infinity", "wrong-type",
             "bad-offset", "array", "not-in-car", "no-physics", "invalid-bool", "surface", "surface-range",
