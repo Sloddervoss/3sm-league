@@ -304,16 +304,20 @@ Deno.test({
   },
 });
 
-for (const setting of ["false", "absent", "unavailable"]) Deno.test({
-  name: `real entry: ${setting} overrides forged intent before SQL and does no policy hop`,
+for (const setting of ["false", "absent", "unavailable", "default", "disabled", "active"]) Deno.test({
+  name: `real entry: tyre proof and forged intent (observation/shadow: ${setting})`,
   fn: async () => {
+    const on = ["default", "disabled", "active"].includes(setting);
     const originalFetch = globalThis.fetch;
     const originalServe = Deno.serve;
-    const env = ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SIMHUB_OBSERVATION_V1_ENABLED"];
+    const env = ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SIMHUB_OBSERVATION_V1_ENABLED", "TYRE_SHADOW_SESSIONS_V2"];
     const previous = env.map(key => Deno.env.get(key));
     let handler: ((request: Request) => Response | Promise<Response>) | undefined;
     const calls: string[] = [];
     let tyreRaw: Record<string, unknown> | undefined;
+    let policy: unknown = { captureAllowed: true, policyVersion: 2 };
+    let owner: string | null = "owner";
+    let result = "accepted";
     const token = "s2e5-synthetic-device-token-000000000000";
     const fixture = JSON.parse(await Deno.readTextFile(
       new URL("../../../tools/simhub-plugin/3SM.EnduranceConnector.DiagnosticsTests/Fixtures/v3-frame-baseline.json", import.meta.url),
@@ -322,23 +326,24 @@ for (const setting of ["false", "absent", "unavailable"]) Deno.test({
       Deno.env.set(env[0], "http://s2e5.invalid");
       Deno.env.set(env[1], "synthetic-lab-service-key");
       if (setting === "absent") Deno.env.delete(env[2]);
-      else Deno.env.set(env[2], setting === "unavailable" ? "true" : "false");
+      else Deno.env.set(env[2], setting === "false" ? "false" : "true");
+      if (setting === "default") Deno.env.delete(env[3]);
+      else Deno.env.set(env[3], setting === "disabled" ? "false" : "true");
       Deno.serve = ((callback: typeof handler) => { handler = callback; return {}; }) as typeof Deno.serve;
-      globalThis.fetch = async (input, init) => {
+      globalThis.fetch = (input, init) => {
         const url = new URL(String(input));
         const name = url.pathname.split("/").at(-1)!;
         calls.push(name);
         const reply = (body: unknown) =>
-          new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
-        if (name === "simhub_observation_v1_available") return reply(false);
+          Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
+        if (name === "simhub_observation_v1_available") return reply(on);
         if (name === "simhub_devices") {
-          return reply({ id: "d5000000-0000-4000-8000-000000000004", owner_user_id: "owner", revoked_at: null, connector_id: "lab", endurance_event_id: null, endurance_team_id: null });
+          return reply({ id: "d5000000-0000-4000-8000-000000000004", owner_user_id: owner, revoked_at: null, connector_id: "lab", endurance_event_id: null, endurance_team_id: null });
         }
         if (name === "simhub_persist_v3") {
           const args = JSON.parse(String(init?.body));
-          assert(args.p_v3_normalized.observationPolicyRequested === false, "forged intent reached SQL");
-          // The database would still return the column; the Edge must not use it.
-          return reply([{ result: "accepted", received_at: "synthetic", observation_policy: { captureAllowed: true, policyVersion: 2 } }]);
+          assert(args.p_v3_normalized.observationPolicyRequested === on, "forged intent reached SQL");
+          return reply([{ result, received_at: "synthetic", observation_policy: policy }]);
         }
         if (name === "simhub_observation_policy_v1") return reply({ captureAllowed: true, policyVersion: 2 });
         if (name === "simhub_record_tyre_observations") {
@@ -347,30 +352,78 @@ for (const setting of ["false", "absent", "unavailable"]) Deno.test({
         }
         throw new Error("unexpected URL " + url.pathname);
       };
-      // A distinct module instance so the env flag is read as "false".
+      // Isolate startup flags and capability cache.
       await import(new URL(`./index.ts?s2e5-mode-${setting}`, import.meta.url).href);
       assert(handler, "actual entry did not register handler");
-      const response = await handler!(new Request("http://s2e5.invalid/functions/v1/simhub-ingest-v3", {
-        method: "POST",
-        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-        body: JSON.stringify({ ...fixture, ownerUserId: "forged", observationPolicyRequested: true,
-          session: { ...fixture.session, sessionType: setting === "absent" ? "Practice" : "Race",
-            ...(setting === "unavailable" ? {} : { observedSessionId: "sim-sub24-s2" }) },
-          capturedAt: new Date().toISOString(), sequence: 1 }),
-      }));
-      const json = (await response.json()) as unknown as Reply;
-      assert(response.status === 202, "flag off lost core");
-      assert(tyreRaw, "existing observation write must still run");
-      const proof = tyreRaw!.shadowRaceV1 as Record<string, unknown> | undefined;
-      if (setting === "false") {
-        assert(proof?.owner === "owner" && proof.race === "sim-sub24-s2" && proof.track === 42,
-          "race proof must bind same frame and server-resolved owner");
-      } else assert(proof === undefined, "practice or unproven race was marked trainable");
-      assert(!calls.includes("simhub_observation_policy_v1"), "flag off queried the policy RPC");
-      assert(calls.includes("simhub_observation_v1_available") === (setting === "unavailable"), "mode probe mismatch");
-      assert(json.observation.enabled === (setting === "unavailable"), "flag not reported");
-      assert(json.observation.mode !== "on", "mode not off");
-      assert(!("policy" in json.observation), "flag off published a policy");
+      const capturedAt = new Date().toISOString();
+      const expected = { owner: "owner", race: "sim-sub24-s2", driver: "user-jaimy", car: "car-mercedes-gt3",
+        track: 42, layout: "Full Course", compound: 4, capturedAt, inCar: true };
+      const request = (sessionType: string, session = {}, identity = {}, tyres = {}) => {
+        calls.length = 0;
+        tyreRaw = undefined;
+        return handler!(new Request("http://s2e5.invalid/functions/v1/simhub-ingest-v3", {
+          method: "POST",
+          headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+          body: JSON.stringify({ ...fixture, ownerUserId: "forged", observationPolicyRequested: true,
+            shadowSessionV2: { owner: "forged" }, observation_policy: { captureAllowed: true, policyVersion: 1 },
+            session: { ...fixture.session, sessionType, observedSessionId: expected.race, ...session },
+            identity: { ...fixture.identity, ...identity }, tyres: { ...fixture.tyres, ...tyres }, capturedAt, sequence: 1 }),
+        }));
+      };
+      const send = async (...args: Parameters<typeof request>) => {
+        const [sessionType] = args;
+        const response = await request(...args);
+        const json = await response.json() as Reply;
+        assert(response.status === 202 && tyreRaw, `${sessionType}: lost accepted frame or tyre write`);
+        const raw = tyreRaw!;
+        assert(calls.filter(x => x === POLICY).length === (policy === undefined && on ? 1 : 0), "policy hop changed");
+        assert(calls.filter(x => x === PERSIST).length === 1 &&
+          calls.filter(x => x === "simhub_record_tyre_observations").length === 1, "write count changed");
+        assert((json.observation.mode === "on") === on, "mode mismatch");
+        assert(json.observation.enabled === (on || setting === "unavailable"), "flag not reported");
+        if (on && policy === undefined) assert(json.observation.policy.policyVersion === 2, "fallback ACK lost");
+        if (!on) assert(!("policy" in json.observation), "flag off published a policy");
+        if (sessionType !== "Race") assert(!("shadowRaceV1" in raw), "non-race got race proof");
+        return raw;
+      };
+      const practice = await send("Practice");
+      assert(calls.includes("simhub_observation_v1_available") === (on || setting === "unavailable"), "mode probe mismatch");
+      const race = await send("Race");
+      assert(JSON.stringify(race.shadowRaceV1) === JSON.stringify(expected) && !("shadowSessionV2" in race), "race changed");
+      assert(!("shadowRaceV1" in await send("Race", { observedSessionId: null })), "unproven race");
+      if (setting !== "active") {
+        assert(!("shadowSessionV2" in practice) && !("shadowSessionV2" in await send("Offline Testing")), "inactive proof");
+        return;
+      }
+      const checkProof = (raw: Record<string, unknown>, kind: string, policyVersion: number, compound: number) => {
+        const proof = raw.shadowSessionV2 as Record<string, unknown> | undefined;
+        const fields = Object.entries({ ...expected, compound, kind, policyVersion });
+        assert(proof && Object.keys(proof).length === fields.length && fields.every(([k, v]) => proof[k] === v),
+          `${kind}: wrong same-frame proof`);
+      };
+      checkProof(practice, "practice", 2, 4);
+      policy = { captureAllowed: true, policyVersion: 1 };
+      checkProof(await send("Offline Testing", {}, {}, { compoundId: 0 }), "offline testing", 1, 0);
+      for (const kind of ["Qualifying", "Testing", "Open Practice"]) {
+        assert(!("shadowSessionV2" in await send(kind)), `${kind} got proof`);
+      }
+      for (const field of ["currentDriverId", "carId", "trackId", "trackConfig"]) {
+        assert(!("shadowSessionV2" in await send("Practice", {}, { [field]: null })), `missing ${field}`);
+      }
+      assert(!("shadowSessionV2" in await send("Practice", { observedSessionId: null })), "missing session");
+      assert(!("shadowSessionV2" in await send("Practice", { isInCar: false })), "not driving");
+      assert(!("shadowSessionV2" in await send("Practice", {}, {}, { compoundId: null })), "missing compound");
+      owner = null;
+      assert(!("shadowSessionV2" in await send("Practice")), "missing owner");
+      owner = "owner";
+      result = "replayed";
+      assert((await request("Practice")).status === 409 && !calls.includes("simhub_record_tyre_observations"),
+        "replayed frame wrote tyre evidence");
+      result = "accepted";
+      for (policy of [null, { captureAllowed: false, policyVersion: 2 }, { captureAllowed: "true", policyVersion: 1 },
+        { captureAllowed: true, policyVersion: 3 }, { captureAllowed: true, policyVersion: "1" }, undefined]) {
+        assert(!("shadowSessionV2" in await send("Practice")), `unauthorized policy: ${JSON.stringify(policy)}`);
+      }
     } finally {
       globalThis.fetch = originalFetch;
       Deno.serve = originalServe;
