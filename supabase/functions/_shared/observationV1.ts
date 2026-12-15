@@ -391,9 +391,9 @@ const parseCapture = (value: unknown): ObservationV1["capture"] | Failure => {
     "deviceId",
     "observation.capture.deviceId",
   );
-  if (!device.ok) return device;
+  if (device.ok === false) return device;
   const uuid = uuidIn(device.value, "observation.capture.deviceId");
-  if (!uuid.ok) return uuid;
+  if (uuid.ok === false) return uuid;
   return { deviceId: uuid.value };
 };
 
@@ -417,91 +417,91 @@ const parseInterval = (value: unknown): ObservationV1["interval"] | Failure => {
     "firstSampleAt",
     "observation.interval.firstSampleAt",
   );
-  if (!first.ok) return first;
+  if (first.ok === false) return first;
   const firstAt = timestampIn(
     first.value,
     "observation.interval.firstSampleAt",
   );
-  if (!firstAt.ok) return firstAt;
+  if (firstAt.ok === false) return firstAt;
 
   const last = requiredValue(
     value,
     "lastSampleAt",
     "observation.interval.lastSampleAt",
   );
-  if (!last.ok) return last;
+  if (last.ok === false) return last;
   const lastAt = timestampIn(last.value, "observation.interval.lastSampleAt");
-  if (!lastAt.ok) return lastAt;
+  if (lastAt.ok === false) return lastAt;
 
   const samples = requiredValue(
     value,
     "samples",
     "observation.interval.samples",
   );
-  if (!samples.ok) return samples;
+  if (samples.ok === false) return samples;
   const sampleCount = integerIn(
     samples.value,
     "observation.interval.samples",
     1,
     OBSERVATION_V1_MAX_SAMPLES,
   );
-  if (!sampleCount.ok) return sampleCount;
+  if (sampleCount.ok === false) return sampleCount;
 
   const maxGap = requiredValue(
     value,
     "maxGapSeconds",
     "observation.interval.maxGapSeconds",
   );
-  if (!maxGap.ok) return maxGap;
+  if (maxGap.ok === false) return maxGap;
   const maxGapValue = numberIn(
     maxGap.value,
     "observation.interval.maxGapSeconds",
     0,
     OBSERVATION_V1_MAX_SECONDS,
   );
-  if (!maxGapValue.ok) return maxGapValue;
+  if (maxGapValue.ok === false) return maxGapValue;
 
   const unknown = requiredValue(
     value,
     "unknownSeconds",
     "observation.interval.unknownSeconds",
   );
-  if (!unknown.ok) return unknown;
+  if (unknown.ok === false) return unknown;
   const unknownValue = numberIn(
     unknown.value,
     "observation.interval.unknownSeconds",
     0,
     OBSERVATION_V1_MAX_SECONDS,
   );
-  if (!unknownValue.ok) return unknownValue;
+  if (unknownValue.ok === false) return unknownValue;
 
   const edgeBefore = requiredValue(
     value,
     "edgeBeforeSeconds",
     "observation.interval.edgeBeforeSeconds",
   );
-  if (!edgeBefore.ok) return edgeBefore;
+  if (edgeBefore.ok === false) return edgeBefore;
   const edgeBeforeValue = numberIn(
     edgeBefore.value,
     "observation.interval.edgeBeforeSeconds",
     0,
     OBSERVATION_V1_MAX_SECONDS,
   );
-  if (!edgeBeforeValue.ok) return edgeBeforeValue;
+  if (edgeBeforeValue.ok === false) return edgeBeforeValue;
 
   const edgeAfter = requiredValue(
     value,
     "edgeAfterSeconds",
     "observation.interval.edgeAfterSeconds",
   );
-  if (!edgeAfter.ok) return edgeAfter;
+  if (edgeAfter.ok === false) return edgeAfter;
   const edgeAfterValue = numberIn(
     edgeAfter.value,
     "observation.interval.edgeAfterSeconds",
     0,
     OBSERVATION_V1_MAX_SECONDS,
   );
-  if (!edgeAfterValue.ok) return edgeAfterValue;
+  if (edgeAfterValue.ok === false) return edgeAfterValue;
 
   if (lastAt.value < firstAt.value) {
     return fail("observation_time_order", "observation.interval.firstSampleAt");
@@ -608,7 +608,7 @@ const parsePitRoad = (
   if (extra) return extra;
 
   const flag = requiredValue(value, "value", "observation.pitRoad.value");
-  if (!flag.ok) return flag;
+  if (flag.ok === false) return flag;
   if (flag.value === false || flag.value === 0) {
     return fail("observation_negative_fact", "observation.pitRoad.value");
   }
@@ -617,14 +617,14 @@ const parsePitRoad = (
   }
 
   const first = requiredValue(value, "firstAt", "observation.pitRoad.firstAt");
-  if (!first.ok) return first;
+  if (first.ok === false) return first;
   const firstAt = factTimestamp(
     first.value,
     "observation.pitRoad.firstAt",
     firstNs,
     lastNs,
   );
-  if (!firstAt.ok) return firstAt;
+  if (firstAt.ok === false) return firstAt;
   return { value: true, firstAt: firstAt.value };
 };
 
@@ -654,7 +654,7 @@ const parseRefuel = (
     "observedAddedLitres",
     "observation.refuel.observedAddedLitres",
   );
-  if (!litres.ok) return litres;
+  if (litres.ok === false) return litres;
   if (typeof litres.value !== "number") {
     return fail(
       "observation_invalid_type",
@@ -681,42 +681,42 @@ const parseRefuel = (
   }
 
   const first = requiredValue(value, "firstAt", "observation.refuel.firstAt");
-  if (!first.ok) return first;
+  if (first.ok === false) return first;
   const firstAt = factTimestamp(
     first.value,
     "observation.refuel.firstAt",
     firstNs,
     lastNs,
   );
-  if (!firstAt.ok) return firstAt;
+  if (firstAt.ok === false) return firstAt;
 
   const steps = requiredValue(
     value,
     "positiveSteps",
     "observation.refuel.positiveSteps",
   );
-  if (!steps.ok) return steps;
+  if (steps.ok === false) return steps;
   const stepCount = integerIn(
     steps.value,
     "observation.refuel.positiveSteps",
     1,
     10_000,
   );
-  if (!stepCount.ok) return stepCount;
+  if (stepCount.ok === false) return stepCount;
 
   const resolution = requiredValue(
     value,
     "resolutionLitres",
     "observation.refuel.resolutionLitres",
   );
-  if (!resolution.ok) return resolution;
+  if (resolution.ok === false) return resolution;
   const resolutionValue = numberIn(
     resolution.value,
     "observation.refuel.resolutionLitres",
     0.001,
     1,
   );
-  if (!resolutionValue.ok) return resolutionValue;
+  if (resolutionValue.ok === false) return resolutionValue;
 
   const refuel: NonNullable<ObservationV1["refuel"]> = {
     observedAddedLitres: litres.value,
@@ -730,7 +730,7 @@ const parseRefuel = (
     "maxUndetectedLitres",
     "observation.refuel.maxUndetectedLitres",
   );
-  if (!maxUndetected.ok) return maxUndetected;
+  if (maxUndetected.ok === false) return maxUndetected;
   if (maxUndetected.value !== undefined) {
     const bound = numberIn(
       maxUndetected.value,
@@ -738,7 +738,7 @@ const parseRefuel = (
       resolutionValue.value,
       300,
     );
-    if (!bound.ok) return bound;
+    if (bound.ok === false) return bound;
     refuel.maxUndetectedLitres = bound.value;
   }
   return refuel;
@@ -762,7 +762,7 @@ const parseDriverNameContinuity = (
     "value",
     "observation.driverNameContinuity.value",
   );
-  if (!continuity.ok) return continuity;
+  if (continuity.ok === false) return continuity;
   if (continuity.value !== "unchanged" && continuity.value !== "changed") {
     return fail(
       "observation_invalid_enum",
@@ -791,41 +791,41 @@ const parseContext = (value: unknown): ObservationV1["context"] | Failure => {
   if (extra) return extra;
 
   const car = requiredValue(value, "carId", "observation.context.carId");
-  if (!car.ok) return car;
+  if (car.ok === false) return car;
   const carId = textIn(car.value, "observation.context.carId", 64);
-  if (!carId.ok) return carId;
+  if (carId.ok === false) return carId;
 
   const track = requiredValue(value, "trackId", "observation.context.trackId");
-  if (!track.ok) return track;
+  if (track.ok === false) return track;
   const trackId = integerIn(
     track.value,
     "observation.context.trackId",
     1,
     2_147_483_647,
   );
-  if (!trackId.ok) return trackId;
+  if (trackId.ok === false) return trackId;
 
   const name = requiredValue(
     value,
     "trackName",
     "observation.context.trackName",
   );
-  if (!name.ok) return name;
+  if (name.ok === false) return name;
   const trackName = textIn(name.value, "observation.context.trackName", 128);
-  if (!trackName.ok) return trackName;
+  if (trackName.ok === false) return trackName;
 
   const config = requiredValue(
     value,
     "trackConfig",
     "observation.context.trackConfig",
   );
-  if (!config.ok) return config;
+  if (config.ok === false) return config;
   const trackConfig = textIn(
     config.value,
     "observation.context.trackConfig",
     128,
   );
-  if (!trackConfig.ok) return trackConfig;
+  if (trackConfig.ok === false) return trackConfig;
 
   const context: NonNullable<ObservationV1["context"]> = {
     carId: carId.value,
@@ -839,7 +839,7 @@ const parseContext = (value: unknown): ObservationV1["context"] | Failure => {
     "sessionUniqueId",
     "observation.context.sessionUniqueId",
   );
-  if (!sessionUniqueId.ok) return sessionUniqueId;
+  if (sessionUniqueId.ok === false) return sessionUniqueId;
   if (sessionUniqueId.value !== undefined) {
     const parsed = integerIn(
       sessionUniqueId.value,
@@ -847,7 +847,7 @@ const parseContext = (value: unknown): ObservationV1["context"] | Failure => {
       0,
       2_147_483_647,
     );
-    if (!parsed.ok) return parsed;
+    if (parsed.ok === false) return parsed;
     context.sessionUniqueId = parsed.value;
   }
 
@@ -856,7 +856,7 @@ const parseContext = (value: unknown): ObservationV1["context"] | Failure => {
     "sessionNumber",
     "observation.context.sessionNumber",
   );
-  if (!sessionNumber.ok) return sessionNumber;
+  if (sessionNumber.ok === false) return sessionNumber;
   if (sessionNumber.value !== undefined) {
     const parsed = integerIn(
       sessionNumber.value,
@@ -864,7 +864,7 @@ const parseContext = (value: unknown): ObservationV1["context"] | Failure => {
       0,
       1000,
     );
-    if (!parsed.ok) return parsed;
+    if (parsed.ok === false) return parsed;
     context.sessionNumber = parsed.value;
   }
 
@@ -914,18 +914,18 @@ export function parseLapObservation(value: unknown): ParseLapObservationResult {
   if (extra) return extra;
 
   const version = requiredValue(value, "version", "observation.version");
-  if (!version.ok) return version;
+  if (version.ok === false) return version;
   if (version.value !== OBSERVATION_V1_VERSION && version.value !== 2) {
     return fail("observation_invalid_version", "observation.version");
   }
 
   const capture = requiredValue(value, "capture", "observation.capture");
-  if (!capture.ok) return capture;
+  if (capture.ok === false) return capture;
   const parsedCapture = parseCapture(capture.value);
   if (isFailure(parsedCapture)) return parsedCapture;
 
   const interval = requiredValue(value, "interval", "observation.interval");
-  if (!interval.ok) return interval;
+  if (interval.ok === false) return interval;
   const parsedInterval = parseInterval(interval.value);
   if (isFailure(parsedInterval)) return parsedInterval;
 
@@ -953,7 +953,7 @@ export function parseLapObservation(value: unknown): ParseLapObservationResult {
 
   if (hasOwn(value, "pitRoad")) {
     const pitRoad = requiredValue(value, "pitRoad", "observation.pitRoad");
-    if (!pitRoad.ok) return pitRoad;
+    if (pitRoad.ok === false) return pitRoad;
     const parsed = parsePitRoad(pitRoad.value, firstNs, lastNs);
     if (isFailure(parsed)) return parsed;
     observation.pitRoad = parsed;
@@ -961,7 +961,7 @@ export function parseLapObservation(value: unknown): ParseLapObservationResult {
 
   if (hasOwn(value, "refuel")) {
     const refuel = requiredValue(value, "refuel", "observation.refuel");
-    if (!refuel.ok) return refuel;
+    if (refuel.ok === false) return refuel;
     const parsed = parseRefuel(refuel.value, firstNs, lastNs);
     if (isFailure(parsed)) return parsed;
     observation.refuel = parsed;
@@ -973,7 +973,7 @@ export function parseLapObservation(value: unknown): ParseLapObservationResult {
       "driverNameContinuity",
       "observation.driverNameContinuity",
     );
-    if (!continuity.ok) return continuity;
+    if (continuity.ok === false) return continuity;
     const parsed = parseDriverNameContinuity(continuity.value);
     if (isFailure(parsed)) return parsed;
     observation.driverNameContinuity = parsed;
@@ -981,7 +981,7 @@ export function parseLapObservation(value: unknown): ParseLapObservationResult {
 
   if (hasOwn(value, "context")) {
     const context = requiredValue(value, "context", "observation.context");
-    if (!context.ok) return context;
+    if (context.ok === false) return context;
     const parsed = parseContext(context.value);
     if (isFailure(parsed)) return parsed;
     observation.context = parsed;
@@ -1000,7 +1000,7 @@ export function parseLapObservation(value: unknown): ParseLapObservationResult {
       if (raw === null) continue;
       if (key === "driverId") {
         const parsed = textIn(raw, `${path}.${key}`, 128);
-        if (!parsed.ok) return parsed;
+        if (parsed.ok === false) return parsed;
       } else if (typeof raw !== "boolean") return fail("observation_invalid_type", `${path}.${key}`);
     }
     observation.fuelQuality = {
@@ -1063,7 +1063,7 @@ export function classifyLapObservation(
   }
 
   const parsed = parseLapObservation(row.observation);
-  if (!parsed.ok) return reject(parsed.code, parsed.path);
+  if (parsed.ok === false) return reject(parsed.code, parsed.path);
 
   const auth = inputRecord?.authenticatedDeviceId;
   if (typeof auth !== "string" || !UUID_PATTERN.test(auth)) {
