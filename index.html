@@ -58,8 +58,9 @@
     <link rel="dns-prefetch" href="https://api.3stripemotorsport.cc" />
 
     <!-- LCP hero preload: maakt de juiste responsive hero al vindbaar vanuit de HTML -->
-    <link rel="preload" as="image" href="/src/assets/hero-bg-mobile.webp" media="(max-width: 768px)" type="image/webp" fetchpriority="high" />
-    <link rel="preload" as="image" href="/src/assets/hero-bg-desktop.webp" media="(min-width: 769px) and (max-width: 1400px)" type="image/webp" fetchpriority="high" />
+    <link rel="preload" as="image" href="/src/assets/hero-bg-mobile.webp" media="(max-width: 640px)" type="image/webp" fetchpriority="high" />
+    <link rel="preload" as="image" href="/src/assets/hero-bg-desktop.webp" media="(640px < width <= 1400px)" type="image/webp" fetchpriority="high" />
+    <link rel="preload" as="image" href="/src/assets/hero-bg.webp" media="(width > 1400px)" type="image/webp" fetchpriority="high" />
 
     <!-- Feed-autodiscovery: nieuwslezers en crawlers vinden de RSS-feed zo zelf. -->
     <link rel="alternate" type="application/rss+xml" title="3 Stripe Motorsport — nieuws" href="/feed.xml" />

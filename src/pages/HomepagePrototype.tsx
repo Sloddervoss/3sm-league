@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Calendar, CheckCircle2, ChevronRight, Clock, Flag, MapPin, Newspaper, Timer, Trophy, UserPlus, Zap } from "lucide-react";
@@ -59,13 +59,34 @@ const podiumColors = ["#facc15", "#94a3b8", "#d97706"];
 
 const driverName = (row: ResultRow) => row.profiles?.iracing_name || row.profiles?.display_name || "Onbekend";
 
+function HomeFeed() {
+  const marker = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!marker.current || !("IntersectionObserver" in window)) {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: "480px 0px" });
+    observer.observe(marker.current);
+    return () => observer.disconnect();
+  }, []);
+  return visible ? <><HomeNewsSection /><RaceRecapRefresh /><StandingsRefresh /></>
+    : <div aria-hidden="true" ref={marker} className="min-h-[65vh]" />;
+}
+
 const HomeHeroRefresh = () => (
   <section className="relative isolate overflow-hidden bg-background">
     <div className="absolute inset-0 -z-10">
       <picture className="absolute inset-0 block h-full w-full">
         <source srcSet={heroBgMobile} media="(max-width: 640px)" />
         <source srcSet={heroBgDesktop} media="(max-width: 1400px)" />
-        <img src={heroBg} alt="" className="h-full w-full object-cover opacity-95 saturate-110 brightness-110 contrast-105" width="1920" height="1080" />
+        <img src={heroBg} fetchPriority="high" alt="" className="h-full w-full object-cover opacity-95 saturate-110 brightness-110 contrast-105" width="1920" height="1080" />
       </picture>
       <div className="absolute inset-0 bg-gradient-to-r from-background via-background/70 to-background/12" />
       <div className="absolute inset-0 bg-gradient-to-t from-background via-background/10 to-background/5" />
@@ -121,7 +142,7 @@ const HomeHeroRefresh = () => (
 const NextRaceRefresh = () => {
   const now = useNow();
   const reg = useRegistration();
-  const { data: races = [] } = useQuery({
+  const { data: races = [], isLoading: loadingRaces } = useQuery({
     queryKey: ["races-with-leagues"],
     queryFn: async (): Promise<RaceWithLeagueSummary[]> => {
       const { data } = await supabase.from("races").select("*, leagues(name, car_class, id, season)").order("race_date", { ascending: true });
@@ -130,6 +151,11 @@ const NextRaceRefresh = () => {
   });
 
   const nextRace = [...races].filter((race) => isRaceRegistrationOpen(race, now)).sort((a, b) => new Date(a.race_date).getTime() - new Date(b.race_date).getTime())[0];
+  if (loadingRaces) return (
+    <section aria-hidden="true" className="mx-auto min-h-[600px] max-w-7xl px-4 py-16">
+      <div className="h-[465px] animate-pulse rounded-3xl bg-white/[0.03]" />
+    </section>
+  );
   if (!nextRace) return null;
 
   const trackInfo = getTrackInfo(nextRace.track);
@@ -212,7 +238,7 @@ const NextRaceRefresh = () => {
                 className="max-h-60 max-w-full object-contain"
                 style={{ opacity: 0.95 }}
                 fallbackStyle={{ opacity: 0.75, filter: "invert(1)" }}
-                loading="eager"
+                loading="lazy"
                 fallback={<Flag className="h-28 w-28 text-white/10" />}
               />
             </div>
@@ -382,9 +408,7 @@ const HomepagePrototype = () => {
       <main className="relative overflow-hidden pt-36 md:pt-[108px] bg-[radial-gradient(circle_at_50%_38%,rgba(249,115,22,0.045),transparent_28%),linear-gradient(180deg,hsl(220,20%,7%)_0%,hsl(220,20%,7%)_100%)]">
         <HomeHeroRefresh />
         <NextRaceRefresh />
-        <HomeNewsSection />
-        <RaceRecapRefresh />
-        <StandingsRefresh />
+        <HomeFeed />
       </main>
       <Footer />
     </div>
