@@ -7,23 +7,29 @@ const features = [
   ['startLoad', 'load', 0.25],
 ];
 
-function valid(row) {
+function validStart(row) {
   return typeof row?.session === 'string' && row.session.trim().length > 0 &&
     Number.isInteger(row.wheel) && row.wheel >= 0 && row.wheel <= 3 &&
-    Number.isSafeInteger(row.start) && row.start >= 0 &&
+    Number.isSafeInteger(row.start) && row.start >= 0;
+}
+
+function valid(row) {
+  return validStart(row) &&
     Number.isSafeInteger(row.end) && row.end > row.start &&
+    (row.availableAt === undefined || (Number.isSafeInteger(row.availableAt) && row.availableAt >= row.end)) &&
     Number.isSafeInteger(row.laps) && row.laps >= 3 &&
     Number.isFinite(row.rate) && row.rate >= 0 && row.rate <= 5 && row.rate <= 100 / row.laps;
 }
 
-function intervals(samples) {
+function intervals(samples, cutoff = Infinity) {
   // One closing anchor per session and wheel. Quarantine conflicting versions
   // rather than choosing a label by input order. First completed interval wins
   // over later overlaps: a later close cannot revoke evidence used at a cutoff.
   const anchors = new Map();
   const fields = ['start', 'laps', 'rate', ...features.flatMap(([key, mean]) => [key, mean])];
   for (const row of samples) {
-    if (!valid(row)) continue;
+    // Filter before quarantine: a late revision cannot erase earlier evidence.
+    if (!valid(row) || (row.availableAt ?? row.end) >= cutoff) continue;
     const id = JSON.stringify([row.session, row.wheel, row.end]);
     const previous = anchors.get(id);
     if (previous === undefined) anchors.set(id, row);
@@ -68,31 +74,63 @@ function contextualMedian(history, target, baseline) {
   return baseline;
 }
 
+function predictFromClosed(pool, target) {
+  const { session, wheel, start } = target;
+  const history = [];
+  for (let i = pool.length - 1; i >= 0 && history.length < 30; i--) {
+    const row = pool[i];
+    if (row.wheel === wheel && row.session !== session && (row.availableAt ?? row.end) < start) history.push(row);
+  }
+  let baseline = null;
+  let forecast = null;
+  if (history.length >= 3 && new Set(history.map(row => row.session)).size >= 2) {
+    history.sort((a, b) => a.rate - b.rate);
+    const mid = Math.floor(history.length / 2);
+    baseline = history.length % 2 ? history[mid].rate : (history[mid - 1].rate + history[mid].rate) / 2;
+    forecast = contextualMedian(history, target, baseline);
+  }
+  return Object.freeze({ session, wheel, start, forecast, baseline });
+}
+
+export function predict(history, target) {
+  if (!validStart(target) || 'end' in target || 'rate' in target || 'laps' in target) {
+    throw new TypeError('Expected a valid start without outcome fields');
+  }
+  return predictFromClosed(intervals(history, target.start), target);
+}
+
+export function score(prediction, sample) {
+  const { session, wheel, start, forecast, baseline } = prediction;
+  if (!valid(sample) || session !== sample.session || wheel !== sample.wheel || start !== sample.start) {
+    throw new TypeError('Expected a valid closing sample matching the prediction');
+  }
+  const { end, rate: actual } = sample;
+  return { session, wheel, start, end, forecast, actual, baseline,
+    error: forecast === null ? null : Math.abs(forecast - actual) };
+}
+
 export function evaluate(samples) {
-  const closed = intervals(samples);
+  const rows = Array.from(samples).filter(valid);
+  const closed = intervals(rows);
   const targets = [...closed].sort((a, b) => a.start - b.start || a.wheel - b.wheel || a.end - b.end);
+  // Only rebuild a wheel at each cutoff if delayed arrivals could have affected
+  // deduplication, conflicts or overlaps. Otherwise just skip unavailable rows.
+  const replay = new Map();
+  for (let wheel = 0; wheel < 4; wheel++) {
+    const raw = rows.filter(row => row.wheel === wheel);
+    if (raw.some(row => row.availableAt > row.end) && raw.length !== closed.filter(row => row.wheel === wheel).length) {
+      replay.set(wheel, raw);
+    }
+  }
   const byWheel = [[], [], [], []];
   let next = 0;
   return targets.map(target => {
-    const { session, wheel, start, end, rate: actual } = target;
+    const { wheel, start } = target;
     while (next < closed.length && closed[next].end < start) {
       const row = closed[next++];
       byWheel[row.wheel].push(row);
     }
-    const pool = byWheel[wheel];
-    const history = [];
-    for (let i = pool.length - 1; i >= 0 && history.length < 30; i--) {
-      if (pool[i].session !== session) history.push(pool[i]);
-    }
-    let baseline = null;
-    let forecast = null;
-    if (history.length >= 3 && new Set(history.map(row => row.session)).size >= 2) {
-      history.sort((a, b) => a.rate - b.rate);
-      const mid = Math.floor(history.length / 2);
-      baseline = history.length % 2 ? history[mid].rate : (history[mid - 1].rate + history[mid].rate) / 2;
-      forecast = contextualMedian(history, target, baseline);
-    }
-    return { session, wheel, start, end, forecast, actual, baseline,
-      error: forecast === null ? null : Math.abs(forecast - actual) };
+    const pool = replay.has(wheel) ? intervals(replay.get(wheel), start) : byWheel[wheel];
+    return score(predictFromClosed(pool, target), target);
   });
 }

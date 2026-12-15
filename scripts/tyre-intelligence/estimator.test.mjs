@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluate } from './estimator.mjs';
+import { evaluate, predict, score } from './estimator.mjs';
 
 function sample(session, start, rate, extra = {}) {
   return { session, start, end: start + 10, wheel: 0, rate, laps: 10,
@@ -8,6 +8,60 @@ function sample(session, start, rate, extra = {}) {
 }
 
 const history = [sample('a', 0, 1), sample('a', 10, 2), sample('b', 30, 3)];
+const startOnly = Object.freeze({ session: 'c', wheel: 0, start: 50,
+  startFuel: null, startTemp: 20, startLoad: null });
+
+test('predict locks a start-only forecast; score uses the original snapshot', () => {
+  const prior = history.map((row, i) => ({ ...row, temp: i === 0 ? 20 : 40 }));
+  const prediction = predict(Object.freeze(prior), startOnly);
+  assert.ok(Object.isFrozen(prediction));
+  assert.deepEqual(prediction, { session: 'c', wheel: 0, start: 50, forecast: 1, baseline: 2 });
+  const actual = sample('c', 50, 4, { startTemp: 20 });
+  assert.deepEqual(score(prediction, actual), evaluate([...prior, actual]).at(-1));
+  prior[0].rate = 5;
+  assert.deepEqual(score(prediction, { ...actual, startTemp: 40 }),
+    { ...prediction, end: 60, actual: 4, error: 3 });
+});
+
+test('predict excludes current session, other wheels and unfinished or future intervals', () => {
+  const cold = predict([...history.slice(0, 2), sample('c', 20, 1), sample('b', 20, 2, { wheel: 1 }),
+    sample('b', 40, 3), sample('d', 60, 4)], startOnly);
+  assert.ok(Object.isFrozen(cold));
+  assert.deepEqual(cold, { session: 'c', wheel: 0, start: 50, forecast: null, baseline: null });
+  assert.deepEqual(score(cold, sample('c', 50, 1)), { ...cold, end: 60, actual: 1, error: null });
+});
+
+test('reject invalid starts, outcome fields and mismatched or invalid closing samples', () => {
+  const prediction = predict(history, startOnly);
+  for (const change of [{ session: '' }, { wheel: 4 }, { start: -1 }, { end: 60 }, { rate: 1 }, { laps: 10 }]) {
+    assert.throws(() => predict(history, { ...startOnly, ...change }), TypeError);
+  }
+  for (const change of [{ session: 'x' }, { wheel: 1 }, { start: 51 }, { end: 50 }, { rate: 6 }, { laps: 2 }]) {
+    assert.throws(() => score(prediction, sample('c', 50, 1, change)), TypeError);
+  }
+});
+
+test('availability must be valid and strictly earlier than prediction in both paths', () => {
+  const actual = sample('c', 50, 1);
+  for (const availableAt of [39, null, 40.1, Infinity, '41', 40, 49, 50, 51]) {
+    const prior = [...history.slice(0, 2), { ...history[2], availableAt }];
+    const expected = availableAt === 40 || availableAt === 49 ? 2 : null;
+    assert.equal(evaluate([...prior, actual]).at(-1).forecast, expected);
+    assert.equal(predict(prior, startOnly).forecast, expected);
+  }
+});
+
+test('late conflicts and overlaps cannot suppress evidence before arrival', () => {
+  for (const late of [{ ...history[2], rate: 5, availableAt: 55 }, sample('b', 25, 0, { availableAt: 55 })]) {
+    const prior = [late, ...history];
+    const targets = [sample('c', 50, 1), sample('c', 60, 1)];
+    const results = evaluate([...prior, ...targets]).filter(row => row.session === 'c');
+    assert.deepEqual(results.map(row => row.baseline), [2, late.end === 40 ? null : 1]);
+    for (const [i, actual] of targets.entries()) {
+      assert.deepEqual(score(predict(prior, { ...startOnly, start: actual.start }), actual), results[i]);
+    }
+  }
+});
 
 test('cold until three prior intervals from two other sessions on this wheel', () => {
   const target = sample('c', 50, 0);
