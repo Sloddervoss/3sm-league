@@ -42,8 +42,9 @@ export const observationUpgradeMetadata = (
   mode: string, policy: ObservationPolicyV1 | undefined, v2Deployed: boolean,
   deviceId: string | null, ownerUserId: string | null,
 ): Record<string, unknown> => {
-  if (mode !== "on" || policy?.captureAllowed !== true || policy.policyVersion !== 1
-      || deviceId === null || ownerUserId === null) return {};
+  if (mode !== "on" || policy?.captureAllowed !== true
+      || (policy.policyVersion !== 1 && policy.policyVersion !== 2)
+      || !deviceId?.trim() || !ownerUserId?.trim()) return {};
   return {
     identity: { deviceId, ownerUserId },
     ...(v2Deployed ? { observationSchemas: [1, 2] } : {}),

@@ -45,8 +45,8 @@ namespace ThreeSM.EnduranceConnector
         /// <summary>Bovengrens op het antwoord dat deze lezer bekijkt.</summary>
         public const int MaxResponseCharacters = 16384;
 
-        /// <summary>De enige ondersteunde policy-versie in dit lokale ontwerp.</summary>
-        public const long SupportedPolicyVersion = 1;
+        /// <summary>De beleidsversie staat los van de onderhandelde schemaversie.</summary>
+        private static bool SupportsPolicy(long version) { return version == 1 || version == 2; }
 
         public static bool AllowsProspectiveUpgrade(string json, ObservationPairingBinding binding)
         {
@@ -169,7 +169,7 @@ namespace ThreeSM.EnduranceConnector
             long version;
             if (!policy.TryGetValue("policyVersion", out versionValue)
                 || !IntegralVersion(versionValue, out version)
-                || version != SupportedPolicyVersion)
+                || !SupportsPolicy(version))
             {
                 reasonCode = ObservationReadinessReasons.PolicyVersionUnsupported;
                 return false;
