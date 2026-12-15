@@ -125,7 +125,7 @@ namespace ThreeSM.EnduranceConnector
             }
 
             // The stop model only serves the player's own, non-electric car.
-            if (raw.StopFlag("DriverCarIsElectric", true) != false)
+            if (raw.PlayerElectric(player) != false)
             {
                 return null;
             }
@@ -195,7 +195,7 @@ namespace ThreeSM.EnduranceConnector
                 boxPct = null;
             }
 
-            var contextKey = ContextKey(frame, boxPct);
+            var contextKey = ContextKey(frame, boxPct) + "|" + player.ToString(CultureInfo.InvariantCulture);
             var reset = !_hasContext
                 || !string.Equals(contextKey, _contextKey, StringComparison.Ordinal);
             if (!reset)
@@ -344,7 +344,7 @@ namespace ThreeSM.EnduranceConnector
         {
             index = -1;
             if (!value.HasValue || !IsFinite(value.Value)) return false;
-            if (value.Value < 0 || value.Value > 63 || value.Value != Math.Truncate(value.Value)) return false;
+            if (value.Value < 0 || value.Value >= RawChannelReader.CarSlots || value.Value != Math.Truncate(value.Value)) return false;
             index = (int)value.Value;
             return true;
         }

@@ -40,19 +40,31 @@ internal static class PitwallWireTests
         return f;
     }
 
+    private sealed class SdkSession
+    {
+        public string Raw;
+        public object DriverInfo { get; set; }
+    }
+
     private static RawChannelReader Raw(TelemetryEnvelopeV3 f, int player = 2, object electric = null,
         object fraction = null, object stall = null, bool active = false, double box = 0.05,
-        object fuel = null, object position = null)
+        object fuel = null, object position = null, string yaml = null, int slot = 2)
     {
-        var driver = new { DriverCarIdx = 2, DriverCarIsElectric = electric ?? 0, DriverCarFuelMaxLtr = 100,
+        var driver = new { DriverCarIdx = slot, DriverCarIsElectric = electric ?? 0, DriverCarFuelMaxLtr = 100,
             DriverCarMaxFuelPct = fraction ?? 0.5, DriverPitTrkPct = box,
             Drivers = new[] { new { CarIdx = 1, CarClassMaxFuelPct = "1.000 %" },
-                new { CarIdx = 2, CarClassMaxFuelPct = "0.500 %" } } };
+                new { CarIdx = slot, CarClassMaxFuelPct = "0.500 %" } } };
         var raw = new { SessionNum = 1, SessionState = 4, PlayerCarIdx = player, PitSvFuel = 97,
             FuelLevel = fuel ?? f.Fuel.FuelLitres, FuelLevelPct = 0.3, PitsOpen = true, PlayerCarTowTime = 0,
             IsOnTrack = true, IsOnTrackCar = true, OnPitRoad = f.Track.OnPitRoad, PitstopActive = active,
             PlayerCarInPitStall = stall ?? false, LapDistPct = position ?? f.Track.LapDistancePct,
             LapCompleted = f.Timing.CompletedLaps, SessionTime = f.Session.SessionTimeSeconds };
+        if (yaml != null)
+        {
+            var session = new SdkSession { Raw = yaml, DriverInfo = new { driver.DriverCarIdx,
+                driver.DriverCarFuelMaxLtr, driver.DriverCarMaxFuelPct, driver.DriverPitTrkPct, driver.Drivers } };
+            return new RawChannelReader(new { RawData = new { Telemetry = raw, SessionData = session } }, null);
+        }
         return new RawChannelReader(new { RawData = new { Telemetry = raw, SessionData = new { DriverInfo = driver } } }, null);
     }
 
@@ -103,6 +115,14 @@ internal static class PitwallWireTests
             var invalid = StopFrame(); mutate(invalid);
             check("not an active race reading", wire.Observe(invalid, Raw(invalid), null) == null);
         }
+        const string ice = "DriverInfo:\n DriverCarIdx: 2\n DriverCarIsElectric: 0\n Drivers:\n";
+        check("SDK raw field ICE", wire.Observe(f, Raw(f, yaml: ice), null) != null);
+        foreach (var bad in new[] { ice.Replace(": 0", ": 1"), ice.Replace(": 2", ": 4"), ice + ice,
+            ice.Replace("Drivers:", "DriverCarIsElectric: 0"), ice.Replace("DriverInfo:", "WeekendInfo:"),
+            ice.Replace("DriverCarIsElectric", "Drivers:\n  DriverCarIsElectric"), ice.Replace(": 0", ": 0.1"), "" })
+            check("no ambiguous SDK fallback", wire.Observe(f, Raw(f, yaml: bad), null) == null);
+        foreach (int i in new[] { 64, 127, 128 })
+            check("SDK car index " + i, (wire.Observe(f, Raw(f, player: i, slot: i), null)?.ClassMaxFuelPct == 0.5) == (i < 128));
         check("boolean ICE", wire.Observe(f, Raw(f, electric: false), null) != null);
         check("boolean EV", wire.Observe(f, Raw(f, electric: true), null) == null);
         check("invalid EV flag", wire.Observe(f, Raw(f, electric: 2), null) == null);

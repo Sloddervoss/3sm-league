@@ -317,6 +317,9 @@ namespace ThreeSM.EnduranceConnector
                 + Convert.ToString(GetMember(weekend, "TrackName"), CultureInfo.InvariantCulture) + ":"
                 + Convert.ToString(GetMember(weekend, "TrackConfigName"), CultureInfo.InvariantCulture);
         }
+        // 2026 S4: CarIdx arrays have 128 slots. Each scalar read is also
+        // bounded by the actual channel count, including old 64-slot recordings.
+        internal const int CarSlots = 128;
         public Dictionary<string, int> ReadCarIndices()
         {
             var result = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -326,7 +329,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 var number = Convert.ToString(GetMember(driver, "CarNumber"), CultureInfo.InvariantCulture);
                 var index = ToDouble(GetMember(driver, "CarIdx"));
-                if (!string.IsNullOrEmpty(number) && index.HasValue && index >= 0 && index < 64 && index == Math.Floor(index.Value))
+                if (!string.IsNullOrEmpty(number) && index.HasValue && index >= 0 && index < CarSlots && index == Math.Floor(index.Value))
                     result[number] = (int)index.Value;
             }
             return result;
@@ -447,6 +450,58 @@ namespace ThreeSM.EnduranceConnector
             return n == 0 ? (bool?)false : n == 1 ? (bool?)true : null;
         }
 
+        // Some SimHub SDK builds omit DriverCarIsElectric from typed DriverInfo.
+        // Read only the sibling scalar from this same SessionData.Raw field.
+        // Never guess from fuel, a car name, a nested driver row or a prior poll.
+        internal bool? PlayerElectric(int player)
+        {
+            var value = GetMember(DriverRoot(), "DriverCarIsElectric") ?? LegacyProperty("SessionData.DriverInfo.DriverCarIsElectric");
+            if (value is bool) return (bool)value;
+            if (value != null)
+            {
+                var flag = ToDouble(value);
+                return flag == 0 ? (bool?)false : flag == 1 ? (bool?)true : null;
+            }
+            var data = GetMember(GetMember(_newData, "RawData"), "SessionData");
+            if (data == null) return null;
+            var field = data.GetType().GetField("Raw", BindingFlags.Instance | BindingFlags.Public);
+            var text = field?.GetValue(data) as string;
+            if (string.IsNullOrEmpty(text) || text.Length > 2097152) return null;
+            bool found = false, inside = false, matched = false;
+            bool? electric = null;
+            using (var reader = new System.IO.StringReader(text))
+            {
+                string row;
+                while ((row = reader.ReadLine()) != null)
+                {
+                    if (row.Length == 0) continue;
+                    if (row[0] != ' ')
+                    {
+                        inside = row.TrimEnd() == "DriverInfo:";
+                        if (inside && found) return null;
+                        found |= inside;
+                        continue;
+                    }
+                    if (!inside) continue;
+                    if (row.StartsWith(" Drivers:", StringComparison.Ordinal)) { inside = false; continue; }
+                    const string idx = " DriverCarIdx:";
+                    const string ev = " DriverCarIsElectric:";
+                    if (row.StartsWith(idx, StringComparison.Ordinal))
+                    {
+                        if (matched || row.Substring(idx.Length).Trim() != player.ToString(CultureInfo.InvariantCulture)) return null;
+                        matched = true;
+                    }
+                    if (row.StartsWith(ev, StringComparison.Ordinal))
+                    {
+                        var token = row.Substring(ev.Length).Trim();
+                        if (electric.HasValue || (token != "0" && token != "1")) return null;
+                        electric = token == "1";
+                    }
+                }
+            }
+            return matched ? electric : null;
+        }
+
         internal double? PlayerClassFuelFraction(int player)
         {
             var drivers = GetMember(DriverRoot(), "Drivers") as IEnumerable;
@@ -454,7 +509,7 @@ namespace ThreeSM.EnduranceConnector
             double? result = null;
             foreach (var row in drivers)
             {
-                if (RatingInteger(GetMember(row, "CarIdx"), 0, 63) != player) continue;
+                if (RatingInteger(GetMember(row, "CarIdx"), 0, CarSlots - 1) != player) continue;
                 if (result.HasValue) return null;
                 var value = GetMember(row, "CarClassMaxFuelPct");
                 // The SDK prints the fraction as e.g. "0.500 %", NOT "50 %".

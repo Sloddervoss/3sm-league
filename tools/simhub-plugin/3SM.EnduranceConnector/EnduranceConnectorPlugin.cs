@@ -105,7 +105,6 @@ namespace ThreeSM.EnduranceConnector
         // 0.7.2.0: directe lezer van de iRacing-shared-memory, read-only. Lazy: zonder
         // iRacing bestaat de map niet en blijft elke waarde null; de plugin werkt door.
         private IrSdkMemoryReader _irSdk;
-        private long _pitLimiterSinceMs;
         // Meetlaag (0.7.2.0). Vier velden, één keer gevuld in Init. Blijft het geheel null
         // (bijvoorbeeld omdat de map niet beschrijfbaar is), dan loopt de gewone telemetrie
         // gewoon door: meten is een toevoeging, geen voorwaarde.
