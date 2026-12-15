@@ -549,6 +549,11 @@ const rootKeys = (
  * poort kwam hier niet alsnog wordt goedgekeurd op onmogelijke waarden.
  */
 const PitVisitMaxEntries = 50;
+const pitVisitNumber = (value: unknown, path: string, options: { min: number; max: number }): number => {
+  const parsed = numberValue(value, path, options);
+  if (parsed === null) throw new Error(`${path} is required`);
+  return parsed;
+};
 const parsePitVisitsNeverFatal = (input: unknown): PitVisitBlock[] | null => {
   if (input === undefined || input === null) return null;
   try {
@@ -558,10 +563,10 @@ const parsePitVisitsNeverFatal = (input: unknown): PitVisitBlock[] | null => {
     for (let i = 0; i < input.length; i += 1) {
       const row = asRecord(input[i], `pitVisits[${i}]`);
       rows.push({
-        entryPct: numberValue(row.entryPct, `pitVisits[${i}].entryPct`, { min: 0, max: 1 }),
-        exitPct: numberValue(row.exitPct, `pitVisits[${i}].exitPct`, { min: 0, max: 1 }),
-        laneSeconds: numberValue(row.laneSeconds, `pitVisits[${i}].laneSeconds`, { min: 0, max: 900 }),
-        standingSeconds: numberValue(row.standingSeconds, `pitVisits[${i}].standingSeconds`, { min: 0, max: 600 }),
+        entryPct: pitVisitNumber(row.entryPct, `pitVisits[${i}].entryPct`, { min: 0, max: 1 }),
+        exitPct: pitVisitNumber(row.exitPct, `pitVisits[${i}].exitPct`, { min: 0, max: 1 }),
+        laneSeconds: pitVisitNumber(row.laneSeconds, `pitVisits[${i}].laneSeconds`, { min: 0, max: 900 }),
+        standingSeconds: pitVisitNumber(row.standingSeconds, `pitVisits[${i}].standingSeconds`, { min: 0, max: 600 }),
         stretchSeconds: row.stretchSeconds == null
           ? null
           : numberValue(row.stretchSeconds, `pitVisits[${i}].stretchSeconds`, { min: 0, max: 900 }),
