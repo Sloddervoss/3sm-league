@@ -69,7 +69,7 @@ vi.mock("@/features/endurance/calendar/preliminaryEndurance", async (original) =
 
 const renderCatalog = (language: "nl" | "en" = "nl", races: React.ComponentProps<typeof IRacingEventCatalog>["races"] = []) => {
   localStorage.setItem("3sm-language", language);
-  return render(<LanguageProvider><MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><IRacingEventCatalog races={races} /></MemoryRouter></LanguageProvider>);
+  return render(<LanguageProvider><MemoryRouter><IRacingEventCatalog races={races} /></MemoryRouter></LanguageProvider>);
 };
 
 describe("iRacing Endurance catalogus browserflow", () => {

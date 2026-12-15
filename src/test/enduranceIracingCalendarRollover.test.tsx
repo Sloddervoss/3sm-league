@@ -142,7 +142,7 @@ const renderCatalog = (mineOnly = false, language: "nl" | "en" = "nl") => {
   localStorage.setItem("3sm-language", language);
   return render(
     <LanguageProvider>
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <IRacingEventCatalog mineOnly={mineOnly} />
       </MemoryRouter>
     </LanguageProvider>,

@@ -45,7 +45,8 @@ const template = readFileSync(templatePath, 'utf8');
 const HERO_PRELOAD_ROUTES = new Set(['/', '/homepage-prototype']);
 const HERO_PRELOAD_RE = /\s*<link rel="preload" as="image" href="[^"]*hero-bg-[^"]*"[^>]*>/g;
 const stripHeroPreload = (html, routePath) =>
-  HERO_PRELOAD_ROUTES.has(routePath) ? html : html.replace(HERO_PRELOAD_RE, '');
+  HERO_PRELOAD_ROUTES.has(routePath) ? html : html.replace(HERO_PRELOAD_RE, '')
+    .replace(/\s*<link rel="(?:modulepreload|preload)" data-home-only [^>]*>/g, '');
 const canonicalPath = (path) => {
   if (path === '/') return '/';
   return `/${String(path).replace(/^\/+|\/+$/g, '')}/`;
