@@ -100,7 +100,27 @@ describe("V3-rootblok tyres: additief contract", () => {
   });
 
   it("accepteert een volledig tyres-blok en geeft de waarden één-op-één terug", () => {
-    expect(parseTelemetryV3Envelope(metTyres(volTyreBlok())).tyres).toEqual(volTyreBlok());
+    // efedce86: ook ontbrekende observatiemetadata heeft een expliciete null-vorm.
+    expect(parseTelemetryV3Envelope(metTyres(volTyreBlok())).tyres).toEqual({
+      ...volTyreBlok(), observedAt: null, sessionTimeSeconds: null, lap: null, trigger: null,
+    });
+  });
+
+  it("behoudt aangeleverde observatiemetadata in plaats van die stil te verliezen", () => {
+    const tyres = {
+      ...volTyreBlok(), observedAt: "2026-10-25T12:00:00Z", sessionTimeSeconds: 10, lap: 1, trigger: "pit_entry",
+    };
+    expect(parseTelemetryV3Envelope(metTyres(tyres)).tyres).toEqual(tyres);
+  });
+
+  it.each([
+    { observedAt: "gisteren" }, { sessionTimeSeconds: -1 }, { lap: 1.5 }, { trigger: 42 },
+  ])("weigert ongeldige observatiemetadata %j zonder het frame te verliezen", (metadata) => {
+    const tyres = { ...volTyreBlok(), ...metadata };
+    expect(() => parseTyreTelemetry(tyres)).toThrow();
+    const parsed = parseTelemetryV3Envelope(metTyres(tyres));
+    expect(parsed.tyres).toBeNull();
+    expect(parsed).toEqual(parseTelemetryV3Envelope(envelope()));
   });
 
   it("accepteert tyres: null en een leeggelaten onderdeel", () => {
@@ -163,7 +183,7 @@ describe("V3-rootblok tyres: onbekende velden en verkeerde types", () => {
     // Wear gaat als percentage over de lijn (0-100), niet als fractie.
     expect(() => parseTyreTelemetry({ wearPercent: { fl: [101, 50, 50] } })).toThrow(/invalid/);
     expect(() => parseTyreTelemetry({ carcassTempC: { fl: [400, 80, 80] } })).toThrow(/invalid/);
-    expect(parseTyreTelemetry({ wearPercent: { fl: [99.6, 98.1, 97.4] } })?.wearPercent.fl.m).toBe(98.1);
+    expect(parseTyreTelemetry({ wearPercent: { fl: [99.6, 98.1, 97.4] } })?.wearPercent.fl?.m).toBe(98.1);
   });
 
   it("weigert een leeg of niet-object tyres-blok", () => {
