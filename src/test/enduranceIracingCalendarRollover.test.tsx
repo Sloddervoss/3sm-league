@@ -178,6 +178,18 @@ describe("uniforme endurance-kalender met verwachte races", () => {
     expect(screen.getByRole("button", { name: /Verwacht · januari 2027 Daytona 24/ })).toBeVisible();
   });
 
+  it("koppelt alle verwachte specials aan een eigen logo en behoudt de 3SM-terugval", () => {
+    renderCatalog();
+    fireEvent.click(screen.getByRole("button", { name: /Later dit seizoen/ }));
+    for (const round of EXPECTED) {
+      const logo = screen.getByAltText(`Officieel iRacing-logo voor ${round.track}`);
+      expect(logo).toHaveAttribute("src", `/endurance-assets/official/iracing-2026-${round.key.split(":")[2]}.png`);
+    }
+    const daytona = screen.getByAltText("Officieel iRacing-logo voor Daytona 24");
+    fireEvent.error(daytona);
+    expect(daytona).toHaveAttribute("src", "/endurance-assets/endurance-card-landscape.webp");
+  });
+
   it("zoekt verwachte races mee: Daytona levert drie kaarten en drie harten", () => {
     const { container } = renderCatalog();
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Daytona" } });

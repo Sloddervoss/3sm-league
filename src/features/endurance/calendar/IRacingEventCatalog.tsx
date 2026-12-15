@@ -103,8 +103,30 @@ const durationLabel = (event: IRacingCatalogEvent, slot: IRacingCatalogSlot, lan
   return rest ? `${hours}h ${rest}m` : `${hours} ${c.hours}`;
 };
 
+// Jaarloze badges uit https://s100.iracing.com/wp-content/uploads/2026/03/2026-SpecialEvent-Logos-031626.zip
+const specialLogos = new Map([
+  ["4-hours-at-thruxton", "/endurance-assets/official/iracing-2026-4-hours-at-thruxton.png"],
+  ["6-hours-of-road-america", "/endurance-assets/official/iracing-2026-6-hours-of-road-america.png"],
+  ["bathurst-12", "/endurance-assets/official/iracing-2026-bathurst-12.png"],
+  ["bathurst-1000", "/endurance-assets/official/iracing-2026-bathurst-1000.png"],
+  ["britcar-24hr", "/endurance-assets/official/iracing-2026-britcar-24hr.png"],
+  ["daytona-24", "/endurance-assets/official/iracing-2026-daytona-24.png"],
+  ["8-hours-of-indianapolis", "/endurance-assets/official/iracing-2026-8-hours-of-indianapolis.png"],
+  ["nurburgring-24h", "/endurance-assets/official/iracing-2026-nurburgring-24h.png"],
+  ["petit-le-mans", "/endurance-assets/official/iracing-2026-petit-le-mans.png"],
+  ["suzuka-1000km", "/endurance-assets/official/iracing-2026-suzuka-1000km.png"],
+  ["portimao-1000", "/endurance-assets/official/iracing-2026-portimao-1000.png"],
+  ["sebring-12hr", "/endurance-assets/official/iracing-2026-sebring-12hr.png"],
+  ["spa-24hr", "/endurance-assets/official/iracing-2026-spa-24hr.png"],
+  ["watkins-glen-6-hour", "/endurance-assets/official/iracing-2026-watkins-glen-6-hour.png"],
+  ["imsa-classic-500", "/endurance-assets/official/iracing-2026-imsa-classic-500.png"],
+  ["spa-24", "/endurance-assets/official/iracing-2026-spa-24hr.png"],
+  ["sebring-12", "/endurance-assets/official/iracing-2026-sebring-12hr.png"],
+  ["portimao-1000km", "/endurance-assets/official/iracing-2026-portimao-1000.png"],
+  ["britcar-24", "/endurance-assets/official/iracing-2026-britcar-24hr.png"],
+]);
+
 const officialEventLogos: Record<string, string> = {
-  "iracing:2026:portimao-1000": "/endurance-assets/official/iracing-2026-portimao-1000.png",
   "iracing:2026:imsa-endurance-series": "/endurance-assets/official/iracing-2026-imsa-endurance-series.png",
   "iracing:2026:global-endurance-tour": "/endurance-assets/official/iracing-2026-global-endurance-tour.png",
   "iracing:2026:creventic-endurance-series": "/endurance-assets/official/iracing-2026-creventic-endurance-series.png",
@@ -117,11 +139,12 @@ const officialEventLogos: Record<string, string> = {
 
 /** Uniek-logo voor een event: exacte source_key eerste, dan serie-prefix (bv. serie-race). */
 const officialEventLogoFor = (sourceKey: string): string | undefined => {
+  const special = /^iracing:\d{4}:([a-z0-9-]+)$/.exec(sourceKey);
+  if (special && specialLogos.has(special[1])) return specialLogos.get(special[1]);
   const seriesKey = /:(?:week\d+|preview):/.test(sourceKey) ? sourceKey.replace(/^iracing:\d{4}:/, "iracing:2026:") : sourceKey;
   const exact = officialEventLogos[sourceKey];
   if (exact) return exact;
   return Object.entries(officialEventLogos)
-    .filter(([key]) => key !== "iracing:2026:portimao-1000")
     .sort(([a], [b]) => b.length - a.length)
     .find(([key]) => seriesKey.startsWith(`${key}:`))?.[1];
 };
