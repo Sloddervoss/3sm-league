@@ -126,7 +126,7 @@ const TeamsPage = () => {
     <div className="min-h-screen" style={{ background: "#08080f" }}>
       <Navbar />
       <StickyRaceBar />
-      <main className="pt-[108px]">
+      <main className="af af-teams pt-[108px]">
         <div className="container mx-auto px-4 max-w-7xl py-12">
 
           {/* Header */}

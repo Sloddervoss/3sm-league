@@ -78,15 +78,17 @@ const TeamModal = ({ team }: Props) => {
   const SAFETY_COLOR: Record<string, string> = { A: "#22c55e", B: "#eab308", C: "#f97316", D: "#ef4444" };
 
   return (
-    <div>
+    <div className="af-squad">
       {/* Hero */}
       <div
-        className="relative overflow-hidden p-6 pb-8"
+        className="af-crest relative overflow-hidden p-6 pb-8"
         style={{ background: `linear-gradient(135deg, #0d0d16, #0e0e18)` }}
       >
         <div className="absolute inset-0" style={{ background: `radial-gradient(ellipse at 70% 50%, ${color}18 0%, transparent 60%)` }} />
         <div className="absolute top-0 left-0 right-0 h-0.5" style={{ background: `linear-gradient(90deg, ${color}, transparent)` }} />
 
+        {team.logo_url && <img className="af-ghost" src={team.logo_url} alt="" />}
+        <span className="af-stripes" style={{ color }} aria-hidden="true" />
         <div className="relative flex items-center gap-6">
           <div
             className="w-20 h-20 rounded-2xl flex items-center justify-center shrink-0"
@@ -120,7 +122,7 @@ const TeamModal = ({ team }: Props) => {
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-4 gap-2 px-6 py-4" style={{ borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
+      <div className="af-summary grid grid-cols-4 gap-2 px-6 py-4" style={{ borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
         {[
           { label: "Wins",    value: wins,    accent: wins > 0 ? "#facc15" : null },
           { label: "Podiums", value: podiums, accent: podiums > 0 ? "#d97706" : null },
@@ -152,7 +154,7 @@ const TeamModal = ({ team }: Props) => {
                     initial={{ opacity: 0, x: -8 }}
                     animate={{ opacity: 1, x: 0 }}
                     transition={{ delay: i * 0.05 }}
-                    className="flex items-center gap-3 rounded-xl p-3"
+                    className="af-member flex items-center gap-3 rounded-xl p-3"
                     style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.05)" }}
                   >
                     <div

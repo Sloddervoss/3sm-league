@@ -46,9 +46,9 @@ const NewTeamCard = ({ team, members, points, wins, rank, onSelect }: Props) => 
         event.preventDefault();
         onSelect?.();
       }}
-      className="relative block rounded-2xl overflow-hidden cursor-pointer"
+      className="competitor-card af-team relative block rounded-2xl overflow-hidden cursor-pointer"
       style={{
-        background: "linear-gradient(160deg, #111118 0%, #0c0c12 100%)",
+        background: `radial-gradient(ellipse at 50% 32%, ${color}1c, transparent 62%),linear-gradient(145deg,#191f29,#0e121a)`,
         border: "1px solid rgba(255,255,255,0.07)",
       }}
     >
@@ -60,9 +60,11 @@ const NewTeamCard = ({ team, members, points, wins, rank, onSelect }: Props) => 
 
       {/* Logo hero area */}
       <div
-        className="relative h-48 flex items-center justify-center overflow-hidden"
+        className="af-crest relative h-48 flex items-center justify-center overflow-hidden"
         style={{ background: `radial-gradient(ellipse at 50% 80%, ${color}18 0%, ${color}06 50%, transparent 75%)` }}
       >
+        {team.logo_url && <img className="af-ghost" src={team.logo_url} alt="" />}
+        <span className="af-stripes" style={{ color }} aria-hidden="true" />
         {/* Rank badge */}
         <div
           className="absolute top-4 left-4 w-9 h-9 rounded-xl flex items-center justify-center font-heading font-black text-sm"
@@ -82,7 +84,7 @@ const NewTeamCard = ({ team, members, points, wins, rank, onSelect }: Props) => 
         {/* Logo */}
         {team.logo_url ? (
           <img
-            src={team.logo_url}
+            data-apex-logo="" src={team.logo_url}
             alt={team.name}
             className="h-28 w-28 object-contain drop-shadow-2xl"
           />
@@ -104,7 +106,7 @@ const NewTeamCard = ({ team, members, points, wins, rank, onSelect }: Props) => 
         )}
 
         {/* Stats */}
-        <div className="grid grid-cols-2 gap-2 mb-4">
+        <div className="af-summary grid grid-cols-2 gap-2 mb-4">
           <div
             className="rounded-xl p-3 flex items-center gap-3"
             style={{ background: "rgba(255,255,255,0.04)" }}
@@ -130,7 +132,7 @@ const NewTeamCard = ({ team, members, points, wins, rank, onSelect }: Props) => 
         {/* Driver list */}
         {members.length > 0 && (
           <div
-            className="rounded-xl p-3 space-y-2"
+            className="af-members rounded-xl p-3 space-y-2"
             style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.05)" }}
           >
             {drivers.map((m) => (
