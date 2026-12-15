@@ -72,7 +72,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(220px, max-content);
   align-items: start;
-  gap: 10px 16px;
+  gap: 6px 16px;
   padding: 12px;
 }
 [data-pitwall-decision-band][data-pitwall-call][data-pitwall-call] .pitwall-decision-content {

@@ -5,7 +5,7 @@ import "./pitwallScreen.css";
 /**
  * Het raster van Vincents ontwerp, als losse presentatiecomponent.
  *
- * Volgorde: contextregel, beslissingsband, KPI-strip, dan circuit links (een
+ * Volgorde: beslissingsband, contextregel, KPI-strip, dan circuit links (een
  * derde) naast live timing rechts (twee derde), daaronder vier panelen en tot
  * slot de bestaande aanvullende blokken achter ‘Meer analyse’.
  *
@@ -39,8 +39,8 @@ export function PitwallDashboard({
 }) {
   return (
     <div className="space-y-3" data-pitwall-look="true">
-      {context}
       {decision}
+      {context}
       {kpi}
 
       {/* Circuit links, live timing rechts. Op smalle schermen stapelen, niet krimpen. */}

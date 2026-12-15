@@ -1,12 +1,14 @@
 // Exercise the existing preservation fixtures, adding opening-viewport gates.
 // Every non-loopback request is blocked, including images, fonts and sockets.
 import { readFile, writeFile, unlink } from 'node:fs/promises';
+const quiet = process.argv.includes("--no-advice");
 const file = new URL(`./.pitwall-screen-${process.pid}.mjs`, import.meta.url);
 let harness = await readFile(new URL('./pitwall-p4-preservation.mjs', import.meta.url), 'utf8');
 function inject(before, after) {
   if (!harness.includes(before)) throw Error(`Missing QA hook: ${before}`);
   harness = harness.replace(before, () => after);
 }
+if (quiet) inject('sessionState: "racing",', 'sessionState: "cool_down",');
 inject('const ALL_VIEWPORTS = [', 'const ALL_VIEWPORTS = [\n  { id: "390", width: 390, height: 844, deviceScaleFactor: 1 },\n  { id: "2560", width: 2560, height: 1440, deviceScaleFactor: 1 },');
 inject('const LANGS = ["nl"]', 'const LANGS = ["nl", "en"]');
 inject('  const page = await context.newPage();', `
@@ -45,8 +47,8 @@ inject('    const decision = root.querySelector("[data-pitwall-decision-band]");
       }
       return true;
     };
-    const opening = { call: norm(call?.innerText), fuel: norm(fuel?.innerText),
-      callBox: mark(call), fuelBox: mark(fuel), callFits: fits(call), fuelFits: fits(fuel),
+    const opening = { state: decision?.dataset.pitwallCall, hasFuel: !!fuel, call: norm(call?.innerText), fuel: norm(fuel?.innerText),
+      callBox: mark(call), fuelBox: mark(fuel), callFits: fits(call), fuelFits: fits(fuel), bandFits: fits(decision),
       scrollY, scriptedScrolls: [...window.__qaScrolls],
       textOverflows: [...root.querySelectorAll('p, dt, dd, button, h2, h3')].filter(el =>
         el.getBoundingClientRect().width > 0 && el.scrollWidth > el.clientWidth + 2 &&
@@ -59,7 +61,10 @@ inject('  return issues;\n}', `
   for (const [mode, view] of [['normal', normal], ['focus', focus]]) {
     if (!view) continue;
     if (!view.opening.callFits) issues.push(mode + ': opening call not fully readable');
-    if (!view.opening.fuelFits) issues.push(mode + ': opening litres not fully readable');
+    if (view.opening.state === 'NO_ADVICE') {
+      if (!${quiet} || view.opening.hasFuel) issues.push(mode + ': unexpected no advice or stale fuel');
+    } else if (${quiet} || !view.opening.fuelFits) issues.push(mode + ': wrong state or fuel not readable');
+    if (!view.opening.bandFits) issues.push(mode + ': full advice band outside opening viewport');
     if (view.opening.scrollY !== 0 || view.opening.scriptedScrolls.length) issues.push(mode + ': automatic scroll');
     if (view.opening.textOverflows.length) issues.push(mode + ': local text overflow');
     if (view.overflow?.some(el => !el.contained)) issues.push(mode + ': uncontained local overflow');
@@ -68,6 +73,18 @@ inject('  return issues;\n}', `
 }`);
 inject('    cell.extra = await measureExtra(page, route);', '    if (route.focusKind === "unsupported") cell.extra = await measureExtra(page, route);');
 inject('    cell.layout.focus = focus;', '    cell.layout.focus = focus;\n    cell.extra = await measureExtra(page, route);');
+inject('    await page.screenshot({ path: cell.screenshots.normal, fullPage: true });', `
+    await page.screenshot({ path: cell.screenshots.normal, fullPage: true });
+    cell.screenshots.opening = cell.screenshots.normal.replace('-normal.png', '-opening.png');
+    await page.screenshot({ path: cell.screenshots.opening, fullPage: false });`);
+inject('    cell.requests.focusExtraData =', `
+    if (viewport.width <= 900 && route.id === 'endurance') {
+      const jump = page.locator('.pitwall-jump-call:visible').first();
+      await jump.click({timeout: 3000});
+      cell.jumpFocused = await page.evaluate(() => document.activeElement?.matches('[data-pitwall-decision-band]'));
+      if (!cell.jumpFocused) throw Error('Endurance shortcut did not focus decision');
+    }
+    cell.requests.focusExtraData =`);
 // Avoid NL/EN screenshot collisions in the older harness.
 harness = harness.replaceAll('${viewport.id}-', '${viewport.id}-${lang}-');
 inject('main().catch((error) => {', 'export { main };\nif (false) main().catch((error) => {');

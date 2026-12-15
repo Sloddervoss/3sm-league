@@ -94,7 +94,8 @@ export function RaceTelemetryStrip({ v3, live, plannedLaps, plannedDurationMinut
       data-sector-source={usingSectorUpdates ? "live" : sectors ? "verified-lap" : "unknown"}
     >
       <KpiGroup label={<>{sectorLabel}<button type="button" className="pitwall-jump-call" onClick={event => {
-        const root = event.currentTarget.closest(".ptp-root, [data-pitwall-look], [data-pitwall]");
+        const root = event.currentTarget.closest('[data-pitwall-mode="endurance"]')
+          ?? event.currentTarget.closest(".ptp-root, [data-pitwall-look], [data-pitwall]");
         const band = root?.querySelector<HTMLElement>("[data-pitwall-decision-band]");
         band?.focus({ preventScroll: true });
         band?.scrollIntoView({ block: "start" });

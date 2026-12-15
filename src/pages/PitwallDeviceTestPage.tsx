@@ -501,28 +501,29 @@ export default function PitwallDeviceTestPage() {
 
                 {deviceId && detail && (
                   <div className="space-y-3 bg-[#07080A]" data-pitwall-mode="test">
-                    <PitwallContextBar
-                      eyebrow="3SM · Pitwall test"
-                      title={detail.device.device_name}
-                      state={live ? "live" : online ? "stale" : "offline"}
-                      stateLabel={live ? "LIVE" : online ? "ONLINE — geen telemetrie" : "OFFLINE"}
-                      stateDetail={
-                        live
-                          ? "1s polling"
-                          : tele?.received_at
-                            ? `laatste telemetrie ${relTime(tele.received_at)} · 1s polling`
-                            : "nog geen telemetrie · 1s polling"
-                      }
-                      items={[
-                        { label: "Circuit", value: trackLabel || "geen sessie" },
-                        { label: "Connector", value: detail.health?.connector_version ?? "—" },
-                        { label: "Laatst gezien", value: relTime(detail.health?.received_at) },
-                        ...(linkedTeamName ? [{ label: "Team", value: linkedTeamName, tone: "accent" as const }] : []),
-                      ]}
-                      note={freshness.message || undefined}
-                    />
-
                     <PitwallDashboard key={contextKey}
+                      context={
+                        <PitwallContextBar
+                          eyebrow="3SM · Pitwall test"
+                          title={detail.device.device_name}
+                          state={live ? "live" : online ? "stale" : "offline"}
+                          stateLabel={live ? "LIVE" : online ? "ONLINE — geen telemetrie" : "OFFLINE"}
+                          stateDetail={
+                            live
+                              ? "1s polling"
+                              : tele?.received_at
+                                ? `laatste telemetrie ${relTime(tele.received_at)} · 1s polling`
+                                : "nog geen telemetrie · 1s polling"
+                          }
+                          items={[
+                            { label: "Circuit", value: trackLabel || "geen sessie" },
+                            { label: "Connector", value: detail.health?.connector_version ?? "—" },
+                            { label: "Laatst gezien", value: relTime(detail.health?.received_at) },
+                            ...(linkedTeamName ? [{ label: "Team", value: linkedTeamName, tone: "accent" as const }] : []),
+                          ]}
+                          note={freshness.message || undefined}
+                        />
+                      }
                       kpi={<RaceTelemetryStrip contextKey={contextKey} v3={live ? v3 : null} live={live} />}
                       decision={<DecisionBand advice={{ ...effectiveAdvice, tyreEstimate: live ? tyreEstimate : null }}
                         live={live} capturedAt={v3?.capturedAt} currentDriver={v3?.identity?.currentDriverName} />}
