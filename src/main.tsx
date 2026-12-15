@@ -7,11 +7,12 @@ import "./index.css";
 (() => {
   const VITE_RELOAD_KEY = "3sm:vite-reload-attempted";
 
-  const logVitePreloadError = (event: Event) => {
+  type PreloadDiagnostic = { message?: string; stack?: string; error?: { message?: string; stack?: string } };
+  const logVitePreloadError = (event: Event & { detail?: PreloadDiagnostic; payload?: PreloadDiagnostic }) => {
     try {
       const detail =
-        (event as CustomEvent<{ error?: Error }>).detail ||
-        (event as Record<string, unknown>).payload ||
+        event.detail ||
+        event.payload ||
         {};
       const error = detail?.error || detail;
       console.error("[3SM vite:preloadError]", {

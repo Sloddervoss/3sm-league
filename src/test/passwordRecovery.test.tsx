@@ -30,7 +30,7 @@ describe('3SM password recovery', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'racer@example.invalid' } });
     fireEvent.click(screen.getByRole('button', { name: 'Reset link versturen' }));
     await waitFor(() => expect(mocks.reset).toHaveBeenCalledWith('racer@example.invalid', { redirectTo: `${location.origin}/auth/?reset=1` }));
-    await screen.findByRole('button', { name: 'Inloggen', exact: true });
+    await screen.findByRole('button', { name: 'Inloggen' });
   });
 
   it.each(['/auth/', '/'])('handles genuine recovery callback landing at %s in an isolated client', async (path) => {
