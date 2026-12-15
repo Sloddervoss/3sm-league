@@ -291,7 +291,8 @@ export default function PitwallDeviceTestPage() {
     captured:v3?.capturedAt ?? tele?.captured_at,
     failed:Boolean(detailQuery.error),wrongSource:Boolean(detail?.device?.id && detail.device.id !== deviceId),
   });
-  const live = Boolean(detail) && freshness.canAdvise;
+  const live = Boolean(detail) && freshness.canDisplay;
+  const canAdvise = live && freshness.canAdvise;
 
   const strategy = useMemo(() => deviceStrategyRow(live ? v3 : null), [v3, live]);
   const learnedFuel = resolveFuelLearning(sandboxQuery.error ? null : sandboxQuery.data?.learningFuel, live ? v3 : null, Date.now());
@@ -301,7 +302,7 @@ export default function PitwallDeviceTestPage() {
     sourceKey: contextKey, nowMs: Date.now(), learnedFuelUpper: learnedFuel?.upper, learnedFuelVersion: learnedFuel?.modelVersion });
   // Een verversde strategierij is geen nieuw telemetrieframe. Zonder live feed
   // mag de band geen oude stop of tankinhoud blijven voorstellen.
-  const effectiveAdvice = live ? strategyAdvice : withoutLiveTelemetry(strategyAdvice);
+  const effectiveAdvice = canAdvise ? strategyAdvice : withoutLiveTelemetry(strategyAdvice);
 
   // Het bandenbeeld komt uit de servermeting (ankers), niet uit de live payload:
   // alleen de RPC weet wat er bij de laatste stop gemeten is. Sinds v2 hangt dat
@@ -525,7 +526,7 @@ export default function PitwallDeviceTestPage() {
                         />
                       }
                       kpi={<RaceTelemetryStrip contextKey={contextKey} v3={live ? v3 : null} live={live} />}
-                      decision={<DecisionBand advice={{ ...effectiveAdvice, tyreEstimate: live ? tyreEstimate : null }}
+                      decision={<DecisionBand advice={{ ...effectiveAdvice, tyreEstimate: canAdvise ? tyreEstimate : null }}
                         live={live} capturedAt={v3?.capturedAt} currentDriver={v3?.identity?.currentDriverName} />}
                       track={<><LiveTrackPanel v3={live ? v3 : null} live={live} fallbackTrack={trackLabel || detail.device.device_name} /><OwnCarPanel driverName={ownDriverName} carName={ownCarName} teamName={null} carNumber={live ? v3?.opponents?.find(c => c.isPlayer)?.carNumber : null} completedLaps={live ? v3?.timing?.completedLaps : null} lastLapSeconds={live ? v3?.timing?.lastLapTimeSeconds ?? null : null} bestLapSeconds={live ? v3?.timing?.bestLapTimeSeconds ?? null : null} gapToLeaderSeconds={live ? v3?.position?.gapToLeaderSeconds ?? null : null} /></>}
                       timing={
@@ -548,7 +549,7 @@ export default function PitwallDeviceTestPage() {
                           medianSeconds={sessionPace?.median ?? null}
                         />,
                         <FuelPanel key="fuel" strategy={live ? strategy : null} advice={effectiveAdvice} currentLitres={v3?.fuel?.fuelLitres} />,
-                        <VehicleTelemetryPanel key="tyres" v3={v3} live={live} tyreEstimate={tyreEstimate} tyreModel={tyreModel} />,
+                        <VehicleTelemetryPanel key="tyres" v3={v3} live={live} tyreEstimate={canAdvise ? tyreEstimate : null} tyreModel={tyreModel} />,
                       ]}
                       extra={
                         <>
@@ -644,7 +645,7 @@ export default function PitwallDeviceTestPage() {
             {deviceId && detail && (
               <PitwallPremiumView
                 key={contextKey}
-                statusNote={freshness.message}
+                statusNote={live ? undefined : freshness.message}
                 detail={detail}
                 deviceId={deviceId}
                 live={live}
@@ -661,7 +662,7 @@ export default function PitwallDeviceTestPage() {
                 points={samplePoints}
                 sessionPace={sessionPace}
                 tyre={tyre}
-                tyreEstimate={tyreEstimate}
+                tyreEstimate={canAdvise ? tyreEstimate : null}
                 motionEnabled={motionEnabled}
                 refreshing={detailQuery.isFetching}
                 contextKey={contextKey}
