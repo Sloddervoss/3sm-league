@@ -1,3 +1,4 @@
+import "./apex-calendar.css";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import NewHeroRace from "@/components/preview/NewHeroRace";
@@ -75,7 +76,7 @@ const CalendarPage = () => {
   return (
     <div className="min-h-screen" style={{ background: "#08080f" }}>
       <Navbar />
-      <main className="pt-16">
+      <main className="ac-page pt-16">
         <div className="container mx-auto px-4 max-w-7xl py-8">
 
           {/* Page title */}
@@ -159,8 +160,10 @@ const CalendarPage = () => {
                     key={race.id}
                     race={race}
                     index={i}
+                    featured={race.id === nextRace?.id}
+                    live={isRaceLiveForDisplay(race, now)}
                     countdown={isRaceRegistrationOpen(race, now) ? formatCountdown(race.race_date, now) : null}
-                    isRegistered={reg.isRegisteredForRace(race.id, leagueId)}
+                    isRegistered={reg.isRegisteredForRace(race.id, leagueId) || reg.isRegisteredViaSeason(leagueId)}
                     onSelect={() => setSelectedRace(race)}
                   />
                 );
