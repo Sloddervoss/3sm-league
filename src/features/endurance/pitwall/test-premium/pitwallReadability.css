@@ -967,6 +967,12 @@
   }
 }
 
+/* Laat het archief pas na de laatste rasterrij beginnen, ook bij een
+   hogere adviesband of een uitgeklapte analyse. */
+[data-ptp-focus="true"] .ptp-root:has(+ [data-ptp-archive]) {
+  min-height: min-content;
+}
+
 /* Focus op 2560×1440 en lager: grotere paneelrij, de rest scrollt. */
 @media (min-height: 901px) {
   [data-ptp-focus="true"] .ptp-root {
