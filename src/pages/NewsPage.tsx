@@ -217,7 +217,7 @@ const NewsPage = () => {
     <div className="min-h-screen bg-background">
       <Navbar />
       <StickyRaceBar />
-      <main className="pt-[108px]">
+      <main className="af af-news pt-[108px]">
         <section className="border-b border-border bg-gradient-to-b from-card/70 to-background py-12">
           <div className="container mx-auto px-4">
             <div className="flex items-center gap-2 mb-2">

@@ -49,7 +49,7 @@ const PasswordRecoveryPage = () => {
 
   const inputStyle = "w-full rounded-md border border-border bg-secondary p-2.5 text-foreground";
   return (
-    <main className="min-h-screen flex items-center justify-center bg-background px-4">
+    <main className="af af-auth min-h-screen flex items-center justify-center bg-background px-4">
       <section className="w-full max-w-md rounded-lg border border-border bg-card p-8">
         <h1 className="font-heading text-2xl font-black mb-4">Nieuw wachtwoord</h1>
         {done ? <><p role="status">Je wachtwoord is gewijzigd.</p><a className="underline" href="/auth/">Naar inloggen</a></>
@@ -126,7 +126,7 @@ const LoginPage = ({ startForgot }: { startForgot: boolean }) => {
   return (
     <div className="min-h-screen bg-background">
       <Navbar />
-      <main className="pt-16 flex items-center justify-center min-h-screen">
+      <main className="af af-auth pt-16 flex items-center justify-center min-h-screen">
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}

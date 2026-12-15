@@ -60,7 +60,7 @@ const JoinPage = () => {
     <div className="min-h-screen bg-[#080a0f]">
       <Navbar />
       <StickyRaceBar />
-      <main className="pt-[108px]">
+      <main className="af af-join pt-[108px]">
         <JoinExperience language={locale} {...data} />
       </main>
       <Footer />
