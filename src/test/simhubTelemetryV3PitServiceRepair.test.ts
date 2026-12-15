@@ -136,6 +136,28 @@ describe("V3-telemetrie: reparatietijd, meatball, gap en bandenblok (connector 0
     expect(parsed.timing.completedLaps).toBe(42);
   });
 
+  it.each(["carClass", "carNumber", "driverName", "teamName", "carClassId"])(
+    "behoudt het frame bij onbruikbare tegenstandertekst: %s", (field) => {
+      for (const value of ["", "  ", null, undefined, "x".repeat(121), 0, {}, [1]]) {
+        const payload = basisPayload();
+        payload.opponents = [tegenstander({ [field]: value }), tegenstander({ id: "2", carNumber: " 007 " })];
+        const parsed = parseTelemetryV3Envelope(payload);
+        expect(parsed.timing.completedLaps).toBe(42);
+        expect(parsed.opponents).toMatchObject([
+          { id: "9001", [field]: null, speedKph: 212.4 },
+          { id: "2", carClass: "GT3", carNumber: "007" },
+        ]);
+      }
+    });
+
+  it("slaat een onbruikbare id over, maar houdt framegrenzen strikt", () => {
+    const payload = basisPayload();
+    payload.opponents = [tegenstander({ id: " " }), tegenstander({ id: "ok" })];
+    expect(parseTelemetryV3Envelope(payload).opponents?.map(o => o.id)).toEqual(["ok"]);
+    expect(() => parseTelemetryV3Envelope({ ...payload, opponents: Array(41).fill(tegenstander()) })).toThrow(/cap/);
+    expect(() => parseTelemetryV3Envelope({ ...payload, sequence: -2 })).toThrow(/sequence/);
+  });
+
   it("blijft geldig als het bandenblok in een frame ontbreekt", () => {
     const parsed = parseTelemetryV3Envelope(basisPayload());
     expect(parsed.tyres).toBeNull();

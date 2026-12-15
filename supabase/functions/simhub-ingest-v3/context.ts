@@ -100,16 +100,17 @@ export const resolveTelemetryContext = async (
     } else if (version === 1 || version === 2) {
       normalized = normalizeTelemetryEnvelope(rawBody);
     } else {
-      console.error("[ingest] onbekende protocolversie", { connector: dev.connector_id, version: String(version) });
+      console.error("[ingest] payload afgekeurd", { code: "protocol" });
       return mkResult("unsupported_version", null, dev.id);
     }
   } catch (fout) {
-    console.error("[ingest] payload afgekeurd", {
-      connector: dev.connector_id,
-      reden: fout instanceof Error ? fout.message : String(fout),
-      pad: (fout as { path?: unknown })?.path ?? null,
-      veld: (fout as { field?: unknown })?.field ?? null,
-    });
+    // Never log a device identifier, arbitrary validator message or field value.
+    const message = fout instanceof Error ? fout.message : "";
+    const code = ["sequence", "capturedAt", "transportSessionId", "identity", "session",
+      "timing", "position", "track", "fuel", "raceState", "pitService", "opponents"]
+      .find(key => [key, `payload.${key}`].some(prefix =>
+        message.startsWith(`${prefix}.`) || message.startsWith(`${prefix}[`) || message.startsWith(`${prefix} `)));
+    console.error("[ingest] payload afgekeurd", { code: code ?? "invalid_payload" });
     return mkResult("invalid_payload", null, dev.id);
   }
 
