@@ -59,7 +59,6 @@ type DriverRaceResult = {
     name: string;
     track: string;
     race_date: string;
-    leagues: { name: string } | null;
   } | null;
 };
 
@@ -89,7 +88,7 @@ const DriverModal = ({ driver }: Props) => {
     queryFn: async (): Promise<DriverRaceResult[]> => {
       const { data } = await supabase
         .from("race_results")
-        .select("*, races(name, track, race_date, leagues(name))")
+        .select("id, position, points, incidents, fastest_lap, races(name, track, race_date)")
         .eq("user_id", driver.user_id)
         .order("races(race_date)", { ascending: false });
       return (data || []) as DriverRaceResult[];

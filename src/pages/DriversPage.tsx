@@ -36,7 +36,7 @@ const DriversPage = () => {
 
   const { data: profiles = [], isLoading } = useDrivers();
 
-  const { data: stats } = useQuery({
+  const { data: stats, isLoading: loadingStats } = useQuery({
     queryKey: ["driver-stats"],
     queryFn: async (): Promise<Map<string, DriverStats>> => {
       const { data } = await supabase
@@ -62,6 +62,7 @@ const DriversPage = () => {
   const ranked = [...drivers].sort((a,b) =>
     (stats?.get(b.user_id)?.points || 0) - (stats?.get(a.user_id)?.points || 0)
   );
+  const ranks = new Map(ranked.map((driver, index) => [driver.user_id, index + 1]));
   const sorted = ranked.filter((p) =>
     !search || (p.display_name || p.iracing_name || "").toLowerCase().includes(search.toLowerCase())
   );
@@ -111,7 +112,7 @@ const DriversPage = () => {
             </div>
           </div>
 
-          {isLoading ? (
+          {isLoading || loadingStats ? (
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {[1,2,3,4,5,6].map((i) => (
                 <div key={i} className="h-64 rounded-2xl animate-pulse" style={{ background: "rgba(255,255,255,0.03)" }} />
@@ -130,7 +131,7 @@ const DriversPage = () => {
                   driver={driver}
                   stats={stats?.get(driver.user_id)}
                   team={typedTeams.find((t) => t.id === driver.team_id)}
-                  rank={ranked.indexOf(driver) + 1}
+                  rank={ranks.get(driver.user_id)!}
                   onSelect={() => setSelectedDriver(driver)}
                 />
               ))}

@@ -98,7 +98,7 @@ const NewDriverCard = ({ driver, stats, team, rank, onSelect }: Props) => {
       <div className="ad-water" aria-hidden="true" style={{color:teamColor}}>P{rank}</div>
       <div className="ad-top"><span className="ad-cut"/><b style={{color:rs.color,textShadow:`0 0 15px ${rs.glow}`}}>P{rank}</b><ChevronRight size={15}/></div>
       <div className="ad-id">
-        <div className="ad-avatar" style={{borderColor:teamColor,boxShadow:`0 0 20px ${teamColor}30`}}>{driver.avatar_url ? <img src={driver.avatar_url} alt=""/> : name[0]}</div>
+        <div className="ad-avatar" style={{borderColor:teamColor,boxShadow:`0 0 20px ${teamColor}30`}}>{driver.avatar_url ? <img loading={rank > 6 ? "lazy" : "eager"} decoding="async" src={driver.avatar_url} alt=""/> : name[0]}</div>
         <div><h3>{name}</h3>{team && <p><i style={{background:teamColor}}/>{team.name}</p>}</div>
         <strong>{stats?.points ?? "—"}<small>PTS</small></strong>
       </div>

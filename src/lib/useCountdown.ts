@@ -3,8 +3,19 @@ import { useState, useEffect } from "react";
 export function useNow() {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(id);
+    let id: number | undefined;
+    function sync() {
+      window.clearInterval(id);
+      if (document.hidden) return;
+      setNow(new Date());
+      id = window.setInterval(() => setNow(new Date()), 1000);
+    }
+    document.addEventListener("visibilitychange", sync);
+    sync();
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, []);
   return now;
 }

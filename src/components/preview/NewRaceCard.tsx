@@ -60,7 +60,7 @@ const NewRaceCard = ({ race, index = 0, countdown, isRegistered, featured, live,
       transition={{ delay: Math.min(index, 6) * 0.06 }}
       className="ac-ticket" data-status={effectiveStatus} data-featured={!!featured} data-solo={!race.leagues}
     >
-      <img src={trackPhoto} alt="" className={trackPhoto.endsWith("nurburgring-nordschleife.webp") ? "ac-brand" : ""}/>
+      <img loading="lazy" decoding="async" src={trackPhoto} alt="" className={trackPhoto.endsWith("nurburgring-nordschleife.webp") ? "ac-brand" : ""}/>
       <div className="ac-date"><b>{date({day:"2-digit"})}</b>{date({month:"short"})}<small>{date({weekday:"short"})}</small></div>
       <div className="ac-copy">
         <div className="ac-row ac-tag"><strong>{featured && !live ? (en ? "Next race" : "Volgende race") : en ? st.en : st.label}</strong>{race.name} {race.leagues?.car_class}
