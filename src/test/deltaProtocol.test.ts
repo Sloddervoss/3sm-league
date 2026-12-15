@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyDeltaFrame, diffFrames, frameSize, nextFrame } from "../../supabase/functions/_shared/delta";
 
 // Bewust los getypeerd: het protocol gaat over paden, niet over een schema.
-const basis: Record<string, any> = {
+const basis = {
   fuel: { fuelLitres: 60, capacity: 104 },
   timing: { completedLaps: 10, lastLapTimeSeconds: 97.2 },
   vehicle: { speedKph: 210.4, gear: 4 },
@@ -47,7 +47,7 @@ describe("delta-protocol", () => {
 
   it("neemt een heel nieuw veld in één op", () => {
     const na = structuredClone(basis);
-    na.vehicle.drs = true;
+    Object.assign(na.vehicle, { drs: true });
     const frame = nextFrame(basis, na, 5);
     expect(frame.kind === "delta" && frame.ops).toEqual([["vehicle.drs", true]]);
   });

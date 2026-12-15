@@ -6,7 +6,6 @@
  * to prove that it still rejects `observation` while the new core is UNWIRED.
  */
 
-// deno-lint-ignore-file no-explicit-any -- fixtures are deliberately mutable JSON-shaped objects
 
 import { parseLapSummariesReport } from "./simhubExtensions.ts";
 import {
@@ -74,7 +73,17 @@ function deepFreeze<T>(value: T): T {
 }
 
 /** A fully positive, internally consistent 20 s lap. No null facts. */
-function validObservation(): Record<string, any> {
+// Invalid-input tests mutate individual JSON fields, including non-schema values.
+type MutableObservation = Record<string, unknown> & {
+  capture: Record<string, unknown>;
+  interval: Record<string, unknown>;
+  pitRoad: Record<string, unknown>;
+  refuel: Record<string, unknown>;
+  driverNameContinuity: Record<string, unknown>;
+  context: Record<string, unknown>;
+};
+
+function validObservation(): MutableObservation {
   return {
     version: 1,
     capture: { deviceId: UUID_A },
@@ -107,21 +116,21 @@ function validObservation(): Record<string, any> {
 }
 
 function variant(
-  change: (value: Record<string, any>) => void,
-): Record<string, any> {
+  change: (value: MutableObservation) => void,
+): MutableObservation {
   const value = validObservation();
   change(value);
   return value;
 }
 
-function withInterval(patch: Record<string, unknown>): Record<string, any> {
+function withInterval(patch: Record<string, unknown>): MutableObservation {
   return variant((value) => Object.assign(value.interval, patch));
 }
 
 /** Minimal fact-free fixture, so numeric bounds are not coupled to fact times. */
 function minimalObservation(
   interval: Record<string, unknown>,
-): Record<string, any> {
+): Record<string, unknown> {
   return {
     version: 1,
     capture: { deviceId: UUID_A },
@@ -191,7 +200,7 @@ function expectDisposition(
   return result;
 }
 
-function paddedObservation(targetBytes: number): Record<string, any> {
+function paddedObservation(targetBytes: number): MutableObservation {
   const base = validObservation();
   const baseBytes = utf8Bytes(JSON.stringify({ ...base, zz: "" }));
   assert(
@@ -268,7 +277,7 @@ Deno.test("T13-006 version 1 is accepted with a real positive fact", () => {
 
 Deno.test("T13-007 capture is required", () => {
   expectError(
-    variant((value) => delete value.capture),
+    variant((value) => Reflect.deleteProperty(value, "capture")),
     "observation_missing_key",
     "observation.capture",
   );
@@ -276,7 +285,7 @@ Deno.test("T13-007 capture is required", () => {
 
 Deno.test("T13-008 interval is required", () => {
   expectError(
-    variant((value) => delete value.interval),
+    variant((value) => Reflect.deleteProperty(value, "interval")),
     "observation_missing_key",
     "observation.interval",
   );
@@ -284,16 +293,16 @@ Deno.test("T13-008 interval is required", () => {
 
 Deno.test("T13-009 capture only is not a fact block", () => {
   const value = validObservation();
-  delete value.pitRoad;
-  delete value.refuel;
-  delete value.driverNameContinuity;
-  delete value.context;
+  Reflect.deleteProperty(value, "pitRoad");
+  Reflect.deleteProperty(value, "refuel");
+  Reflect.deleteProperty(value, "driverNameContinuity");
+  Reflect.deleteProperty(value, "context");
   expectError(value, "observation_no_fact", "observation");
 });
 
 Deno.test("T13-010 capture null is rejected", () => {
   expectError(
-    variant((value) => (value.capture = null)),
+    variant((value) => Object.assign(value, { capture: null })),
     "observation_null",
     "observation.capture",
   );
@@ -301,7 +310,7 @@ Deno.test("T13-010 capture null is rejected", () => {
 
 Deno.test("T13-011 interval array is rejected", () => {
   expectError(
-    variant((value) => (value.interval = [])),
+    variant((value) => Object.assign(value, { interval: [] })),
     "observation_invalid_type",
     "observation.interval",
   );
@@ -837,7 +846,7 @@ Deno.test("T13-077 pitRoad duplicate coverage key is rejected", () => {
 
 Deno.test("T13-078 pitRoad null is rejected", () => {
   expectError(
-    variant((value) => (value.pitRoad = null)),
+    variant((value) => Object.assign(value, { pitRoad: null })),
     "observation_null",
     "observation.pitRoad",
   );
@@ -986,7 +995,7 @@ Deno.test("T13-095 driverNameContinuity unknown enum is rejected", () => {
 
 Deno.test("T13-096 driverNameContinuity null is rejected", () => {
   expectError(
-    variant((value) => (value.driverNameContinuity = null)),
+    variant((value) => Object.assign(value, { driverNameContinuity: null })),
     "observation_null",
     "observation.driverNameContinuity",
   );
@@ -1032,7 +1041,7 @@ Deno.test("T13-102 context with only an optional field is rejected", () => {
 
 Deno.test("T13-103 context null is rejected", () => {
   expectError(
-    variant((value) => (value.context = null)),
+    variant((value) => Object.assign(value, { context: null })),
     "observation_null",
     "observation.context",
   );
@@ -1544,7 +1553,7 @@ Deno.test("T13-172 a normal valid block is far below the wire cap", () => {
 });
 
 Deno.test("T13-173 circular input is rejected as non-JSON without throwing", () => {
-  const value: Record<string, any> = validObservation();
+  const value: MutableObservation = validObservation();
   value.self = value;
   expectError(value, "observation_not_json", "observation");
 });

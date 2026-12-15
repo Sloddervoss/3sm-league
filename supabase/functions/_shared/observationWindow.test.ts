@@ -7,7 +7,6 @@
  * verdwijnen 100 ns en wordt een grensgeval onterecht geaccepteerd.
  */
 
-// deno-lint-ignore-file no-explicit-any -- mutabele JSON-fixtures
 
 import { parseTelemetryV3Envelope } from "./simhub.ts";
 
@@ -18,7 +17,7 @@ function assert(condition: unknown, message = "assertion failed"): asserts condi
   if (!condition) throw new Error(message);
 }
 
-function observation(): Record<string, any> {
+function observation() {
   return {
     version: 1,
     capture: { deviceId: DEVICE },
