@@ -751,7 +751,7 @@ export const parseLapSummary = (
   // Geen eigen tekenlijst: iRacing-namen bevatten accenten en punten. Alleen
   // stuurtekens zijn ongeldig; de lengte is de grens. Zo is de Edge niet
   // strenger dan de database (simhub_jvalid 'string', 1..64).
-  if (currentDriverName !== null && /[\u0000-\u001f\u007f]/.test(currentDriverName)) {
+  if (currentDriverName !== null && Array.from(currentDriverName).some(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) {
     throw new Error(`${path}.currentDriverName is invalid`);
   }
 
