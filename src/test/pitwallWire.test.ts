@@ -35,6 +35,18 @@ const envelope = () => ({
   raceState: { incidents: 0 },
   pitService: { pitServiceFlagsRaw: null, requiredRepairSeconds: null, optionalRepairSeconds: null },
 });
+describe("pit visits stay optional but the four measurements are mandatory", () => {
+  const row = { entryPct: 0.96, exitPct: 0.04, laneSeconds: 34, standingSeconds: 0 };
+  it("keeps zero standing time and a wraparound", () => {
+    expect(parseTelemetryV3Envelope({ ...envelope(), pitVisits: [row] }).pitVisits?.[0]).toMatchObject(row);
+  });
+  it.each(Object.keys(row))("drops only the block if %s is null", key => {
+    const parsed = parseTelemetryV3Envelope({ ...envelope(), pitVisits: [{ ...row, [key]: null }] });
+    expect(parsed.pitVisits).toBeNull();
+    expect(parsed.sequence).toBe(1);
+  });
+});
+
 const deviceRow = {
     id: "device-1",
     owner_user_id: "user-1",
