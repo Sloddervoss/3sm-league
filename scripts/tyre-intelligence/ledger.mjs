@@ -52,7 +52,7 @@ function outcome(group, prediction, now) {
 
 /** Reconcile a complete authorised snapshot, never a delta. Only errors are
  * mutable; purged counts deleted forecasts, not withdrawn measurements. */
-export function runSnapshot(db, groups, now) {
+export function runSnapshot(db, groups, now, skip) {
   if (!(groups instanceof Map) || !epoch(now)) throw new TypeError('Invalid snapshot');
   const indexed = new Map();
   for (const [scope, group] of groups) indexed.set(scope, indexGroup(scope, group));
@@ -88,10 +88,15 @@ export function runSnapshot(db, groups, now) {
     const fresh = time => epoch(time) && time >= now - 30000 && time <= now;
     for (const [scope, {samples, open}] of indexed) {
       for (const target of open.values()) {
-        if (!target || !fresh(target.start) || !fresh(target.received)) continue;
-        const {session, wheel, start, forecast, baseline} = predict(samples, target);
+        if (!target || !fresh(target.start) || !fresh(target.received)) {
+          skip?.(target ? 'stale_or_future' : 'ambiguous_target');
+          continue;
+        }
+        const {session, wheel, start, forecast, baseline} = predict(samples, target, skip);
         if (forecast === null || baseline === null) continue;
-        counts.issued += issue.run(scope, session, wheel, start, now, forecast, baseline).changes;
+        const {changes} = issue.run(scope, session, wheel, start, now, forecast, baseline);
+        counts.issued += changes;
+        if (!changes) skip?.('already_issued');
       }
     }
     db.exec('COMMIT');

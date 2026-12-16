@@ -49,6 +49,10 @@ function service(visit, w) {
 /** One pre-scoped session, in receipt order. Rejections count wheel events. */
 export function extract(frames, laps, {includeOpen = false} = {}) {
   const samples = [], rejected = {};
+  // Count each pair of frame objects once within this block, even if all
+  // four wheels share it. A short pair does not prove a physical stint.
+  const shortAnchorPairs = {zeroLaps:0, oneLap:0, twoLaps:0};
+  const lastShortEnd = new Map();
   const byLap = new Map();
   for (const row of laps) {
     if (natural(row?.lap)) byLap.set(row.lap, byLap.has(row.lap) ? null : row);
@@ -66,7 +70,13 @@ export function extract(frames, laps, {includeOpen = false} = {}) {
     const rate = (start.wear[w] - f.wear[w]) / distance;
     const rows = [];
     let reason;
-    if (distance < 3) reason = 'too_short';
+    if (distance < 3) {
+      reason = 'too_short';
+      if (includeOpen && lastShortEnd.get(start) !== f) {
+        lastShortEnd.set(start, f);
+        shortAnchorPairs[['zeroLaps','oneLap','twoLaps'][distance]]++;
+      }
+    }
     else if (rate > 5 || rate <= 0) reason = 'implausible_rate';
     else {
       for (let lap = start.lap + 1; lap < f.lap; lap++) {
@@ -119,6 +129,6 @@ export function extract(frames, laps, {includeOpen = false} = {}) {
     prev = f;
   }
   if (prev?.pit) for (let w = 0; w < 4; w++) reject(w, 'missing_exit');
-  if (includeOpen) return { samples, rejected, anchors };
+  if (includeOpen) return { samples, rejected, anchors, shortAnchorPairs };
   return { samples, rejected };
 }

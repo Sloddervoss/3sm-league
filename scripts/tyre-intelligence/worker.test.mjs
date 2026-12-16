@@ -48,3 +48,64 @@ test('synthetic complete operator snapshots: open, replay, later close and revok
     assert.equal(apply(db,snapshot([],start+7000),start+7000).purged,4);
   } finally {db.close();}
 });
+
+function inspect(rows,now=epoch+408000) {
+  const db=new DatabaseSync(':memory:');
+  try {return apply(db,snapshot(rows,now),now).diagnostics;}
+  finally {db.close();}
+}
+
+test('short anchor pairs count once per span, not once per wheel; never train',()=>{
+  const blocks=[0,1,2].map(distance=>{
+    const b=session(distance+1);
+    for (const f of b.frames.slice(3)) f.lap=1+distance;
+    return b;
+  });
+  blocks[2].frames.at(-1).sets[3]=9;
+  assert.deepEqual(inspect([...blocks,session(4,true)]),{
+    blocks:4, wheelRejections:{too_short:11,counter_conflict:1},
+    shortAnchorPairs:{zeroLaps:1,oneLap:1,twoLaps:1},
+    wheelSamples:0,trainOnlyWheelSamples:0, skippedForecastWheels:{insufficient_intervals:4}
+  });
+});
+
+test('latest wheel decisions explain inactive, ambiguous, stale and late anchors',()=>{
+  const b=session(4,true), now=epoch+403000;
+  const skips=(rows,t=now)=>inspect(rows,t).skippedForecastWheels;
+  assert.deepEqual(skips([{...b,current:false}]),{not_current:4});
+  assert.deepEqual(skips([b,{...b,session:'b'.repeat(64)}]),{tied_receipts:4});
+  assert.deepEqual(skips([b],now+30000),{stale_or_future:4});
+  assert.deepEqual(skips([session(4)],now+5000),{late_confirmation:4});
+  b.frames[2].wear[0]=null;
+  assert.deepEqual(skips([b]),{no_anchor:1,insufficient_intervals:3});
+  b.frames[1].received=now;
+  assert.deepEqual(skips([b]),{unordered_receipts:4});
+});
+
+test('aggregate diagnostics only; replay is not a new forecast',()=>{
+  const db=new DatabaseSync(':memory:');
+  try {
+    const rows=[session(1),session(2),session(3),session(4,true)], now=epoch+403000;
+    const run=()=>apply(db,snapshot(rows,now),now);
+    assert.deepEqual(run(),{issued:4,scored:0,purged:0,diagnostics:{blocks:4,wheelSamples:12,
+      trainOnlyWheelSamples:0,wheelRejections:{},shortAnchorPairs:{zeroLaps:0,oneLap:0,twoLaps:0},skippedForecastWheels:{}}});
+    assert.deepEqual(run().diagnostics.skippedForecastWheels,{already_issued:4});
+    delete rows[0].laps[0].received;
+    rows[1].laps[0].started=0;
+    rows[2].frames[1].confirmation={answer:'tyres',time:epoch+303000};
+    rows[3].frames[1].confirmation={answer:'private-untrusted',time:now};
+    const result=run();
+    assert.deepEqual(result.diagnostics.wheelRejections,{invalid_availability:4,timing:4,unknown_pit:4});
+    assert.equal(result.diagnostics.trainOnlyWheelSamples,4);
+    assert.doesNotMatch(JSON.stringify(result),/private-untrusted|[a-f0-9]{64}/);
+  } finally {db.close();}
+});
+
+test('multiple blocks of one session are not independent history',()=>{
+  const history=[1,2,3].map(n=>({...session(n),session:'c'.repeat(64)}));
+  const b=session(4,true);
+  assert.deepEqual(inspect([b,...history]).skippedForecastWheels,{insufficient_sessions:4});
+  history[0].current=true;
+  assert.deepEqual(inspect([...history,b]).skippedForecastWheels,{ambiguous_current:4});
+  assert.deepEqual(inspect([]).skippedForecastWheels,{});
+});

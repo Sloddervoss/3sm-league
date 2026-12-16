@@ -51,7 +51,9 @@ export function collect(rows) {
     if (!groups.has(key)) groups.set(key, {stats, samples:[], targets:[]});
     const bucket = groups.get(key);
     const prepared = prepare(frames);
-    const {samples, rejected, anchors} = extract(prepared, laps, {includeOpen:true});
+    const {samples, rejected, anchors, shortAnchorPairs} = extract(prepared, laps, {includeOpen:true});
+    const spans = stats.shortAnchorPairs ??= {zeroLaps:0, oneLap:0, twoLaps:0};
+    for (const name of Object.keys(spans)) spans[name] += shortAnchorPairs[name];
     // Blocks arrive in arbitrary order; even an empty candidate set supersedes
     // older targets. An unorderable block or tied newest receipts fail closed.
     const ordered = prepared.length && prepared.every(({received},i) =>
@@ -61,11 +63,14 @@ export function collect(rows) {
     if (stamp >= previous) {
       latest.set(key, stamp);
       bucket.targets = [];
+      bucket.skipped = [];
       if (stamp > previous && Number.isFinite(stamp)) {
         anchors.forEach((f,wheel) => {
-          if (!f || late(f)) return;
+          if (!f || late(f)) return bucket.skipped.push(f ? 'late_confirmation' : 'no_anchor');
           bucket.targets.push({session,wheel,start:f.at,...features(f,laps),received:f.received});
         });
+      } else {
+        bucket.skipped = Array(4).fill(ordered ? 'tied_receipts' : 'unordered_receipts');
       }
     }
     for (const [reason,n] of Object.entries(rejected)) stats.rejected[reason] = (stats.rejected[reason] ?? 0) + n;
@@ -78,7 +83,10 @@ export function collect(rows) {
         continue;
       }
       const availableAt = Math.max(sample.end,first.known,last.known,...interior.map(l=>l.received));
-      if (!Number.isSafeInteger(availableAt)) continue;
+      if (!Number.isSafeInteger(availableAt)) {
+        stats.rejected.invalid_availability = (stats.rejected.invalid_availability ?? 0)+1;
+        continue;
+      }
       bucket.samples.push({...sample, session, availableAt, measuredAt:last.measured, ...features(first,laps),
         // Later confirmation may qualify training, never an earlier forecast.
         trainOnly:late(first)});
