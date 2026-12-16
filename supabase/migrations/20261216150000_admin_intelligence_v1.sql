@@ -2,6 +2,7 @@
 BEGIN;
 CREATE TABLE pitwall_learning.intelligence_v1 (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  generation bigint NOT NULL DEFAULT 0,
   invalidated_at timestamptz NOT NULL DEFAULT '-infinity',
   generated_at timestamptz,
   rows_json jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(rows_json) = 'array')
@@ -17,7 +18,8 @@ CREATE FUNCTION pitwall_learning.invalidate_intelligence_v1() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   UPDATE pitwall_learning.intelligence_v1
-  SET invalidated_at = greatest(clock_timestamp(), generated_at, invalidated_at),
+  SET generation = generation + 1,
+      invalidated_at = greatest(clock_timestamp(), generated_at, invalidated_at),
       generated_at = NULL, rows_json = '[]' WHERE singleton;
   RETURN NULL;
 END $$;
@@ -28,14 +30,7 @@ CREATE TRIGGER invalidate_intelligence_v1 AFTER INSERT OR UPDATE OR DELETE ON pi
   FOR EACH ROW EXECUTE FUNCTION pitwall_learning.invalidate_intelligence_v1();
 CREATE TRIGGER invalidate_intelligence_v1 AFTER DELETE OR UPDATE OF id, owner_user_id, revoked_at, expires_at ON public.simhub_devices
   FOR EACH ROW EXECUTE FUNCTION pitwall_learning.invalidate_intelligence_v1();
--- Advance the fence again at transaction end: another session may have
--- started reading the old grants while this permission change was uncommitted.
-CREATE CONSTRAINT TRIGGER fence_intelligence_v1 AFTER INSERT OR UPDATE OR DELETE ON pitwall_learning.account_policy
-  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pitwall_learning.invalidate_intelligence_v1();
-CREATE CONSTRAINT TRIGGER fence_intelligence_v1 AFTER INSERT OR UPDATE OR DELETE ON pitwall_learning.runtime_settings
-  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pitwall_learning.invalidate_intelligence_v1();
-CREATE CONSTRAINT TRIGGER fence_intelligence_v1 AFTER DELETE OR UPDATE OF id, owner_user_id, revoked_at, expires_at ON public.simhub_devices
-  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pitwall_learning.invalidate_intelligence_v1();
+
 CREATE TRIGGER truncate_intelligence_v1 AFTER TRUNCATE ON public.simhub_devices
   EXECUTE FUNCTION pitwall_learning.invalidate_intelligence_v1();
 CREATE TRIGGER truncate_intelligence_v1 AFTER TRUNCATE ON pitwall_learning.account_policy
@@ -58,7 +53,7 @@ BEGIN
   END IF;
   IF jsonb_typeof(report) IS DISTINCT FROM 'object' OR jsonb_typeof(report->'rows') IS DISTINCT FROM 'array'
      OR jsonb_typeof(report->'generatedAt') IS DISTINCT FROM 'string' THEN RAISE invalid_parameter_value; END IF;
-  IF report - ARRAY['generatedAt','rows'] <> '{}' OR jsonb_array_length(report->'rows') > 1000
+  IF report - ARRAY['generatedAt','generation','rows'] <> '{}' OR jsonb_array_length(report->'rows') > 1000
      OR report->>'generatedAt' !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$'
   THEN RAISE invalid_parameter_value; END IF;
   BEGIN
@@ -88,8 +83,13 @@ BEGIN
   IF EXISTS (SELECT FROM jsonb_array_elements(report->'rows') r GROUP BY r->'car',r->'trackId',r->'kind' HAVING count(*) > 1)
   THEN RAISE invalid_parameter_value; END IF;
 
+  -- The reporter reads generation in the same statement as the source rows.
+  -- UPDATE rechecks this predicate under the row lock after a concurrent revoke.
+  -- Compare JSON strings exactly; only an empty source may supply JSON null.
   UPDATE pitwall_learning.intelligence_v1 SET generated_at = cut, rows_json = report->'rows'
-  WHERE singleton AND cut > invalidated_at AND (generated_at IS NULL OR cut > generated_at);
+  WHERE singleton AND cut > invalidated_at AND (generated_at IS NULL OR cut > generated_at)
+    AND (report->'generation' = to_jsonb(generation::text)
+         OR (report->'generation' = 'null'::jsonb AND report->'rows' = '[]'::jsonb));
   IF NOT FOUND THEN RAISE invalid_parameter_value; END IF;
 END $$;
 REVOKE ALL ON FUNCTION pitwall_learning.replace_intelligence_v1(jsonb) FROM PUBLIC, anon, authenticated, service_role, pitwall_learning_worker;
