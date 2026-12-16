@@ -49,7 +49,7 @@ const classPositionKey = (o: V3Opponent): number =>
 /** Never combine ranks from conflicting snapshots or multiple player rows. */
 export function ownPosition(v3?: V3Normalized | null) {
   const direct = v3?.position;
-  const players = v3?.opponents?.filter(row => row.isPlayer) ?? [];
+  const players = Array.isArray(v3?.opponents) ? v3.opponents.filter(row => row.isPlayer) : [];
   const player = players.length === 1 && players[0].connected !== false ? players[0] : null;
   const conflict = (direct?.position != null && player?.position != null && direct.position !== player.position)
     || (direct?.classPosition != null && player?.classPosition != null && direct.classPosition !== player.classPosition);
@@ -57,6 +57,7 @@ export function ownPosition(v3?: V3Normalized | null) {
     overallPosition: direct?.position ?? (conflict ? null : player?.position ?? null),
     classPosition: direct?.classPosition ?? (conflict ? null : player?.classPosition ?? null),
     gapToLeaderSeconds: direct?.gapToLeaderSeconds ?? null,
+    conflict: conflict || (players.length > 0 && !player),
     player,
   };
 }
@@ -92,9 +93,17 @@ export function deriveStandings(
   const opponents = v3?.opponents ?? [];
   const noData = !Array.isArray(v3?.opponents) || opponents.length === 0;
 
-  const { overallPosition: ownOverall, classPosition: ownClass, player } = ownPosition(v3);
-  const rows = opponents.map(row => row === player
-    ? { ...row, position: ownOverall, classPosition: ownClass } : row)
+  const { overallPosition: ownOverall, classPosition: ownClass, player, conflict } = ownPosition(v3);
+  // Keep the direct rank, but never invent a replacement rank for a displaced car.
+  const rows = opponents.map(row => {
+    if (!player) return row;
+    if (row === player) return { ...row, position: ownOverall, classPosition: ownClass };
+    const displaced = ownOverall != null && ownOverall !== player.position && row.position === ownOverall;
+    const displacedInClass = ownClass != null && ownClass !== player.classPosition &&
+      row.classPosition === ownClass && classKey(row) === classKey(player);
+    if (!displaced && !displacedInClass) return row;
+    return { ...row, position: displaced ? null : row.position, classPosition: displacedInClass ? null : row.classPosition };
+  })
     .sort((a, b) => {
       // Eerst per klasse, anders lopen GT3 en de andere klasses door elkaar.
       const cls = classKey(a).localeCompare(classKey(b));
@@ -116,6 +125,7 @@ export function deriveStandings(
       return {
         ...o,
         isPlayer: !!o.isPlayer,
+        gapToPlayerSeconds: conflict ? null : o.gapToPlayerSeconds,
         lastLapInvalid: ongeldig,
         lastLapSeconds: ongeldig ? null : o.lastLapSeconds,
       };
@@ -124,7 +134,7 @@ export function deriveStandings(
   // Nearest active neighbours by overall rank, independent of the class sort.
   let ahead: V3Opponent | null = null;
   let behind: V3Opponent | null = null;
-  if (typeof ownOverall === "number") {
+  if (!conflict && typeof ownOverall === "number") {
     const active = opponents.filter(isActiveRow);
     const withPos = active.filter((o) => typeof o.position === "number") as Array<V3Opponent & { position: number }>;
     const aheadCand = withPos.filter((o) => o.position < ownOverall).sort((a, b) => b.position - a.position);

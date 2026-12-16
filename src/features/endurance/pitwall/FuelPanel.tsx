@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { LanguageContext } from "@/i18n/languageContextCore";
 import { estimateFuelPerLap } from "./strategy/fuelModel";
 import { Fuel } from "lucide-react";
 import type { Advice, PitWindow } from "./strategy/types";
@@ -31,6 +33,7 @@ interface Props {
  * Op alle dashboards is het motoradvies leidend, ook als daar een getal ontbreekt.
  */
 export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStints = [], fuelSamples = [], tankCapacityLitres = null }: Props) => {
+  const english = useContext(LanguageContext)?.language === "en";
   if (!strategy) {
     return (
       <PitwallPanel title="Brandstof & stint" slot="fuel">
@@ -62,7 +65,7 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
   // De finishbehoefte is in liters bekend; het aantal rondes volgt daaruit, zodat
   // de scenario's met dezelfde invoer rekenen als de rest van het paneel.
   const lapsToFinish = advice ? (isInsufficient ? null : advice.lapsToFinish) : toFinish != null && perLap != null && perLap > 0 ? toFinish / perLap : null;
-  const scenarios = fuelScenarios({ reserveLaps: advice?.fuel.reserveLaps, fuelLitres: fuel, perLap, lapsRemaining: lapsToFinish, tankCapacityLitres });
+  const scenarios = fuelScenarios({ reserveLaps: advice?.fuel.reserveLaps, fuelLitres: fuel, perLap, lapsRemaining: lapsToFinish, tankCapacityLitres }, english);
   // Vier schattingen naast elkaar. EST komt uit de rekenkern, de rest uit de
   // gemeten reeks; zonder monsters blijven die leeg in plaats van verzonnen.
   const variants = fuelVariants({ samples: fuelSamples, estPerLap: perLap, fuelLitres: fuel, lapsToFinish, tankCapacityLitres });
@@ -167,7 +170,7 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
           }`}
           data-pitwall-fuel-scenarios="true"
         >
-          Met {scenarios.reserveLaps} ronde reserve: {scenarios.reason}
+          {english ? `With a ${scenarios.reserveLaps}-lap reserve:` : `Met ${scenarios.reserveLaps} ronde reserve:`} {scenarios.reason}
         </p>
       )}
 
