@@ -22,9 +22,10 @@ namespace ThreeSM.EnduranceConnector
         /// <summary>Onder dit aantal metingen is een geleerd pitpunt of stretch niet bruikbaar.</summary>
         public const int MinSamples = 3;
 
-        // CaptureV3 meet normaal op 1 Hz, maximaal 2 Hz. Ook lange circuits passen.
+        // Controleer elke tick, bewaar circa 10 Hz plus de laatste tick voor de streep.
         private const int MaxTraceLaps = 12;
-        private const int MaxPoints = 2048;
+        private const int MaxPoints = 8192;
+        private const double MaxPendingSeconds = 10;
 
         /// <summary>Een pitovergang die langer duurde dan dit is geen vloeiende overgang (tow/reset).</summary>
         public const double MaxJumpSeconds = 2.0;
@@ -60,6 +61,8 @@ namespace ThreeSM.EnduranceConnector
             public Visit Visit;
             public readonly List<Trace> Laps = new List<Trace>();
             public int? Incidents;
+            public bool LastClean;
+            public PitVisitEvidence Pending;
         }
 
         private readonly List<double> _entries = new List<double>();
@@ -113,31 +116,50 @@ namespace ThreeSM.EnduranceConnector
 
         // Gebruik precies de identiteit van het uitgaande frame. Geen afgeleide
         // baanpositie uit een begrensd tegenstanderpercentage of een baannaam.
-        internal PitVisitEvidence ObserveFrame(TelemetryEnvelopeV3 frame, RawChannelReader raw,
-            double? speed, bool? lapValid, uint? flags)
+        private static string IdentityKey(V3Identity id)
         {
-            var id = frame.Identity;
-            var session = frame.Session;
+            return id.TrackId + "|" + Part(id.TrackConfig) + Part(id.CarId) + Part(id.CurrentDriverId) + Part(id.CurrentDriverName);
+        }
+
+        internal void ObserveTick(string transport, V3Identity id, V3Session session, RawChannelReader raw,
+            double? speed, bool? lapValid, uint? flags, int? incidents, double? fallbackTime)
+        {
             var pit = raw.StopFlag("OnPitRoad");
             var laps = raw.StopNumber("LapCompleted");
             if (session.IsInCar != true || session.SessionState != "racing" || session.IsStartSequence
                 || !RacingFlags(flags)
-                || string.IsNullOrWhiteSpace(frame.TransportSessionId) || string.IsNullOrWhiteSpace(session.ObservedSessionId)
+                || string.IsNullOrWhiteSpace(transport) || string.IsNullOrWhiteSpace(session.ObservedSessionId)
                 || string.IsNullOrWhiteSpace(id.CurrentDriverId) || string.IsNullOrWhiteSpace(id.CarId) || !(id.TrackId > 0)
                 || raw.StopFlag("IsOnTrackCar") != true || raw.StopFlag("IsOnTrack") != true
-                || raw.StopNumber("PlayerCarTowTime") != 0 || pit != frame.Track.OnPitRoad
+                || raw.StopNumber("PlayerCarTowTime") != 0 || !pit.HasValue
                 || !(laps >= 0 && laps <= 100000) || laps != Math.Truncate(laps.Value))
+            {
+                Interrupt();
+                return;
+            }
+            var rawTime = raw.StopNumber("LapLastLapTime");
+            var evidence = ObserveRace(session.SessionType, Part(transport) + session.ObservedSessionId,
+                IdentityKey(id), session.SessionTimeSeconds, raw.StopNumber("LapDistPct"), speed, pit,
+                (int)laps.Value, lapValid, incidents, rawTime ?? fallbackTime, !rawTime.HasValue);
+            if (evidence != null && evidence.Accepted) _car.Pending = evidence;
+        }
+
+        // Eén overdracht op de DataUpdate-thread. Geen herhaling bij een latere verzending.
+        internal PitVisitEvidence AttachPending(TelemetryEnvelopeV3 frame)
+        {
+            var evidence = _car.Pending;
+            if (evidence == null) return null;
+            _car.Pending = null;
+            var session = frame.Session;
+            if (IdentityKey(frame.Identity) != _trackKey || Part(frame.TransportSessionId) + session.ObservedSessionId != _raceSessionKey
+                || !string.Equals(session.SessionType, "Race", StringComparison.OrdinalIgnoreCase)
+                || !session.IsInCar || session.SessionState != "racing" || session.IsStartSequence
+                || session.SessionTimeSeconds != _car.SessionSeconds || frame.Track.OnPitRoad != false)
             {
                 Interrupt();
                 return null;
             }
-            var key = id.TrackId + "|" + Part(id.TrackConfig) + Part(id.CarId) + Part(id.CurrentDriverId);
-            var evidence = ObserveRace(session.SessionType, Part(frame.TransportSessionId) + session.ObservedSessionId,
-                key, session.SessionTimeSeconds, raw.StopNumber("LapDistPct"), speed, pit,
-                (int)laps.Value, lapValid, frame.RaceState?.Incidents,
-                raw.StopNumber("LapLastLapTime") ?? frame.Timing?.LastLapTimeSeconds);
-            if (evidence != null && evidence.Accepted)
-                frame.PitVisits = new List<V3PitVisit> { new V3PitVisit {
+            frame.PitVisits = new List<V3PitVisit> { new V3PitVisit {
                     EntryPct = evidence.EntryPct, ExitPct = evidence.ExitPct, LaneSeconds = evidence.LaneSeconds,
                     StandingSeconds = evidence.StandingSeconds, StretchSeconds = evidence.StretchSeconds,
                     Jumped = evidence.Jumped, Skipped = evidence.Skipped } };
@@ -148,7 +170,7 @@ namespace ThreeSM.EnduranceConnector
 
         public PitVisitEvidence ObserveRace(string sessionType, string sessionKey, string carTrackKey,
             double? sessionSeconds, double? lapDistance, double? speed, bool? onPitRoad,
-            int? completed = null, bool? lapValid = null, int? incidents = null, double? lastLap = null)
+            int? completed = null, bool? lapValid = null, int? incidents = null, double? lastLap = null, bool fallback = false)
         {
             var race = string.Equals(sessionType, "Race", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrEmpty(sessionKey) && !string.IsNullOrEmpty(carTrackKey);
@@ -171,7 +193,7 @@ namespace ThreeSM.EnduranceConnector
                 Interrupt();
                 return null;
             }
-            if (_car.Valid && sessionSeconds <= _car.SessionSeconds)
+            if (_car.Valid && sessionSeconds < _car.SessionSeconds)
             {
                 Interrupt();
                 return null;
@@ -186,12 +208,27 @@ namespace ThreeSM.EnduranceConnector
                     return null;
                 }
             }
+            // SimHub kan dezelfde SDK-tick meermaals aanbieden. Een tegenstrijdige
+            // positie of overgang bij stilstaande klok is geen duplicaat.
+            if (_car.Valid && sessionSeconds == _car.SessionSeconds)
+            {
+                if (lapDistance != _car.PositionPct || onPitRoad != _car.InLane || incidents != _car.Incidents)
+                    Interrupt();
+                else if (_car.Laps.Count > 0 && (lapValid != true || speed <= StillSpeedKph))
+                {
+                    _car.Laps[_car.Laps.Count - 1].Invalid = true;
+                    _car.LastClean = false;
+                }
+                return null;
+            }
+            var previousPoint = new Point(_car.PositionPct, _car.SessionSeconds);
             var result = Update(sessionSeconds.Value, lapDistance.Value, speed.Value, onPitRoad.Value);
             if (completed.HasValue)
             {
                 var clean = lapValid == true && !onPitRoad.Value && speed > StillSpeedKph
                     && (!_car.Incidents.HasValue || _car.Incidents == incidents);
-                Track(completed.Value, lapDistance.Value, sessionSeconds.Value, clean, lastLap);
+                Track(completed.Value, lapDistance.Value, sessionSeconds.Value, clean, lastLap, fallback, previousPoint);
+                _car.LastClean = clean;
                 _car.Incidents = incidents;
             }
             return result;
@@ -227,6 +264,8 @@ namespace ThreeSM.EnduranceConnector
             if (progress < -0.5) progress += 1;
             var jumped = progress < 0 || progress > MaxJumpPct;
             if (jumped) car.Laps.Clear();
+            if (jumped || onPitRoad || (car.Pending != null && sessionTimeSeconds - car.Pending.ExitSeconds > MaxPendingSeconds))
+                car.Pending = null;
             PitVisitEvidence finished = null;
 
             if (!car.InLane && onPitRoad)
@@ -262,6 +301,8 @@ namespace ThreeSM.EnduranceConnector
         {
             var evidence = new PitVisitEvidence
             {
+                EntrySeconds = visit.StartSeconds,
+                ExitSeconds = exitSeconds,
                 EntryPct = Round(visit.EntryPct, 5),
                 ExitPct = Round(exitPct, 5),
                 LaneSeconds = Round(exitSeconds - visit.StartSeconds, 3),
@@ -320,6 +361,8 @@ namespace ThreeSM.EnduranceConnector
             public int Lap;
             public bool Invalid;
             public bool Confirmed;
+            public double? LastReported;
+            public bool Fallback;
             public readonly List<Point> Points = new List<Point>();
             public Point Last { get { return Points[Points.Count - 1]; } }
 
@@ -339,34 +382,45 @@ namespace ThreeSM.EnduranceConnector
 
         // Eén spoor per SDK-ronde. Splits een echte passage van start/finish
         // op dezelfde geïnterpoleerde tijd in beide aangrenzende sporen.
-        private void Track(int lap, double position, double time, bool clean, double? lastLap)
+        private void Track(int lap, double position, double time, bool clean, double? lastLap, bool fallback, Point last)
         {
             var laps = _car.Laps;
             var current = laps.Count == 0 ? null : laps[laps.Count - 1];
             if (current == null || lap != current.Lap)
             {
                 var next = new Trace { Lap = lap };
-                if (current != null && !current.Invalid && clean)
+                if (current != null && _car.LastClean && clean)
                 {
-                    var last = current.Last;
                     var distance = 1 - last.Position + position;
                     if (lap != current.Lap + 1 || distance <= 0 || distance > MaxJumpPct)
                         laps.Clear();
                     else
                     {
                         var line = last.Time + (time - last.Time) * (1 - last.Position) / distance;
-                        if (last.Position < 1) current.Points.Add(new Point(1, line));
+                        if (!current.Invalid && last.Position < 1) current.Points.Add(new Point(1, line));
                         if (position > 0) next.Points.Add(new Point(0, line));
                     }
                 }
-                else if (current != null && !clean) current.Invalid = true;
+                else if (current != null) current.Invalid = true;
                 laps.Add(next);
                 if (laps.Count > MaxTraceLaps) laps.RemoveAt(0);
                 current = next;
             }
             if (!clean || current.Points.Count >= MaxPoints || (current.Points.Count > 0 && position <= current.Last.Position))
                 current.Invalid = true;
-            if (!current.Invalid) current.Points.Add(new Point(position, time));
+            if (!current.Invalid)
+            {
+                var points = current.Points;
+                if (points.Count >= 2 && current.Last.Time - points[points.Count - 2].Time < .1)
+                    points.RemoveAt(points.Count - 1);
+                points.Add(new Point(position, time));
+            }
+            // Een sentinel mag een eerder gemelde tijd niet wissen of verfrissen.
+            if (lastLap > 0 || !current.LastReported.HasValue)
+            {
+                current.LastReported = lastLap;
+                current.Fallback = fallback;
+            }
 
             // SimHub kan LapValid standaard op true zetten. Bevestig daarom een
             // hele ronde met de gemelde rondetijd na de bronverversing, nooit
@@ -375,7 +429,8 @@ namespace ThreeSM.EnduranceConnector
             var prior = laps[laps.Count - 2];
             if (prior.Invalid || prior.Confirmed || prior.Points[0].Position != 0 || prior.Last.Position != 1) return;
             var sinceLine = time - prior.Last.Time;
-            if (sinceLine >= .25 && sinceLine <= 2 && lastLap > 0
+            if (sinceLine >= .25 && sinceLine <= 2 && lastLap > 0 && fallback == prior.Fallback
+                && prior.LastReported.HasValue && lastLap != prior.LastReported
                 && Math.Abs(prior.Last.Time - prior.Points[0].Time - lastLap.Value) <= .25)
                 prior.Confirmed = true;
         }
@@ -451,6 +506,7 @@ namespace ThreeSM.EnduranceConnector
     /// </summary>
     public sealed class PitVisitEvidence
     {
+        internal double EntrySeconds, ExitSeconds;
         public double EntryPct { get; set; }
         public double ExitPct { get; set; }
         public double LaneSeconds { get; set; }

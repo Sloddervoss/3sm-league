@@ -168,6 +168,29 @@ internal static class PitVisitLearnerTests
             foreach (var fault in new[] { "pit-tow", "pit-driver", "pit-gap", "pit-jump", "no-id", "practice", "pit-reverse", "pit-counter" })
                 c("pitvisit_first/" + fault, Replay(fault).PitVisits == null, "ongeldig bezoek gaat niet mee");
         });
+        Try(c, "pitvisit_tick", () =>
+        {
+            var source = System.IO.File.ReadAllText(System.IO.Path.Combine(AppContext.BaseDirectory,
+                "../../../../3SM.EnduranceConnector/EnduranceConnectorPlugin.cs"));
+            var sample = source.IndexOf("ObservePitTick(pluginManager, data", StringComparison.Ordinal);
+            c("pitvisit_tick/wiring", sample > source.IndexOf("PublishFlags(pluginManager);", StringComparison.Ordinal)
+                && sample < source.IndexOf("now - _lastQueuedMilliseconds", StringComparison.Ordinal)
+                && source.Contains("_pitVisits.AttachPending(frame)"), "meten vóór interval en sendBusy, meegeven in CaptureV3");
+            c("pitvisit_tick/name", Replay("name").PitVisits?[0].StretchSeconds == null, "andere naam met hetzelfde ID");
+            c("pitvisit_tick/pit-name", Replay("pit-name").PitVisits == null, "naamwissel tijdens stop");
+            c("pitvisit_tick/stale", Replay("frozen").PitVisits?[0].StretchSeconds == null, "oude tijd binnen tolerantie is geen bevestiging");
+            c("pitvisit_tick/sentinel", Replay("sentinel").PitVisits?[0].StretchSeconds == null, "tijdelijk -1 maakt oude tijd niet nieuw");
+            c("pitvisit_tick/fallback", Replay("fallback").PitVisits?[0].StretchSeconds == 16, "verse SimHub-tijd bij afwezige SDK-tijd");
+            c("pitvisit_tick/switch", Replay("switch").PitVisits?[0].StretchSeconds == null, "bronwisseling is geen verversing");
+            c("pitvisit_tick/late", Replay("late").PitVisits?[0].StretchSeconds == null, "update buiten bevestigingsvenster");
+            c("pitvisit_tick/delayed", Replay("delayed").PitVisits?[0].StretchSeconds == 16, "verse tijd na twee samples");
+            var held = Replay("held").PitVisits;
+            c("pitvisit_tick/held", held?.Count == 1 && held[0].StretchSeconds == 8 && held[0].LaneSeconds == 50,
+                "ongelijke ticks, ongeldige voorronde, 3 s geen upload rond uitrit");
+            c("pitvisit_tick/brief-yellow", Replay("brief-yellow").PitVisits?[0].StretchSeconds == null, "één gele tick tussen uploads");
+            foreach (var problem in new[] { "name", "session", "transport", "config", "driver", "car", "track", "yellow", "interrupt", "frame", "expired" })
+                c("pitvisit_tick/held-" + problem, Replay("held-" + problem).PitVisits == null, "geen overdracht na wissel");
+        });
         return passed;
     }
 
@@ -184,6 +207,7 @@ internal static class PitVisitLearnerTests
         f.Opponents = null;
         f.Vehicle = null;
         if (fault == "no-id") f.Identity.TrackId = null;
+        bool held = fault.StartsWith("held") || fault == "brief-yellow";
         double time = 100;
         void Tick(int lap, double position, double speed, bool pit, string problem)
         {
@@ -194,9 +218,14 @@ internal static class PitVisitLearnerTests
             f.Track.OnPitRoad = pit || problem == "pit";
             f.Track.LapDistancePct = position + (problem == "jump" ? .1 : problem == "reverse" ? -.015 : 0);
             f.Timing.CompletedLaps = lap + (problem == "counter" ? 2 : 0);
-            f.Timing.LastLapTimeSeconds = fault == "fast" ? 50 : fault == "outlier" && lap == 1 ? 150 : 100;
+            double Timing(int n) => (held || fault == "fast" ? 50 : fault == "outlier" && n == 1 ? 150 : 100) + n * .001;
+            f.Timing.LastLapTimeSeconds = fault == "frozen" || fault == "sentinel" ? 100.1 : Timing(lap);
+            if (fault == "sentinel" && position == .99) f.Timing.LastLapTimeSeconds = -1;
+            if (lap == 2 && ((fault == "delayed" && position < .02) || (fault == "late" && position < .03)))
+                f.Timing.LastLapTimeSeconds = Timing(1);
             if (fault == "no-time" && lap == 2) f.Timing.LastLapTimeSeconds = null;
             if (problem == "driver") f.Identity.CurrentDriverId = "another";
+            if (problem == "name") f.Identity.CurrentDriverName = "another";
             if (problem == "track") f.Identity.TrackId++;
             if (problem == "config") f.Identity.TrackConfig = "short";
             if (problem == "car") f.Identity.CarId = "other";
@@ -207,15 +236,35 @@ internal static class PitVisitLearnerTests
             var raw = new RawChannelReader(new { RawData = new { Telemetry = new {
                 OnPitRoad = f.Track.OnPitRoad, IsOnTrackCar = true, IsOnTrack = true,
                 LapDistPct = f.Track.LapDistancePct, LapCompleted = f.Timing.CompletedLaps,
-                LapLastLapTime = lap == 2 && fault == "invalid-time" ? -1 : lap == 2 && fault == "wrong-time" ? 99 : f.Timing.LastLapTimeSeconds,
+                LapLastLapTime = fault == "fallback" || (fault == "switch" && lap == 2) ? null :
+                    lap == 2 && fault == "invalid-time" ? -1 : lap == 2 && fault == "wrong-time" ? 99 : f.Timing.LastLapTimeSeconds,
                 PlayerCarTowTime = problem == "tow" ? 1 : 0 } } }, null);
-            learner.ObserveFrame(f, raw, problem == "stopped" ? 0 : speed,
+            learner.ObserveTick(f.TransportSessionId, f.Identity, f.Session, raw, problem == "stopped" ? 0 : speed,
                 problem == "unknown" ? (bool?)null : problem != "invalid",
-                problem == "no-flags" ? (uint?)null : problem == "yellow" ? 0x104u : problem == "caution" ? 0x4000u : 0u);
+                problem == "no-flags" ? (uint?)null : problem == "yellow" ? 0x104u : problem == "caution" ? 0x4000u : 0x10000024u,
+                f.RaceState.Incidents, f.Timing.LastLapTimeSeconds);
         }
         int laps = fault == "two" ? 3 : fault == "retention" ? 18 : 4;
         int start = fault == "straight" ? 30 : 90;
-        for (int i = 0; i <= laps * 100 + start; i++)
+        if (held)
+        {
+            laps = 5;
+            // 50 s per ronde, 15/18 ms tussen ticks; geen tick precies op de streep.
+            var nextUpload = 0;
+            for (int ms = 7; ms < 295000; ms += ms % 33 == 7 ? 15 : 18)
+            {
+                time = 100 + ms / 1000d;
+                Tick(ms / 50000, ms % 50000 / 50000d, 220, false,
+                    ms < 20000 ? "invalid" : fault == "brief-yellow" && ms == 99007 ? "yellow" : "");
+                if (ms >= nextUpload)
+                {
+                    if (learner.AttachPending(f) != null) throw new Exception("bezoek vóór inrit");
+                    nextUpload = ms + 1000;
+                }
+            }
+            time = 395.25;
+        }
+        else for (int i = 0; i <= laps * 100 + start; i++)
         {
             var invalid = (fault == "retention" && i >= 500 && i % 100 == 50) || (fault == "late-invalid" && i == 370);
             Tick(i / 100, i % 100 / 100d, 180, false, invalid ? "invalid" : i == 195 ? fault : "");
@@ -229,6 +278,15 @@ internal static class PitVisitLearnerTests
                 i == 25 && fault.StartsWith("pit-") ? fault.Substring(4) : "");
             time++;
         }
+        if (held)
+            for (int i = 1; i <= (fault == "held-expired" ? 120 : 30); i++)
+            {
+                time = 445.25 + .1 * i;
+                Tick(6, .065 + .002 * i, 180, false, i == 1 && fault.StartsWith("held-") ? fault.Substring(5) : "");
+            }
+        if (fault == "held-frame") f.Identity.CurrentDriverName = "changed-on-send";
+        learner.AttachPending(f);
+        if (learner.AttachPending(f) != null) throw new Exception("dubbele overdracht");
         return f;
     }
 

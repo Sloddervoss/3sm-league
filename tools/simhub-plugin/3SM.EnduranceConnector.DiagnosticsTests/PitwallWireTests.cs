@@ -68,7 +68,7 @@ internal static class PitwallWireTests
         return new RawChannelReader(new { RawData = new { Telemetry = raw, SessionData = new { DriverInfo = driver } } }, null);
     }
 
-    private static TelemetryEnvelopeV3 Visit(PitwallWire wire, bool confirm = true, bool reject = false, int skipAt = -1)
+    private static TelemetryEnvelopeV3 Visit(PitwallWire wire, bool confirm = true, bool reject = false, int skipAt = -1, bool between = false)
     {
         var f = StopFrame();
         var learner = new PitVisitLearner();
@@ -83,7 +83,8 @@ internal static class PitwallWireTests
             f.Track.LapDistancePct = p;
             f.Timing.CompletedLaps = i >= 6 ? 9 : 8;
             f.Track.OnPitRoad = lane;
-            var visit = learner.ObserveRace("Race", "same", "track", 700 + i, p, 60, lane);
+            var delay = between ? (i == 1 ? .3 : i == 16 ? .7 : 0) : 0;
+            var visit = learner.ObserveRace("Race", "same", "track", 700 + i - delay, p, 60, lane);
             if (visit != null && reject) visit.Jumped = true;
             wire.Observe(f, Raw(f, stall: confirm && i == 11), visit);
         }
@@ -177,6 +178,7 @@ internal static class PitwallWireTests
         check("stall without lane", wire.Observe(f, Raw(f, stall: true), null) == null);
         check("no stall confirmation", Visit(new PitwallWire(), false).StopEvidence?.EntryPct == null);
         check("rejected visit", Visit(new PitwallWire(), true, true).StopEvidence?.EntryPct == null);
+        check("edges between sends", Visit(new PitwallWire(), between: true).StopEvidence?.VisitEndSeconds == 715.3);
         f = Visit(wire);
         check("learnt matched passage", f.StopEvidence != null && f.StopEvidence.EntryPct == 0.95
             && f.StopEvidence.ExitPct == 0.1 && f.StopEvidence.StallPct == 0.05);

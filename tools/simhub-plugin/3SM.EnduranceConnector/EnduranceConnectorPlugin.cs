@@ -781,6 +781,9 @@ namespace ThreeSM.EnduranceConnector
                 lock (_settingsGate)
                 {
                     var central = Settings.UseCentralRelay;
+                    if (central && IsPaired && isInCar && PitVisitLearner.RacingFlags(_pitRaceFlags))
+                        ObservePitTick(pluginManager, data);
+                    else _pitVisits.Interrupt();
                     if (central && !IsPaired)
                     {
                         Status = "Niet gekoppeld · voer een 3SM-code in";
@@ -1553,16 +1556,49 @@ namespace ThreeSM.EnduranceConnector
         }
 
 
+        private V3Identity ReadPitIdentity(PluginManager manager, StatusDataBase snapshot, string playerId, string playerName)
+        {
+            return new V3Identity
+            {
+                TrackId = TrackIdentityReader.Read(snapshot),
+                CurrentDriverId = FirstNonEmpty(playerId, GetNullableString(manager, Settings.CurrentDriverIdProperty)),
+                CurrentDriverName = FirstNonEmpty(snapshot.PlayerName, playerName, GetNullableString(manager, Settings.CurrentDriverNameProperty)),
+                CarId = FirstNonEmpty(snapshot.CarId, GetNullableString(manager, Settings.CarIdProperty)),
+                TrackConfig = FirstNonEmpty(snapshot.TrackConfig, GetNullableString(manager, Settings.TrackConfigProperty))
+            };
+        }
+
+        private void ObservePitTick(PluginManager manager, GameData data)
+        {
+            try
+            {
+                var snapshot = data.NewData;
+                var raw = new RawChannelReader(snapshot, property => GetRaw(manager, property));
+                var player = snapshot.Opponents?.FirstOrDefault(o => o != null && o.IsPlayer);
+                var session = new V3Session
+                {
+                    IsInCar = true,
+                    SessionTimeSeconds = _sessionTime.Read(snapshot),
+                    SessionState = raw.ReadSessionPhase(),
+                    SessionType = ReadSessionType(snapshot.SessionTypeName, raw),
+                    ObservedSessionId = BuildObservedSessionId(raw, requireStrong: true)
+                };
+                _pitVisits.ObserveTick(_sessionId, ReadPitIdentity(manager, snapshot, player?.Id, player?.Name), session, raw,
+                    GetNullableDouble(manager, Settings.SpeedProperty, false), player == null ? null : PaceBool(player, "LapValid"),
+                    _pitRaceFlags, NonNegativeOrNull(GetNullableInt(manager, Settings.IncidentsProperty)),
+                    GetNullableSeconds(manager, Settings.LastLapTimeProperty));
+            }
+            catch { _pitVisits.Interrupt(); }
+        }
+
         internal TelemetryEnvelopeV3 CaptureV3(PluginManager manager, GameData data, bool isInCar, out DiagnosticsObservation diagnosticObservation)
         {
             var snapshot = data.NewData;
             var player = snapshot.Opponents == null ? null : snapshot.Opponents.FirstOrDefault(opponent => opponent != null && opponent.IsPlayer);
-            var currentDriverId = FirstNonEmpty(player == null ? null : player.Id, GetNullableString(manager, Settings.CurrentDriverIdProperty));
-            var currentDriverName = FirstNonEmpty(snapshot.PlayerName, player == null ? null : player.Name, GetNullableString(manager, Settings.CurrentDriverNameProperty));
-            var carId = FirstNonEmpty(snapshot.CarId, GetNullableString(manager, Settings.CarIdProperty));
-            var carName = FirstNonEmpty(snapshot.CarModel, player == null ? null : player.CarName, GetNullableString(manager, Settings.CarNameProperty));
+            var identity = ReadPitIdentity(manager, snapshot, player?.Id, player?.Name);
+            identity.CarName = FirstNonEmpty(snapshot.CarModel, player == null ? null : player.CarName, GetNullableString(manager, Settings.CarNameProperty));
             var trackName = FirstNonEmpty(snapshot.TrackName, GetNullableString(manager, Settings.TrackNameProperty));
-            var trackConfig = FirstNonEmpty(snapshot.TrackConfig, GetNullableString(manager, Settings.TrackConfigProperty));
+            identity.TrackName = trackName;
             var position = PositiveOrNull(snapshot.Position) ?? PositiveOrNull(GetInt(manager, Settings.PositionProperty, 0));
             var classPosition = PositiveOrNull(player == null ? 0 : player.PositionInClass) ?? PositiveOrNull(GetInt(manager, Settings.ClassPositionProperty, 0));
             // Vlaggen komen uit de per-tick resolutie in DataUpdate (PublishFlags).
@@ -1617,12 +1653,11 @@ namespace ThreeSM.EnduranceConnector
             var sessionType = ReadSessionType(snapshot.SessionTypeName, rawChannels);
             var sessionKey = _sessionId + "|" + (observedSession ?? BuildObservedSessionId(rawChannels)) + "|" + sessionType;
 
-            var trackId = TrackIdentityReader.Read(snapshot);
+            var trackId = identity.TrackId;
             var trackKey = trackName == null && !trackId.HasValue ? null
                 : (trackId.HasValue ? trackId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : trackName)
-                    + "|" + (trackConfig ?? string.Empty);
+                    + "|" + (identity.TrackConfig ?? string.Empty);
             var lapDistance = NormalizeLapDist(lapDistancePct);
-            var speed = GetNullableDouble(manager, Settings.SpeedProperty, false);
 
 
             _sectorProgress.BeginContext(trackKey, sessionKey);
@@ -1666,17 +1701,7 @@ namespace ThreeSM.EnduranceConnector
                 // Null als er niets te melden is; EmitDefaultValue=false laat de sleutel
                 // dan weg en houdt een 0.7.x-frame byte-identiek.
                 Source = BuildV3Source(),
-                Identity = new V3Identity
-                {
-                    // Officiële iRacing-track-id voor de Pitwall-kaartkoppeling (op main sinds 8913ba3).
-                    TrackId = trackId,
-                    CurrentDriverId = currentDriverId,
-                    CurrentDriverName = currentDriverName,
-                    CarId = carId,
-                    CarName = carName,
-                    TrackName = trackName,
-                    TrackConfig = trackConfig,
-                },
+                Identity = identity,
                 Session = new V3Session
                 {
                     IsInCar = isInCar,
@@ -1746,8 +1771,7 @@ namespace ThreeSM.EnduranceConnector
                     ? PublishTyres(CaptureTyres(rawChannels, sessionTimeSeconds, completedLaps, inPitLaneProperty), Settings.TyreSnapshotIntervalMilliseconds, onPitRoad == true)
                     : null,
             };
-            var evidence = _pitVisits.ObserveFrame(frame, rawChannels, speed,
-                player == null ? null : PaceBool(player, "LapValid"), _pitRaceFlags);
+            var evidence = _pitVisits.AttachPending(frame);
             frame.StopEvidence = _pitwallWire.Observe(frame, rawChannels, evidence);
             return frame;
         }

@@ -58,6 +58,7 @@ namespace ThreeSM.EnduranceConnector
 
         private bool _inLane;
         private double? _laneStart;
+        private double _beforeEntry;
         private double? _laneStallPct;
 
         private bool _hasPassage;
@@ -222,6 +223,7 @@ namespace ThreeSM.EnduranceConnector
                 {
                     // A new pit visit starts: a previous passage is not this visit.
                     _laneStart = reset ? (double?)null : timeValue;
+                    _beforeEntry = _lastTime;
                     _hasPassage = false;
                     _laneStallPct = null;
                 }
@@ -282,7 +284,10 @@ namespace ThreeSM.EnduranceConnector
                 return;
             }
             if (!wasInLane || !_laneStallPct.HasValue || !boxPct.HasValue || !_laneStart.HasValue
-                || !IsFinite(visit.LaneSeconds) || Math.Abs(timeSeconds - _laneStart.Value - visit.LaneSeconds) > 0.001)
+                // Both tick edges must fall inside the exact corresponding V3 intervals.
+                || !(visit.EntrySeconds > _beforeEntry && visit.EntrySeconds <= _laneStart.Value)
+                || !(visit.ExitSeconds > _lastTime && visit.ExitSeconds <= timeSeconds)
+                || !IsFinite(visit.LaneSeconds) || Math.Abs(visit.ExitSeconds - visit.EntrySeconds - visit.LaneSeconds) > 0.001)
             {
                 _hasPassage = false;
                 return;
@@ -296,7 +301,7 @@ namespace ThreeSM.EnduranceConnector
             _passageEntry = visit.EntryPct;
             _passageStall = _laneStallPct.Value;
             _passageExit = visit.ExitPct;
-            _passageEndSeconds = timeSeconds;
+            _passageEndSeconds = visit.ExitSeconds;
             _hasPassage = true;
         }
 
