@@ -319,13 +319,17 @@ Deno.serve(async (request) => {
           // sessietijd komen daarom uit het frame; zie _shared/tyreObservation.ts.
           const timing = tyreObservationTiming(tyres, context.normalized);
           const frame = context.normalized;
+          // V3 defaults to iRacing. Only this layout ID is verified in public/tracks/layered/manifest.json.
+          const layout = frame?.identity.trackConfig ??
+            (frame?.identity.trackId === 249 && (frame.source?.game ?? "IRacing").toLowerCase() === "iracing"
+              ? "Industriefahrten" : null);
           // Same accepted frame, never infer race identity from device health or a later frame.
           const shadowEvidence = frame && frame.session.sessionType?.trim().toLowerCase() === "race"
             && frame.session.observedSessionId && context.ownerUserId && frame.identity.currentDriverId
-            && frame.identity.carId && frame.identity.trackId && frame.identity.trackConfig
+            && frame.identity.carId && frame.identity.trackId && layout
             ? { owner: context.ownerUserId, race: frame.session.observedSessionId,
               driver: frame.identity.currentDriverId, car: frame.identity.carId,
-              track: frame.identity.trackId, layout: frame.identity.trackConfig, compound: tyres.compoundId,
+              track: frame.identity.trackId, layout, compound: tyres.compoundId,
               capturedAt: frame.capturedAt, inCar: frame.session.isInCar }
             : null;
           // De losse fallback voor de ACK bewijst geen toestemming tijdens deze persist.
@@ -338,10 +342,10 @@ Deno.serve(async (request) => {
             && context.deviceId?.trim() && context.ownerUserId?.trim()
             && frame?.session.isInCar === true && frame.session.observedSessionId
             && frame.identity.currentDriverId && frame.identity.carId && frame.identity.trackId
-            && frame.identity.trackConfig && tyres.compoundId != null
+            && layout && tyres.compoundId != null
             ? { owner: context.ownerUserId, race: frame.session.observedSessionId,
               driver: frame.identity.currentDriverId, car: frame.identity.carId,
-              track: frame.identity.trackId, layout: frame.identity.trackConfig, compound: tyres.compoundId,
+              track: frame.identity.trackId, layout, compound: tyres.compoundId,
               capturedAt: frame.capturedAt, inCar: frame.session.isInCar, kind, policyVersion: tyrePolicy.policyVersion }
             : null;
           const tyreRow = {
