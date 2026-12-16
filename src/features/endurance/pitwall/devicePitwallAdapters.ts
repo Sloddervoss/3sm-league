@@ -9,7 +9,6 @@ import { representativeLapTimes } from "./strategy/fuelToFinish";
  */
 import type {
   V3Normalized,
-  PitwallPositionData,
   PitwallPaceData,
   PitwallRaceClock,
   PitwallStrategyRow,
@@ -25,16 +24,7 @@ export function isTelemetryLive(telemetryReceivedAt?: string | null): boolean {
   return Date.now() - t <= LIVE_WINDOW_MS;
 }
 
-export function devicePosition(v3?: V3Normalized | null): PitwallPositionData | null {
-  const p = v3?.position;
-  if (!p) return null;
-  if (p.position == null && p.classPosition == null && p.gapToLeaderSeconds == null) return null;
-  return {
-    overallPosition: p.position ?? null,
-    classPosition: p.classPosition ?? null,
-    gapToLeaderSeconds: p.gapToLeaderSeconds ?? null,
-  };
-}
+export { extractPosition as devicePosition } from "./standings";
 
 export function devicePace(v3?: V3Normalized | null): PitwallPaceData | null {
   const t = v3?.timing;

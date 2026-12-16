@@ -9,6 +9,7 @@ import {
   sectorDeltaTone,
   type SectorSlot,
 } from "./sectorTiming";
+import { ownPosition } from "./standings";
 import { lapDifference } from './elementPresentation';
 import { useContext, type ReactNode } from 'react';
 import { LanguageContext } from '@/i18n/languageContextCore';
@@ -46,8 +47,7 @@ export function RaceTelemetryStrip({ v3, live, plannedLaps, plannedDurationMinut
   const data = live ? v3 : null;
   const planLaps = typeof plannedLaps === "number" && Number.isSafeInteger(plannedLaps) && plannedLaps > 0 ? plannedLaps : null;
   const planMinutes = typeof plannedDurationMinutes === "number" && Number.isSafeInteger(plannedDurationMinutes) && plannedDurationMinutes > 0 ? plannedDurationMinutes : null;
-  const pos = data?.position?.position;
-  const cls = data?.position?.classPosition;
+  const { overallPosition: pos, classPosition: cls } = ownPosition(data);
   const last = data?.timing?.lastLapTimeSeconds;
   const best = data?.timing?.bestLapTimeSeconds;
   const laps = data?.timing?.completedLaps;
