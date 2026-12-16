@@ -76,7 +76,7 @@ function contextualMedian(history, target, baseline) {
   return baseline;
 }
 
-function predictFromClosed(pool, target) {
+function predictFromClosed(pool, target, skip) {
   const { session, wheel, start } = target;
   if (target.trainOnly) return Object.freeze({session, wheel, start, forecast:null, baseline:null});
   const history = [];
@@ -91,15 +91,17 @@ function predictFromClosed(pool, target) {
     const mid = Math.floor(history.length / 2);
     baseline = history.length % 2 ? history[mid].rate : (history[mid - 1].rate + history[mid].rate) / 2;
     forecast = contextualMedian(history, target, baseline);
+  } else {
+    skip?.(history.length < 3 ? 'insufficient_intervals' : 'insufficient_sessions');
   }
   return Object.freeze({ session, wheel, start, forecast, baseline });
 }
 
-export function predict(history, target) {
+export function predict(history, target, skip) {
   if (!validStart(target) || 'end' in target || 'rate' in target || 'laps' in target) {
     throw new TypeError('Expected a valid start without outcome fields');
   }
-  return predictFromClosed(intervals(history, target.start), target);
+  return predictFromClosed(intervals(history, target.start), target, skip);
 }
 
 export function score(prediction, sample) {

@@ -18,10 +18,29 @@ export function apply(db, output, now) {
     const key = `${row.kind}:${row.group}`;
     if (row.current) active.set(key,active.has(key) ? null : row.session);
   }
-  const { groups } = collect(rows);
-  for (const [key,g] of groups) g.targets = g.targets.filter(t=>active.get(key)===t.session);
+  const { groups, report } = collect(rows);
+  // Entire snapshot: rejected wheel events and pre-estimator wheel samples.
+  // Forecast decisions instead cover four slots per group's newest block.
+  const diagnostics = {blocks:rows.length, wheelRejections:{}, wheelSamples:0, trainOnlyWheelSamples:0,
+    shortAnchorPairs:{zeroLaps:0, oneLap:0, twoLaps:0}, skippedForecastWheels:{}};
+  const {wheelRejections, shortAnchorPairs, skippedForecastWheels} = diagnostics;
+  const skip = reason => { skippedForecastWheels[reason] = (skippedForecastWheels[reason] ?? 0) + 1; };
+  for (const stats of Object.values(report)) {
+    for (const [reason,n] of Object.entries(stats.rejected)) wheelRejections[reason] = (wheelRejections[reason] ?? 0) + n;
+    for (const name of Object.keys(shortAnchorPairs)) shortAnchorPairs[name] += stats.shortAnchorPairs[name];
+  }
+  for (const [key,g] of groups) {
+    diagnostics.wheelSamples += g.samples.length;
+    for (const sample of g.samples) if (sample.trainOnly) diagnostics.trainOnlyWheelSamples++;
+    g.skipped.forEach(skip);
+    g.targets = g.targets.filter(t=>{
+      if (active.get(key)===t.session) return true;
+      skip(active.get(key)===null ? 'ambiguous_current' : 'not_current');
+      return false;
+    });
+  }
   // The host may lag the source. Never issue before the snapshot was sealed.
-  return runSnapshot(db,groups,Math.max(now,seal.completeAt));
+  return {...runSnapshot(db,groups,Math.max(now,seal.completeAt),skip),diagnostics};
 }
 
 function openPrivate(dir) {
