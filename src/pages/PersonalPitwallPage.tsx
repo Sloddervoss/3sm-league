@@ -39,6 +39,7 @@ import { naarTyreEstimate } from "@/features/endurance/pitwall/strategy/tyreEsti
 import type { TyreEstimate } from "@/features/endurance/pitwall/strategy/tyreGrade";
 import { PitDurationPanel } from "@/features/personal-pitwall/PitDurationPanel";
 import { PersonalPitLoss } from "@/features/endurance/pitwall/PersonalPitLoss";
+import { PitPoolingToggle } from "@/features/endurance/pitwall/PitPoolingToggle";
 import { pitLossScope } from "@/features/endurance/pitwall/strategy/learnedPitLoss";
 import {
   buildShareUrl,
@@ -499,6 +500,7 @@ export default function PersonalPitwallPage() {
           <Link to="/simhub-koppelen" className="pp-state-cta">
             <Cable aria-hidden size={16} /> SimHub koppelen
           </Link>
+          <PitPoolingToggle key={user.id} viewer={user.id} />
           {devicesQuery.error && <p role="alert" className="text-sm text-red-300">Connectors laden mislukt.</p>}
         </main>
         <Footer />
@@ -541,17 +543,20 @@ export default function PersonalPitwallPage() {
               onSelect={setDeviceId}
               loading={devicesQuery.isFetching}
               focusEntry={
-                detail ? (
-                  <button
-                    type="button"
-                    data-pitwall-focus-entry="true"
-                    onClick={(event) => enterFocus(event.currentTarget)}
-                    disabled={focusActive}
-                    className="ptp-focus-entry inline-flex min-h-7 items-center gap-1.5 rounded-md border border-white/10 px-2.5 py-1 text-[10px] font-black uppercase tracking-[0.08em] text-gray-300 hover:border-orange-500/40 hover:text-white disabled:cursor-default disabled:opacity-50"
-                  >
-                    <Maximize2 aria-hidden size={12} /> Focus mode
-                  </button>
-                ) : null
+                <div className="flex flex-wrap items-center gap-2">
+                  {!devicesQuery.isLoading && <PitPoolingToggle key={user.id} viewer={user.id} />}
+                  {detail && (
+                    <button
+                      type="button"
+                      data-pitwall-focus-entry="true"
+                      onClick={(event) => enterFocus(event.currentTarget)}
+                      disabled={focusActive}
+                      className="ptp-focus-entry inline-flex min-h-7 items-center gap-1.5 rounded-md border border-white/10 px-2.5 py-1 text-[10px] font-black uppercase tracking-[0.08em] text-gray-300 hover:border-orange-500/40 hover:text-white disabled:cursor-default disabled:opacity-50"
+                    >
+                      <Maximize2 aria-hidden size={12} /> Focus mode
+                    </button>
+                  )}
+                </div>
               }
             />
           </div>

@@ -337,7 +337,7 @@ describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () =>
   function race(id: string, owner = h.user.id) {
     const detail = detailFor(id, id, owner);
     const frame = { ...v3, identity: { ...v3.identity, currentDriverId: "123", carId: "77", trackId: 42, trackConfig: "" },
-      session: { ...v3.session, sessionType: "Race", observedSessionId: "race-1" } };
+      session: { ...v3.session, sessionType: "Race", observedSessionId: "sim-sub123-s1" } };
     return { ...detail, telemetry: { ...detail.telemetry, v3_normalized: frame } };
   }
 

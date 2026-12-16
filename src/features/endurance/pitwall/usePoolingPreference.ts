@@ -1,50 +1,40 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 
-/**
- * Deelknop voor race-pitstops.
- *
- * Staat standaard aan (beleid v2): bijdragen is anoniem en gaat alleen over baan,
- * layout en tijden. De knop stuurt één RPC en ververst daarna het geleerde
- * verlies, zodat je meteen ziet wat je eigen bijdrage doet.
- */
-export interface PoolingState {
-  enabled: boolean;
-  source: "policy" | "default" | "unauthenticated";
-}
-
-export async function loadPoolingState(): Promise<PoolingState> {
+/** Alleen de server bepaalt de standaardwaarde en welk account wordt gewijzigd. */
+export async function loadPoolingState(): Promise<boolean> {
   const { data, error } = await supabase.rpc("pitwall_pooling_state");
-  if (error) return { enabled: true, source: "default" };
   const record = (data ?? {}) as Record<string, unknown>;
-  return {
-    enabled: record.poolingEnabled !== false,
-    source: record.source === "policy" ? "policy" : record.source === "unauthenticated" ? "unauthenticated" : "default",
-  };
+  if (error || (record.source !== "policy" && record.source !== "default") || typeof record.poolingEnabled !== "boolean") {
+    throw new Error("pooling_state_unavailable");
+  }
+  return record.poolingEnabled;
 }
 
-export function usePoolingPreference() {
+export function usePoolingPreference(viewer: string) {
   const queryClient = useQueryClient();
+  const queryKey = ["pitwall", "pooling", viewer];
   const query = useQuery({
-    queryKey: ["pitwall", "pooling"],
+    queryKey,
     queryFn: loadPoolingState,
     refetchInterval: 300_000,
+    retry: false,
   });
   const mutation = useMutation({
     mutationFn: async (enabled: boolean) => {
-      const { error } = await supabase.rpc("pitwall_set_pooling", { p_enabled: enabled });
-      if (error) throw new Error(error.message);
-      return enabled;
+      const { data, error } = await supabase.rpc("pitwall_set_pooling", { p_enabled: enabled });
+      const record = (data ?? {}) as Record<string, unknown>;
+      if (error || record.ok !== true || record.poolingEnabled !== enabled) throw new Error("pooling_update_failed");
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["pitwall", "pooling"] });
-      void queryClient.invalidateQueries({ queryKey: ["pitwall", "learnedPitLoss"] });
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey }),
   });
   return {
-    enabled: query.data?.enabled ?? true,
-    pending: mutation.isPending,
-    failed: mutation.isError,
-    toggle: () => mutation.mutate(!(query.data?.enabled ?? true)),
+    enabled: query.isSuccess ? query.data : undefined,
+    pending: mutation.isPending || query.isFetching || query.isPending,
+    failed: query.isError || mutation.isError,
+    toggle: () => {
+      if (query.isError) void query.refetch();
+      else if (query.isSuccess) mutation.mutate(!query.data);
+    },
   };
 }

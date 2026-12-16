@@ -1,14 +1,16 @@
-import { render, screen, waitFor, cleanup } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PitwallTab } from "@/features/endurance/pitwall/PitwallTab";
 import type { EnduranceEvent } from "@/features/endurance/core/types";
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), learning: vi.fn(), pitLoss: vi.fn() }));
+const mocks = vi.hoisted(() => ({ fetch: vi.fn(), learning: vi.fn(), pitLoss: vi.fn(), setPooling: vi.fn() }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" }, isSuperAdmin: true }) }));
 vi.mock("@/features/endurance/core/ActorContext", () => ({ useEnduranceActor: () => ({ actorId: "owner", displayName: (id: string) => id }) }));
 vi.mock("@/integrations/supabase/client", () => ({supabase:{
  async rpc(name:string, args:{p_event_id:string;p_team_id:string}) {
+  if(name==="pitwall_pooling_state") return {data:{source:"policy",poolingEnabled:!mocks.setPooling.mock.calls.length},error:null};
+  if(name==="pitwall_set_pooling") return {data:mocks.setPooling(args),error:null};
   if(name==="pitwall_pit_loss_learned_v2") return {data:await mocks.pitLoss(args),error:null};
   if(name==="get_pitwall_teams") return {data:[{id:"team",name:"Team"}],error:null};
   if(name==="get_pitwall_data") return {data:await mocks.fetch(args.p_event_id,args.p_team_id),error:null};
@@ -29,17 +31,45 @@ function mount(plannedLaps?:number) {client=new QueryClient({defaultOptions:{que
 afterEach(()=>{cleanup();client?.clear();});
 beforeEach(()=>{mocks.fetch.mockReset().mockImplementation(async()=>response());mocks.learning.mockReset().mockResolvedValue(null);});
 describe("normal endurance pitwall learning chain",()=>{
+ it.each([undefined,null,"other"])("geen metingen maar wel eigen deelvoorkeur bij eigenaar %s",async owner=>{
+  mocks.pitLoss.mockReset();
+  mocks.setPooling.mockReset().mockReturnValue({ok:true,poolingEnabled:false});
+  const r=response();
+  mocks.fetch.mockResolvedValue({...r,telemetry:{...r.telemetry,...(owner===undefined?{}:{owner_user_id:owner})},
+   v3_normalized:{...r.v3_normalized,session:{...r.v3_normalized.session,sessionType:"Race",isInCar:true,observedSessionId:"sim-event12-s0"}}});
+  mount();
+  await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-per-lap","3"));
+  expect(mocks.pitLoss).not.toHaveBeenCalled();
+  const toggle=await screen.findByRole("button",{name:/Mijn pitstops delen · aan/});
+  fireEvent.click(toggle);
+  await waitFor(()=>expect(toggle).toHaveAttribute("aria-pressed","false"));
+  expect(mocks.setPooling).toHaveBeenCalledWith({p_enabled:false});
+  expect(mocks.pitLoss).not.toHaveBeenCalled();
+ });
  it("toont alleen persoonlijke pitmetingen van een bevestigd eigen raceframe", async () => {
   mocks.pitLoss.mockReset().mockResolvedValue({source:"insufficient",samples:1,lastLaneSeconds:49,lastStandingSeconds:12,lossSeconds:29});
+  let observedSessionId="sim-event12-s0";
+  let isInCar=true;
   mocks.fetch.mockImplementation(async()=>{
     const r=response();
-    return {...r, telemetry:{...r.telemetry,owner_user_id:"owner"}, v3_normalized:{...r.v3_normalized,session:{...r.v3_normalized.session,sessionType:"Race"}}};
+    return {...r, telemetry:{...r.telemetry,owner_user_id:"owner"}, v3_normalized:{...r.v3_normalized,session:{...r.v3_normalized.session,sessionType:"Race",isInCar,observedSessionId}}};
   });
   const view=mount();
   expect(await screen.findByText("49.0 s")).toBeInTheDocument();
   expect(mocks.pitLoss).toHaveBeenCalledWith({p_driver:"12345",p_car:"1321",p_track_id:42});
   expect(view.container.querySelector("[data-personal-pit-loss]")).toHaveTextContent(/12.0 s.*netto pitverlies—1 stop/);
   expect(band()).toHaveAttribute("data-fuel-per-lap","3");
+  const toggle=screen.getByRole("button",{name:/Mijn pitstops delen/});
+  observedSessionId="sim-event12-s1";
+  mocks.pitLoss.mockImplementation(()=>new Promise(()=>{}));
+  await client.invalidateQueries({queryKey:["pitwall","rpc"]});
+  await waitFor(()=>expect(mocks.pitLoss).toHaveBeenCalledTimes(2));
+  expect(screen.queryByText("49.0 s")).toBeNull();
+  isInCar=false;
+  await client.invalidateQueries({queryKey:["pitwall","rpc"]});
+  await waitFor(()=>expect(view.container.querySelector("[data-personal-pit-loss]")).toBeNull());
+  expect(toggle).toBeVisible();
+  expect(mocks.pitLoss).toHaveBeenCalledTimes(2);
  });
  it("carries an authorized contribution from the real data hook into the real strategy and normal component",async()=>{
   mocks.learning.mockImplementation(async()=>envelope());mount();

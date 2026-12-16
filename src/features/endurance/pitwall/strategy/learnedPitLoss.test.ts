@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mapLearnedPitLoss, pitLossScope } from "./learnedPitLoss";
 
-const frame = { transportSessionId: "transport", session: { sessionType: "Race" },
+const frame = { transportSessionId: "transport", session: { sessionType: "Race", isInCar: true, observedSessionId: "sim-sub123-s1" },
   identity: { currentDriverId: "123", carId: "gt3", trackId: 42, trackName: "Spa" } };
 
 describe("pitLossScope", () => {
@@ -9,9 +9,21 @@ describe("pitLossScope", () => {
     expect(pitLossScope("me", "me", frame, "key")).toMatchObject({ driver: "123", car: "gt3", trackId: 42 });
     for (const owner of [undefined, null, "other"]) expect(pitLossScope("me", owner, frame, "key")).toBeNull();
     for (const sessionType of ["Practice", "Offline Testing", undefined]) {
-      expect(pitLossScope("me", "me", { ...frame, session: { sessionType } }, "key")).toBeNull();
+      expect(pitLossScope("me", "me", { ...frame, session: { ...frame.session, sessionType } }, "key")).toBeNull();
     }
     expect(pitLossScope("me", "me", { ...frame, transportSessionId: "" }, "key")).toBeNull();
+  });
+  it.each([undefined, false])("weigert isInCar=%s", isInCar => {
+    expect(pitLossScope("me", "me", { ...frame, session: { ...frame.session, isInCar } }, "key")).toBeNull();
+  });
+  it.each([undefined, null, "", "race-1", "sim-sub0-s1", "sim-event01-s1", "sim-uid12345678901234567890-s2",
+    "sim-sub1-s12345", "sim-sub1-s1 ", " sim-sub1-s1", "sim-sub1-s1\n"])("weigert sessie %j", observedSessionId => {
+    expect(pitLossScope("me", "me", { ...frame, session: { ...frame.session, observedSessionId } }, "key")).toBeNull();
+  });
+  it.each(["sim-uid1234567890123456789-s9999", "sim-event1-s0", "sim-sub123-s2"])("wisselt scope voor %s", observedSessionId => {
+    const next = pitLossScope("me", "me", { ...frame, session: { ...frame.session, observedSessionId } }, "key");
+    expect(next).not.toBeNull();
+    expect(next).not.toEqual(pitLossScope("me", "me", frame, "key"));
   });
   it.each([{ currentDriverId: " " }, { carId: "" }, { trackId: null }, { trackId: 0 }, { trackId: 1.2 }, { trackId: Infinity }])(
     "weigert onvolledige identiteit %j", change => {

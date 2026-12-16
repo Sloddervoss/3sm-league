@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PersonalPitwallPage from "@/pages/PersonalPitwallPage";
+import { LanguageContext } from "@/i18n/languageContextCore";
 import PersonalPitwallSharePage from "@/pages/PersonalPitwallSharePage";
 import type { SharedRace } from "@/features/personal-pitwall/share";
 
@@ -257,6 +258,26 @@ afterEach(() => {
 });
 
 describe("personal Pitwall owner", () => {
+  it("beheert pitstopdelen zonder connector en schrijft nooit vanuit een onbekende voorkeur", async () => {
+    h.devices = [];
+    let readable = false;
+    h.sandboxRpc.mockImplementation(async () => ({
+      data: readable ? { source: "policy", poolingEnabled: false } : { source: "unauthenticated", poolingEnabled: false },
+      error: null,
+    }));
+    renderPage(<LanguageContext.Provider value={{ language: "en", setLanguage: vi.fn(), toggleLanguage: vi.fn(), t: s => s }}>
+      <PersonalPitwallPage />
+    </LanguageContext.Provider>);
+    await screen.findByText("Nog geen connector gevonden");
+    const button = await screen.findByRole("button", { name: "Share my pit stops · retry" });
+    expect(button).not.toHaveAttribute("aria-pressed");
+    readable = true;
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toHaveTextContent("Share my pit stops · off"));
+    expect(h.sandboxRpc).toHaveBeenCalledWith("pitwall_pooling_state");
+    expect(h.sandboxRpc).not.toHaveBeenCalledWith("pitwall_set_pooling", expect.anything());
+  });
+
   it("stuurt naar de vaste auth-return als er geen sessie is", async () => {
     h.user = null;
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });

@@ -64,7 +64,7 @@ export const PitStrategyBlock = ({ strategy, driverName, nextDriverName, pitLoss
         )}
       </div>
 
-      <PersonalPitLoss scope={lossScope ?? null} pooling />
+      <PersonalPitLoss scope={lossScope ?? null} />
       <PitSectorClockLine raw={sectorClock} />
 
       {pitLoss?.lastStop?.seconds != null && (
