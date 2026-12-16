@@ -7,13 +7,14 @@ function prepare(frames) {
   let entry;
   return frames.map((f,i) => {
     const previous = frames[i-1];
-    let answer = null, known = f.received;
+    let answer = null, known = f.received, confirmedAt = null;
     if (f.pit && previous?.pit === false) entry = f;
     if (!f.pit) {
       const proof = entry?.confirmation;
       if (previous?.pit && proof && proof.time >= entry.received && proof.time <= f.received+600000) {
         answer = proof.answer === 'both' ? 'tyres' : proof.answer;
-        known = Math.max(known,proof.time);
+        confirmedAt = proof.time;
+        known = Math.max(known,confirmedAt);
       }
       entry = null;
     }
@@ -22,7 +23,7 @@ function prepare(frames) {
       ? f.measured : f.at;
     // Telemetry gives completed laps; lap summaries number the current lap.
     const lap = Number.isSafeInteger(f.lap) && f.lap >= 0 ? f.lap + 1 : null;
-    return {...f, lap, at, answer, known};
+    return {...f, lap, at, answer, known, confirmedAt};
   });
 }
 
@@ -54,7 +55,7 @@ export function replay(rows) {
       if (!Number.isSafeInteger(availableAt)) continue;
       groups.get(key).samples.push({...sample, session, availableAt, startFuel:first.fuel,
         // Later confirmation may qualify training, never an earlier forecast.
-        trainOnly:first.known > first.received,
+        trainOnly:first.confirmedAt !== null && first.confirmedAt > sample.start,
         startTemp:prior.length===1 ? prior[0].temp : null, startLoad:prior.length===1 ? prior[0].load : null});
     }
   }

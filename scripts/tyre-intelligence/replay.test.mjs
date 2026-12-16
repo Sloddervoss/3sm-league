@@ -12,6 +12,16 @@ function block(n) {
   laps[2].started=t+3060;
   return {session:String(n),group:1,kind:'race',frames,laps};
 }
+for (const [time,expected] of [[402007,1],[402008,1],[402009,0],[402050,0],[402051,0]]) {
+  test(`start evidence cutoff at capture, confirmation ${time}`,()=>{
+    const b=block(4);
+    for (const f of b.frames) f.sets.fill(1);
+    b.frames[1].confirmation={answer:'tyres',time};
+    const w=replay([block(1),block(2),block(3),b]).race.wheels[0];
+    assert.equal(w.intervals,4);
+    assert.equal(w.scored,expected);
+  });
+}
 test('confirmation after closure cannot retroactively enable a forecast',()=>{
   const b=block(4);
   for(const f of b.frames) f.sets.fill(1);
