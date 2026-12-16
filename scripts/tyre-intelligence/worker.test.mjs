@@ -63,7 +63,7 @@ test('short anchor pairs count once per span, not once per wheel; never train',(
   });
   blocks[2].frames.at(-1).sets[3]=9;
   assert.deepEqual(inspect([...blocks,session(4,true)]),{
-    blocks:4, wheelRejections:{too_short:11,counter_conflict:1},
+    blocks:4, wheelRejections:{too_short:11,counter_conflict:1}, excludedHistoryWheelSamples:{},
     shortAnchorPairs:{zeroLaps:1,oneLap:1,twoLaps:1},
     wheelSamples:0,trainOnlyWheelSamples:0, skippedForecastWheels:{insufficient_intervals:4}
   });
@@ -87,7 +87,7 @@ test('aggregate diagnostics only; replay is not a new forecast',()=>{
   try {
     const rows=[session(1),session(2),session(3),session(4,true)], now=epoch+403000;
     const run=()=>apply(db,snapshot(rows,now),now);
-    assert.deepEqual(run(),{issued:4,scored:0,purged:0,diagnostics:{blocks:4,wheelSamples:12,
+    assert.deepEqual(run(),{issued:4,scored:0,purged:0,diagnostics:{blocks:4,wheelSamples:12,excludedHistoryWheelSamples:{},
       trainOnlyWheelSamples:0,wheelRejections:{},shortAnchorPairs:{zeroLaps:0,oneLap:0,twoLaps:0},skippedForecastWheels:{}}});
     assert.deepEqual(run().diagnostics.skippedForecastWheels,{already_issued:4});
     delete rows[0].laps[0].received;
@@ -99,6 +99,39 @@ test('aggregate diagnostics only; replay is not a new forecast',()=>{
     assert.equal(result.diagnostics.trainOnlyWheelSamples,4);
     assert.doesNotMatch(JSON.stringify(result),/private-untrusted|[a-f0-9]{64}/);
   } finally {db.close();}
+});
+
+test('conflicting closes quarantine both wheel samples once across four targets',()=>{
+  const variant=session(1);
+  variant.frames[2].fuel--;
+  const rows=[session(1),session(2),session(3),variant,session(4,true)];
+  const result=inspect(rows);
+  assert.equal(result.wheelSamples,16);
+  assert.deepEqual(result.wheelRejections,{});
+  assert.deepEqual(result.skippedForecastWheels,{insufficient_intervals:4});
+  assert.deepEqual(result.excludedHistoryWheelSamples,{conflicting_end_anchor:8});
+  assert.deepEqual(inspect(rows.reverse()),result);
+});
+
+test('overlaps drop only the later close; identical copies are separate exclusions',()=>{
+  const later=session(1);
+  for (const f of later.frames.slice(5)) {
+    f.at+=500; f.measured+=500; f.received+=500;
+  }
+  const result=inspect([later,session(1),session(1),session(2),session(3),session(4,true)]);
+  assert.equal(result.wheelSamples,20);
+  assert.deepEqual(result.skippedForecastWheels,{});
+  assert.deepEqual(result.excludedHistoryWheelSamples,{overlapping_interval:4,duplicate_end_anchor:4});
+});
+
+test('a revision available exactly at target start cannot affect exclusions or issuance',()=>{
+  const variant=session(1);
+  variant.frames[2].fuel--;
+  variant.laps[0].received=epoch+402008;
+  const result=inspect([session(1),session(2),session(3),variant,session(4,true)]);
+  assert.equal(result.wheelSamples,16);
+  assert.deepEqual(result.skippedForecastWheels,{});
+  assert.deepEqual(result.excludedHistoryWheelSamples,{});
 });
 
 test('multiple blocks of one session are not independent history',()=>{

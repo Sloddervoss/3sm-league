@@ -21,7 +21,7 @@ function valid(row) {
     Number.isFinite(row.rate) && row.rate >= 0 && row.rate <= 5 && row.rate <= 100 / row.laps;
 }
 
-function intervals(samples, cutoff = Infinity) {
+function intervals(samples, cutoff = Infinity, target, exclude) {
   // One closing anchor per session and wheel. Quarantine conflicting versions
   // rather than choosing a label by input order. First completed interval wins
   // over later overlaps: a later close cannot revoke evidence used at a cutoff.
@@ -30,17 +30,33 @@ function intervals(samples, cutoff = Infinity) {
   for (const row of samples) {
     // Filter before quarantine: a late revision cannot erase earlier evidence.
     if (!valid(row) || (row.availableAt ?? row.end) >= cutoff) continue;
+    // The ledger attempts at most one target per wheel in each scope. Only
+    // count its own eligible history, never another wheel's cutoff.
+    if (target && (row.wheel !== target.wheel || row.session === target.session)) continue;
     const id = JSON.stringify([row.session, row.wheel, row.end]);
-    const previous = anchors.get(id);
-    if (previous === undefined) anchors.set(id, row);
-    else if (previous && fields.some(key => (previous[key] ?? null) !== (row[key] ?? null))) {
-      anchors.set(id, null);
+    const anchor = anchors.get(id);
+    if (!anchor) anchors.set(id, {row, count:1});
+    else {
+      anchor.count++;
+      if (anchor.row && fields.some(key => (anchor.row[key] ?? null) !== (row[key] ?? null))) anchor.row = null;
+    }
+  }
+  // Classify the whole bucket after reading all variants, independent of order.
+  const unique = [];
+  for (const {row, count} of anchors.values()) {
+    if (!row) exclude?.('conflicting_end_anchor', count);
+    else {
+      if (count > 1) exclude?.('duplicate_end_anchor', count - 1);
+      unique.push(row);
     }
   }
   const lastEnd = new Map();
-  return [...anchors.values()].filter(Boolean).sort((a, b) => a.end - b.end).filter(row => {
+  return unique.sort((a, b) => a.end - b.end).filter(row => {
     const key = JSON.stringify([row.session, row.wheel]);
-    if (row.start < lastEnd.get(key)) return false;
+    if (row.start < lastEnd.get(key)) {
+      exclude?.('overlapping_interval', 1);
+      return false;
+    }
     lastEnd.set(key, row.end);
     return true;
   });
@@ -97,11 +113,11 @@ function predictFromClosed(pool, target, skip) {
   return Object.freeze({ session, wheel, start, forecast, baseline });
 }
 
-export function predict(history, target, skip) {
+export function predict(history, target, skip, exclude) {
   if (!validStart(target) || 'end' in target || 'rate' in target || 'laps' in target) {
     throw new TypeError('Expected a valid start without outcome fields');
   }
-  return predictFromClosed(intervals(history, target.start), target, skip);
+  return predictFromClosed(intervals(history, target.start, target, exclude), target, skip);
 }
 
 export function score(prediction, sample) {
