@@ -313,6 +313,7 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
 
   return {
     telemetryState: { ...telemetryState, canAdvise }, sourceKey, canAdvise,
+    frameOwner: rpcData?.telemetry?.owner_user_id,
     now: new Date(now).toISOString(),
     strategy,
     events,

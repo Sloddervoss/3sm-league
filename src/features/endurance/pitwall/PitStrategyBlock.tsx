@@ -1,7 +1,7 @@
 import type { PitwallStrategyRow } from "./pitwallHelpers";
 import type { PitStopMeasurement } from "./strategy/types";
-import { pickPitLossDisplay, type LearnedPitLoss } from "./strategy/learnedPitLoss";
-import { PitPoolingToggle } from "./PitPoolingToggle";
+import type { PitLossScope } from "./strategy/learnedPitLoss";
+import { PersonalPitLoss } from "./PersonalPitLoss";
 import { PitSectorClockLine } from "./PitSectorClockLine";
 
 interface Props {
@@ -10,8 +10,7 @@ interface Props {
   nextDriverName?: string | null;
   /** Punt 9: gemeten pitlanetijd; null zolang er geen stop gemeten is. */
   pitLoss?: PitStopMeasurement | null;
-  /** Geleerd netto verlies (pitstraat min stretch); null zonder genoeg eigen stops. */
-  learnedLoss?: LearnedPitLoss | null;
+  lossScope?: PitLossScope | null;
   /** Live sectorklok (afgeleid uit baanpositie); null zonder meting. */
   sectorClock?: unknown;
 }
@@ -28,8 +27,7 @@ interface Props {
  * gewoon onwaar was. Wat een band moet doen hangt aan zijn graad en staat in de
  * beslissingsband. Wat hier overblijft is pitstraat, pitactie en coureurwissel.
  */
-export const PitStrategyBlock = ({ strategy, driverName, nextDriverName, pitLoss, learnedLoss, sectorClock }: Props) => {
-  const lossDisplay = pickPitLossDisplay(learnedLoss);
+export const PitStrategyBlock = ({ strategy, driverName, nextDriverName, pitLoss, lossScope, sectorClock }: Props) => {
   if (!strategy) {
     return (
       <div className="rounded-lg border border-dashed border-white/10 bg-white/[0.02] p-4 text-center">
@@ -66,20 +64,7 @@ export const PitStrategyBlock = ({ strategy, driverName, nextDriverName, pitLoss
         )}
       </div>
 
-      {lossDisplay && (
-        <div
-          className="mb-2 flex items-baseline justify-between gap-2 text-[11px]"
-          data-learned-pit-loss={lossDisplay.seconds}
-          data-learned-pit-loss-kind={lossDisplay.kind}
-        >
-          <span className="text-[10px] font-bold uppercase tracking-widest text-gray-500">Pitverlies</span>
-          <span className={lossDisplay.kind === "personal" ? "font-bold text-emerald-300" : "font-bold text-sky-300"}>
-            {lossDisplay.seconds.toFixed(1)} s
-            <span className="ml-1 font-normal text-gray-500">{lossDisplay.kind === "personal" ? "eigen" : "circuit"}</span>
-          </span>
-        </div>
-      )}
-      {lossDisplay && <PitPoolingToggle />}
+      <PersonalPitLoss scope={lossScope ?? null} pooling />
       <PitSectorClockLine raw={sectorClock} />
 
       {pitLoss?.lastStop?.seconds != null && (

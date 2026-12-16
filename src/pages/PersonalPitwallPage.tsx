@@ -38,6 +38,8 @@ import { withoutLiveTelemetry } from "@/features/endurance/pitwall/strategy";
 import { naarTyreEstimate } from "@/features/endurance/pitwall/strategy/tyreEstimateV2";
 import type { TyreEstimate } from "@/features/endurance/pitwall/strategy/tyreGrade";
 import { PitDurationPanel } from "@/features/personal-pitwall/PitDurationPanel";
+import { PersonalPitLoss } from "@/features/endurance/pitwall/PersonalPitLoss";
+import { pitLossScope } from "@/features/endurance/pitwall/strategy/learnedPitLoss";
 import {
   buildShareUrl,
   copyText,
@@ -657,7 +659,12 @@ export default function PersonalPitwallPage() {
                 gap={Boolean(detailQuery.error) || !tele}
                 lastSeen={relTime(detail.health?.received_at)}
                 tag="MIJN PITWALL"
-                pitDuration={<PitDurationPanel deviceId={deviceId} enabled={live} load={readPersonalPitVisits} contextKey={contextKey} />}
+                pitDuration={<>
+                  <PitDurationPanel deviceId={deviceId} enabled={live} load={readPersonalPitVisits} contextKey={contextKey} />
+                  {/* owner_device_detail_v2 controleert t.owner_user_id = auth.uid() en projecteert die kolom niet. */}
+                  <PersonalPitLoss scope={canAdvise && tele && tele.device_id === deviceId
+                    ? pitLossScope(user.id, tele.owner_user_id === undefined ? user.id : tele.owner_user_id, v3, contextKey) : null} />
+                </>}
               />
             </>
           )}

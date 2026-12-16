@@ -2237,6 +2237,10 @@ export type Database = {
       }
     }
     Functions: {
+      pitwall_pit_loss_learned_v2: {
+        Args: { p_car: string; p_track_id: number; p_driver: string };
+        Returns: Json;
+      };
       pitwall_pit_loss_learned_v1: {
         Args: { p_car: string; p_track: string; p_track_config?: string };
         Returns: Json;
