@@ -131,6 +131,15 @@ test('short outlier loses influence against longer measurements with equal conte
   assert.equal(result.forecast, 1);
 });
 
+test('length weighting survives absent and unmatched contexts', () => {
+  const prior = [sample('a',0,4,{laps:3}), sample('b',10,4,{laps:3}), sample('c',20,1)];
+  for (const startFuel of [null,50]) {
+    const result = predict(prior, {session:'d', wheel:0, start:50, startFuel});
+    assert.equal(result.baseline,4);
+    assert.equal(result.forecast,1);
+  }
+});
+
 test('baseline uses only the last thirty eligible intervals, not the current session', () => {
   const prior = Array.from({ length: 31 }, (_, i) => sample(String(i), i * 10, i < 16 ? 1 : 3));
   const rows = evaluate([...prior, sample('t', 320, 4), sample('t', 340, 4)]);

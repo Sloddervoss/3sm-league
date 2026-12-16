@@ -20,7 +20,9 @@ function prepare(frames) {
     // The connector timestamps the frame before reading the tyre snapshot.
     const at = f.trigger === 'sim_refresh' && Number.isSafeInteger(f.at) && f.measured > f.at && f.measured-f.at <= 25
       ? f.measured : f.at;
-    return {...f, at, answer, known};
+    // Telemetry gives completed laps; lap summaries number the current lap.
+    const lap = Number.isSafeInteger(f.lap) && f.lap >= 0 ? f.lap + 1 : null;
+    return {...f, lap, at, answer, known};
   });
 }
 
@@ -51,6 +53,8 @@ export function replay(rows) {
       const availableAt = Math.max(sample.end,first.known,last.known,...interior.map(l=>l.received));
       if (!Number.isSafeInteger(availableAt)) continue;
       groups.get(key).samples.push({...sample, session, availableAt, startFuel:first.fuel,
+        // Later confirmation may qualify training, never an earlier forecast.
+        trainOnly:first.known > first.received,
         startTemp:prior.length===1 ? prior[0].temp : null, startLoad:prior.length===1 ? prior[0].load : null});
     }
   }

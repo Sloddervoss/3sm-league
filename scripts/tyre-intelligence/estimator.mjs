@@ -26,7 +26,7 @@ function intervals(samples, cutoff = Infinity) {
   // rather than choosing a label by input order. First completed interval wins
   // over later overlaps: a later close cannot revoke evidence used at a cutoff.
   const anchors = new Map();
-  const fields = ['start', 'laps', 'rate', ...features.flatMap(([key, mean]) => [key, mean])];
+  const fields = ['start', 'laps', 'rate', 'trainOnly', ...features.flatMap(([key, mean]) => [key, mean])];
   for (const row of samples) {
     // Filter before quarantine: a late revision cannot erase earlier evidence.
     if (!valid(row) || (row.availableAt ?? row.end) >= cutoff) continue;
@@ -48,11 +48,11 @@ function intervals(samples, cutoff = Infinity) {
 
 function contextualMedian(history, target, baseline) {
   const known = features.filter(([key]) => Number.isFinite(target[key]));
-  if (!known.length) return baseline;
+
 
   // History is already sorted by rate. Only completed intervals may supply
   // means; prefer like-for-like starts if the source exposes them.
-  const weights = history.map(row => {
+  let weights = history.map(row => {
     let distance = 0;
     for (const [key, mean, scale] of known) {
       const value = Number.isFinite(row[key]) ? row[key] : row[mean];
@@ -62,7 +62,9 @@ function contextualMedian(history, target, baseline) {
     // Discount short spans without letting one very long stint dominate.
     return Math.min(row.laps, 8) / (1 + distance);
   });
-  if (new Set(history.filter((_, i) => weights[i] > 0).map(row => row.session)).size < 2) return baseline;
+  if (new Set(history.filter((_, i) => weights[i] > 0).map(row => row.session)).size < 2) {
+    weights = history.map(row => Math.min(row.laps, 8));
+  }
   const half = weights.reduce((sum, w) => sum + w, 0) / 2;
   let cumulative = 0;
   let lower;
@@ -76,6 +78,7 @@ function contextualMedian(history, target, baseline) {
 
 function predictFromClosed(pool, target) {
   const { session, wheel, start } = target;
+  if (target.trainOnly) return Object.freeze({session, wheel, start, forecast:null, baseline:null});
   const history = [];
   for (let i = pool.length - 1; i >= 0 && history.length < 30; i--) {
     const row = pool[i];
