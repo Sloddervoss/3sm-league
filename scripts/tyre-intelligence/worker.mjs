@@ -8,16 +8,21 @@ import { collect } from './replay.mjs';
 import { runSnapshot } from './ledger.mjs';
 
 const digest = /^[0-9a-f]{64}$/;
-export function apply(db, output, now) {
+export function parseSnapshot(output, now) {
   const rows = output.trim().split('\n').map(line=>JSON.parse(line));
   const seal = rows.pop();
   if (!Number.isSafeInteger(seal?.completeAt) || !Number.isSafeInteger(now) || Math.abs(now-seal.completeAt)>5000) throw Error('Snapshot clock');
   const active = new Map();
   for (const row of rows) {
-    if (!digest.test(row.group) || !digest.test(row.session) || !Array.isArray(row.frames) || !row.frames.length || typeof row.current !== 'boolean') throw Error('Snapshot scope');
+    if (typeof row.group !== 'string' || typeof row.session !== 'string' || !digest.test(row.group) || !digest.test(row.session) || !Array.isArray(row.frames) || !row.frames.length || typeof row.current !== 'boolean') throw Error('Snapshot scope');
     const key = `${row.kind}:${row.group}`;
     if (row.current) active.set(key,active.has(key) ? null : row.session);
   }
+  return { rows, seal, active };
+}
+
+export function apply(db, output, now) {
+  const { rows, seal, active } = parseSnapshot(output, now);
   const { groups, report } = collect(rows);
   // Entire snapshot: rejected wheel events and pre-estimator wheel samples.
   // Forecast decisions instead cover four slots per group's newest block.
@@ -46,16 +51,17 @@ export function apply(db, output, now) {
   return {...runSnapshot(db,groups,Math.max(now,seal.completeAt),skip,exclude),diagnostics};
 }
 
-function openPrivate(dir) {
+export function openPrivate(dir, readOnly=false) {
   const base = resolve(dir);
-  if (!existsSync(base)) mkdirSync(base,{mode:0o700});
+  if (!readOnly && !existsSync(base)) mkdirSync(base,{mode:0o700});
   const file = join(base,'tyres.sqlite');
   if (realpathSync(base)!==base) throw Error('Indirect path');
   for (const path of [base,file]) {
     let st;
-    try { st=lstatSync(path); } catch (e) { if (path===file && e.code==='ENOENT') continue; throw e; }
+    try { st=lstatSync(path); } catch (e) { if (!readOnly && path===file && e.code==='ENOENT') continue; throw e; }
     if ((path===base ? !st.isDirectory() : !st.isFile() || st.nlink!==1) || st.uid!==process.getuid() || (st.mode & 0o077)!==0) throw Error('Private directory required');
   }
+  if (readOnly) return new DatabaseSync(file,{readOnly:true});
   const db = new DatabaseSync(file);
   db.exec('PRAGMA secure_delete=ON; PRAGMA synchronous=FULL;');
   return db;
