@@ -4,7 +4,11 @@
 
 ## Grens met v1 en rollback
 
-De bestaande v1-trigger vereist nu ook het observatieverzoek en `isInCar`. Op `pit_visits` zelf maakt een BEFORE-trigger bij elke insert `stretch_seconds` leeg, ook bij rechtstreeks gebruik van `ingest_pit_visits`. De v1-route bewaart alleen bruto bezoeken onder actief beleid. Een update kan geen stretch toevoegen. Dit verandert het genormaliseerde latest-frame zelf niet. De nieuwe stretch komt uitsluitend in de persoonlijke **leerhistorie** van v2, nooit in het circuitgemiddelde.
+De bestaande v1-trigger vereist nu ook het observatieverzoek, `isInCar` en dezelfde sterke `observedSessionId` als v2. `pitwall_set_pooling` maakt geen persoonlijk beleid aan: zonder beleidsrij heeft uitzetten geen effect en geeft aanzetten `missing_policy`. Expliciet aanzetten verhoogt zo nodig de beleidsversie naar 2; eerdere versiegebonden metingen kunnen daardoor buiten selectie vallen. Het verandert geen persoonlijke leerrechten.
+
+`20261216143700_pitwall_self_owner.sql` projecteert alleen de eigen account-ID bij een overeenkomst met het geselecteerde frame, anders null. De SHA-256 van `pg_get_functiondef` moet vóór uitvoering exact overeenkomen met de migratie; bij afwijking stoppen, niet de controle overslaan. Draai bij herstel eerst de gekoppelde rollback van deze projectie.
+
+De bestaande v1-trigger blijft gescheiden van v2. Op `pit_visits` zelf maakt een BEFORE-trigger bij elke insert `stretch_seconds` leeg, ook bij rechtstreeks gebruik van `ingest_pit_visits`. De v1-route bewaart alleen bruto bezoeken onder actief beleid. Een update kan geen stretch toevoegen. Dit verandert het genormaliseerde latest-frame zelf niet. De nieuwe stretch komt uitsluitend in de persoonlijke **leerhistorie** van v2, nooit in het circuitgemiddelde.
 
 De bestaande tekst-RPC’s behouden parameters, defaults, rechten en antwoordvorm. Privéviews controleren bij lezen eigenaar, apparaat, verloop, intrekking, beleid en retentie. Circuitdeling vereist `pooling_enabled` bij opname én bij lezen; nieuwe rijen dragen `capture_policy_version` en `pool_at_capture`. Historische v1-rijen blijven staan, maar zonder bewijs van delen bij opname tellen ze niet mee voor het circuit. Persoonlijk leren vereist geen pooling. Een onbekende tabelverwijzing in de bestaande lezers breekt de migratie af.
 
