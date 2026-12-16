@@ -53,7 +53,7 @@ try {
   const css = output.find(o => o.fileName.endsWith('.css')).source.replace(
     /\/fonts\/[\w.-]+\.woff2/g, path => `data:font/woff2;base64,${readFileSync('public'+path).toString('base64')}`,
   );
-  for (const locale of ['nl','en']) for (const width of [1920,1280,768,390,320]) {
+  for (const focus of [false,true]) for (const locale of ['nl','en']) for (const width of [1920,1280,768,390,320]) {
     const page = await browser.newPage({offline:true,viewport:{width,height:1080}});
     page.setDefaultTimeout(5000);
     page.on('pageerror', e => { throw e; });
@@ -65,13 +65,17 @@ try {
     await page.locator('.ptp-device').click();
     await page.waitForSelector('.ptp-main');
     await page.evaluate(() => document.fonts.ready);
+    if (focus) {
+      await page.getByRole('button',{name:/Focus mode/i}).click();
+      await page.waitForSelector('[data-ptp-focus-shell=true]');
+    }
     const samples = await page.evaluate(async () => {
       const el = s => document.querySelector(s);
       const root = el('.ptp-root');
       const sample = async () => {
         await new Promise(resolve => setTimeout(resolve,100));
         if (el('.ptp-root') !== root) throw Error('remount');
-        return [el('.ptp-mast-side').getBoundingClientRect().x,el('.ptp-dock-scroll').getBoundingClientRect().x,
+        return [el('.ptp-mast-side').getBoundingClientRect().x,el('.ptp-dock-scroll')?.getBoundingClientRect().x ?? null,
           el('.ptp-kpi').getBoundingClientRect().y,el('.ptp-main').getBoundingClientRect().y,
           el('.ptp-masthead').dataset.pitwallConnection];
       };
@@ -82,12 +86,15 @@ try {
       await sample();
       window.change(360000);
       const offline = await sample();
-      const warning = el('.ptp-pit-benchmark [role=status]')?.innerText;
+      const note = el('.ptp-pit-benchmark [role=status]');
+      if (!note?.checkVisibility({opacityProperty:true,visibilityProperty:true}) || !note.offsetHeight || !note.offsetWidth) throw Error('hidden warning');
+      const warning = note.innerText;
       if (!warning?.includes(window.locale === 'en' ? 'Waiting' : 'Wachten')) throw Error('missing warning');
       window.change(0);
       return [first,busy,offline,await sample()];
     });
-    console.log(locale, width, samples[0].slice(0,4));
+    assert.equal(await page.locator('[data-ptp-focus-shell=true]').count(),Number(focus));
+    console.log(locale, width, focus, samples[0].slice(0,4));
     assert.deepEqual(samples.map(s => s[4]), ['live','live','offline','live']);
     for (const row of samples) assert.deepEqual(row.slice(0,4),samples[0].slice(0,4));
     await page.close();
