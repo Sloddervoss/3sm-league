@@ -20,7 +20,8 @@ export function apply(db, output, now) {
   }
   const { groups } = collect(rows);
   for (const [key,g] of groups) g.targets = g.targets.filter(t=>active.get(key)===t.session);
-  return runSnapshot(db,groups,now);
+  // The host may lag the source. Never issue before the snapshot was sealed.
+  return runSnapshot(db,groups,Math.max(now,seal.completeAt));
 }
 
 function openPrivate(dir) {

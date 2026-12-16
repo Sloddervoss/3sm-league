@@ -13,6 +13,15 @@ test('a later exit cannot score wear already measured when issued',()=>{
     assert.equal(apply(db,snapshot([...history,session(4)],start+3000),start+3000).scored,0);
   } finally {db.close();}
 });
+test('a slow local clock must never backdate issuance before the database seal',()=>{
+  const db=new DatabaseSync(':memory:');
+  try {
+    const history=[session(1),session(2),session(3)],seal=epoch+405500;
+    assert.equal(apply(db,snapshot([...history,session(4,true)],seal),seal-2500).issued,4);
+    assert.equal(apply(db,snapshot([...history,session(4)],seal+3000),seal+3000).scored,0);
+    assert.ok(db.prepare('SELECT min(issuedAt) t FROM forecasts').get().t>=seal);
+  } finally {db.close();}
+});
 function session(n,open=false) {
   const t=epoch+n*100000;
   const frames=[80,80,98,98,98,92,92].map((wear,i)=>({seq:i+1,at:t+i*1000,

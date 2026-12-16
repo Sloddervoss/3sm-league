@@ -66,6 +66,6 @@ SELECT json_build_object('group',b.scoped,'kind',b.kind,'session',b.session_num:
  AND l.observed_session_id=b.sid AND l.started_at>=b.first_at-interval '15 seconds' AND l.ended_at<=b.last_at+interval '15 seconds'))
 FROM batches b;
 \if :{?tyre_worker}
-SELECT json_build_object('completeAt',floor(extract(epoch FROM clock_timestamp())*1000));
+SELECT json_build_object('completeAt',ceil(extract(epoch FROM clock_timestamp())*1000));
 \endif
 ROLLBACK;
