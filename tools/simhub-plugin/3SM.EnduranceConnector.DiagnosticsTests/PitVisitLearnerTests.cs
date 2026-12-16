@@ -137,7 +137,99 @@ internal static class PitVisitLearnerTests
                 "open bezoek vervalt; bewezen eerdere racemeting blijft behouden");
         });
 
+        Try(c, "pitvisit_first", () =>
+        {
+            var frame = Replay();
+            var result = frame.PitVisits?[0];
+            c("pitvisit_first/wrap", result?.StretchSeconds == 16 && result.EntryPct == .905 && result.ExitPct == .065,
+                "eerste bezoek: 16 s bij 0,905 → 0,065");
+            c("pitvisit_first/gross", result?.LaneSeconds == 50 && result.StandingSeconds == 10, "stilstaan zit al in de pitstraattijd");
+            var json = V3PayloadFixtureTests.Serialize(frame);
+            using (var doc = System.Text.Json.JsonDocument.Parse(json))
+            {
+                var visits = doc.RootElement.GetProperty("pitVisits");
+                c("pitvisit_first/wire", doc.RootElement.GetProperty("pitService").ValueKind == System.Text.Json.JsonValueKind.Object
+                    && visits.GetArrayLength() == 1 && visits[0].GetProperty("stretchSeconds").GetDouble() == 16,
+                    "één gemeten bezoek op de V3-draad");
+            }
+            var path = System.IO.Path.Combine(AppContext.BaseDirectory, "pit-visit-v3.json");
+            System.IO.File.WriteAllText(path, json);
+            c("pitvisit_first/no-wrap", Replay("straight").PitVisits?[0].StretchSeconds == 16, "zelfde ronde, beide punten tussen samples");
+            c("pitvisit_first/median", Replay("outlier").PitVisits?[0].StretchSeconds == 16, "één trage passage bepaalt niet de mediaan");
+            c("pitvisit_first/fast", Replay("fast").PitVisits?[0].StretchSeconds == 8, "500 ms meetinterval");
+            c("pitvisit_first/shift", Replay("shift").PitVisits?[0].StretchSeconds == 15.7, "deze uitrit, niet een vast pitpunt");
+            foreach (var fault in new[] { "two", "invalid", "unknown", "yellow", "caution", "incident", "jump", "reverse", "gap",
+                "counter", "stale", "tow", "driver", "car", "track", "config", "session", "transport", "interrupt", "pit", "stopped", "phase",
+                "retention", "late-invalid", "no-flags", "invalid-time", "wrong-time", "no-time" })
+            {
+                var gross = Replay(fault).PitVisits?[0];
+                c("pitvisit_first/" + fault, gross?.LaneSeconds == 50 && gross.StretchSeconds == null, "geen onbetrouwbare stretch");
+            }
+            foreach (var fault in new[] { "pit-tow", "pit-driver", "pit-gap", "pit-jump", "no-id", "practice", "pit-reverse", "pit-counter" })
+                c("pitvisit_first/" + fault, Replay(fault).PitVisits == null, "ongeldig bezoek gaat niet mee");
+        });
         return passed;
+    }
+
+    private static TelemetryEnvelopeV3 Replay(string fault = "")
+    {
+        var learner = new PitVisitLearner();
+        var f = V3PayloadFixtureTests.BuildRepresentativeFrame();
+        f.Session.SessionType = fault == "practice" ? "Practice" : "Race";
+        f.Session.ObservedSessionId = "sim-sub12345-s2";
+        f.Session.StartLights = null;
+        f.Session.Flags = null;
+        f.Tyres = null;
+        f.PitService = new V3PitService { PitServiceFlagsRaw = 0, RequiredRepairSeconds = 0, OptionalRepairSeconds = 0 };
+        f.Opponents = null;
+        f.Vehicle = null;
+        if (fault == "no-id") f.Identity.TrackId = null;
+        double time = 100;
+        void Tick(int lap, double position, double speed, bool pit, string problem)
+        {
+            f.Sequence++;
+            f.PitVisits = null;
+            f.Session.SessionTimeSeconds = time + (problem == "gap" ? 5 : problem == "stale" ? -1 : 0);
+            f.Session.SessionState = problem == "phase" ? "parade_laps" : "racing";
+            f.Track.OnPitRoad = pit || problem == "pit";
+            f.Track.LapDistancePct = position + (problem == "jump" ? .1 : problem == "reverse" ? -.015 : 0);
+            f.Timing.CompletedLaps = lap + (problem == "counter" ? 2 : 0);
+            f.Timing.LastLapTimeSeconds = fault == "fast" ? 50 : fault == "outlier" && lap == 1 ? 150 : 100;
+            if (fault == "no-time" && lap == 2) f.Timing.LastLapTimeSeconds = null;
+            if (problem == "driver") f.Identity.CurrentDriverId = "another";
+            if (problem == "track") f.Identity.TrackId++;
+            if (problem == "config") f.Identity.TrackConfig = "short";
+            if (problem == "car") f.Identity.CarId = "other";
+            if (problem == "session") f.Session.ObservedSessionId = "sim-sub12345-s3";
+            if (problem == "transport") f.TransportSessionId += "x";
+            if (problem == "incident") f.RaceState.Incidents++;
+            if (problem == "interrupt") learner.Interrupt();
+            var raw = new RawChannelReader(new { RawData = new { Telemetry = new {
+                OnPitRoad = f.Track.OnPitRoad, IsOnTrackCar = true, IsOnTrack = true,
+                LapDistPct = f.Track.LapDistancePct, LapCompleted = f.Timing.CompletedLaps,
+                LapLastLapTime = lap == 2 && fault == "invalid-time" ? -1 : lap == 2 && fault == "wrong-time" ? 99 : f.Timing.LastLapTimeSeconds,
+                PlayerCarTowTime = problem == "tow" ? 1 : 0 } } }, null);
+            learner.ObserveFrame(f, raw, problem == "stopped" ? 0 : speed,
+                problem == "unknown" ? (bool?)null : problem != "invalid",
+                problem == "no-flags" ? (uint?)null : problem == "yellow" ? 0x104u : problem == "caution" ? 0x4000u : 0u);
+        }
+        int laps = fault == "two" ? 3 : fault == "retention" ? 18 : 4;
+        int start = fault == "straight" ? 30 : 90;
+        for (int i = 0; i <= laps * 100 + start; i++)
+        {
+            var invalid = (fault == "retention" && i >= 500 && i % 100 == 50) || (fault == "late-invalid" && i == 370);
+            Tick(i / 100, i % 100 / 100d, 180, false, invalid ? "invalid" : i == 195 ? fault : "");
+            time += fault == "fast" ? .5 : fault == "outlier" && i < 100 ? 1.5 : 1;
+        }
+        for (int i = 0; i <= 50; i++)
+        {
+            var distance = start / 100d + .005 + (i - Math.Max(0, Math.Min(10, i - 10))) * .004;
+            if (i == 50 && fault == "shift") distance -= .003;
+            Tick(laps + (int)distance, distance % 1, i > 10 && i <= 20 ? 0 : 60, i < 50,
+                i == 25 && fault.StartsWith("pit-") ? fault.Substring(4) : "");
+            time++;
+        }
+        return f;
     }
 
     /// <summary>Rijdt een groene ronde vanaf de huidige positie tot de gewenste positie.</summary>

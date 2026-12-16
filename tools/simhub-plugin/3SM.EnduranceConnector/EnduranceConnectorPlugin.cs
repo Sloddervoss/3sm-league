@@ -68,7 +68,7 @@ namespace ThreeSM.EnduranceConnector
         private readonly PitwallWire _pitwallWire = new PitwallWire();
         private readonly SectorProgressMonitor _sectorProgress = new SectorProgressMonitor();
         private long _lastSectorLayoutProbeMs = -3000;
-        private readonly List<V3PitVisit> _pendingPitVisits = new List<V3PitVisit>();
+
         private long _sequence = -1;
         private long _lastQueuedMilliseconds;
         private int _sendBusy;
@@ -98,6 +98,7 @@ namespace ThreeSM.EnduranceConnector
         // Laatst opgeloste vlaggen (wire-namen) voor session.flags. Alleen gebruikt om
         // wijzigingen te loggen; de payload wordt per tick opnieuw bepaald.
         private string[] _lastFlagNames;
+        private uint? _pitRaceFlags;
         private string _lastRatingLogSummary;
         private DateTime _lastRatingLogUtc = DateTime.MinValue;
         // 0.7.1: hek voor het bandenblok (wijziging of één keer per interval).
@@ -1551,31 +1552,6 @@ namespace ThreeSM.EnduranceConnector
             else if ((bf & 0x20000000u) != 0u) { startLights = 1; isStartSequence = true; }
         }
 
-        /// <summary>
-        /// Neemt de afgeronde pitbezoeken mee in dit frame en maakt de lijst leeg.
-        /// Een bezoek gaat dus één keer over de lijn; de server bewaart het of niet.
-        /// </summary>
-        private List<V3PitVisit> TakePitVisits()
-        {
-            if (_pendingPitVisits.Count == 0) return null;
-            var visits = new List<V3PitVisit>(_pendingPitVisits);
-            _pendingPitVisits.Clear();
-            return visits;
-        }
-
-        private static V3PitVisit ToV3PitVisit(PitVisitEvidence evidence)
-        {
-            return new V3PitVisit
-            {
-                EntryPct = evidence.EntryPct,
-                ExitPct = evidence.ExitPct,
-                LaneSeconds = evidence.LaneSeconds,
-                StandingSeconds = evidence.StandingSeconds,
-                StretchSeconds = evidence.StretchSeconds,
-                Jumped = evidence.Jumped,
-                Skipped = evidence.Skipped,
-            };
-        }
 
         internal TelemetryEnvelopeV3 CaptureV3(PluginManager manager, GameData data, bool isInCar, out DiagnosticsObservation diagnosticObservation)
         {
@@ -1640,17 +1616,14 @@ namespace ThreeSM.EnduranceConnector
             var observedSession = BuildObservedSessionId(rawChannels, requireStrong: true);
             var sessionType = ReadSessionType(snapshot.SessionTypeName, rawChannels);
             var sessionKey = _sessionId + "|" + (observedSession ?? BuildObservedSessionId(rawChannels)) + "|" + sessionType;
-            var raceSessionKey = observedSession == null ? null : sessionKey;
+
             var trackId = TrackIdentityReader.Read(snapshot);
             var trackKey = trackName == null && !trackId.HasValue ? null
                 : (trackId.HasValue ? trackId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : trackName)
                     + "|" + (trackConfig ?? string.Empty);
             var lapDistance = NormalizeLapDist(lapDistancePct);
             var speed = GetNullableDouble(manager, Settings.SpeedProperty, false);
-            var evidence = _pitVisits.ObserveRace(sessionType, raceSessionKey,
-                trackKey == null || carId == null ? null : trackKey + "|" + carId,
-                isInCar ? sessionTimeSeconds : null, lapDistance, speed, onPitRoad);
-            if (evidence != null && evidence.Accepted) _pendingPitVisits.Add(ToV3PitVisit(evidence));
+
 
             _sectorProgress.BeginContext(trackKey, sessionKey);
             var layoutNow = _sendClock.ElapsedMilliseconds;
@@ -1678,7 +1651,7 @@ namespace ThreeSM.EnduranceConnector
                 // lapSummaries) komen uit de outbox bij het verzenden.
                 SchemaRevision = MeasurementContract.SchemaRevision,
                 Capabilities = V3Capabilities.From(ConnectorCapabilities.Implemented()),
-                PitVisits = TakePitVisits(),
+
                 SectorProgress = sectorProgress.HasValue
                     ? new V3SectorProgress
                     {
@@ -1773,6 +1746,8 @@ namespace ThreeSM.EnduranceConnector
                     ? PublishTyres(CaptureTyres(rawChannels, sessionTimeSeconds, completedLaps, inPitLaneProperty), Settings.TyreSnapshotIntervalMilliseconds, onPitRoad == true)
                     : null,
             };
+            var evidence = _pitVisits.ObserveFrame(frame, rawChannels, speed,
+                player == null ? null : PaceBool(player, "LapValid"), _pitRaceFlags);
             frame.StopEvidence = _pitwallWire.Observe(frame, rawChannels, evidence);
             return frame;
         }
@@ -2998,14 +2973,17 @@ namespace ThreeSM.EnduranceConnector
         {
             try
             {
-                var names = SessionFlagReader.Read(BuildFlagInput(manager));
+                var input = BuildFlagInput(manager);
+                _pitRaceFlags = input.SessionFlags;
+                if (!PitVisitLearner.RacingFlags(_pitRaceFlags)) _pitVisits.Interrupt();
+                var names = SessionFlagReader.Read(input);
                 var previous = SessionFlagReader.Describe(_lastFlagNames);
                 var current = SessionFlagReader.Describe(names);
                 _lastFlagNames = names;
                 if (!string.Equals(previous, current, StringComparison.Ordinal))
                     SimHub.Logging.Current.Info("3SM flags: " + current);
             }
-            catch { /* vlagdetectie mag de telemetry nooit breken */ }
+            catch { _pitRaceFlags = null; _pitVisits.Interrupt(); }
         }
 
         // Ruwe SDK-toestand -> lezer. Null betekent "bron ontbreekt" en blijft null; we
