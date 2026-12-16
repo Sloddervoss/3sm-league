@@ -2,6 +2,16 @@
 
 `20261216143500_personal_pit_loss_v2.sql` onder `supabase/migrations/` voegt een privé-tabel en een AFTER-trigger op `public.simhub_telemetry_latest` toe. Geen backfill, nieuwe ingest-aanroep, model of koppeling aan advies. V1 blijft apart: zijn rijen missen de vereiste lay-out- en racesleutel. De gelijknamige rollback onder `supabase/rollbacks/` verwijdert de v2-functies, trigger en **alleen de v2-historie**.
 
+## Grens met v1 en rollback
+
+De bestaande v1-trigger vereist nu ook het observatieverzoek en `isInCar`. Op `pit_visits` zelf maakt een BEFORE-trigger bij elke insert `stretch_seconds` leeg, ook bij rechtstreeks gebruik van `ingest_pit_visits`. De v1-route bewaart alleen bruto bezoeken onder actief beleid. Een update kan geen stretch toevoegen. Dit verandert het genormaliseerde latest-frame zelf niet. De nieuwe stretch komt uitsluitend in de persoonlijke **leerhistorie** van v2, nooit in het circuitgemiddelde.
+
+De bestaande tekst-RPC’s behouden parameters, defaults, rechten en antwoordvorm. Privéviews controleren bij lezen eigenaar, apparaat, verloop, intrekking, beleid en retentie. Circuitdeling vereist `pooling_enabled` bij opname én bij lezen; nieuwe rijen dragen `capture_policy_version` en `pool_at_capture`. Historische v1-rijen blijven staan, maar zonder bewijs van delen bij opname tellen ze niet mee voor het circuit. Persoonlijk leren vereist geen pooling. Een onbekende tabelverwijzing in de bestaande lezers breekt de migratie af.
+
+**Eerst de nieuwe producent stoppen en resterende frames afhandelen vóór volledige rollback.** De rollback herstelt de oude lezers en trigger, verwijdert de twee extra beleidskolommen en laat v1-rijen staan. Daarmee gelden weer de oude, ruimere deelregels en kan v1 opnieuw stretches opnemen. Gebruik de volledige rollback dus niet als privacyschakelaar. Beoordeel vooraf de gevolgen voor bewaarde bruto bezoeken.
+
+De offline test gebruikt de account- en runtime-DDL uit de migraties, de echte pooling- en apparaatconstraints, de v1-functies en beide triggers. De upsert draait als `service_role` op een minimale latest-tabel; dit is geen volledige `simhub_persist_v3`- of productieproef.
+
 ## Invoer voor de test
 
 `node --test supabase/tests/personal-pit-loss-v2.test.mjs` gebruikt uitsluitend PGlite in geheugen. Optioneel: `PIT_VISITS_JSON=/pad/naar/bezoeken.json node --test supabase/tests/personal-pit-loss-v2.test.mjs`. Het bestand bevat de JSON-array uit het **geparseerde** `pitVisits`-veld, niet de hele envelop. Gebruik een of meer geaccepteerde bezoeken met minstens één geldige stretch. De test hergebruikt de ongewijzigde array in drie aparte testraces; dit bewijst de koppeling, niet drie echte metingen.

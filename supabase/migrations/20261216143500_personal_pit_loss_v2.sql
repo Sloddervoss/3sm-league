@@ -1,5 +1,76 @@
 -- Only new, policy-bound visits: v1 lacks layout ID and observed race identity.
 BEGIN;
+-- v1 and v2 receive the same array. Enforce gross-only at the legacy sink,
+-- including service_role calls to ingest_pit_visits outside the latest trigger.
+ALTER TABLE pitwall_learning.pit_visits ADD COLUMN capture_policy_version integer,
+  ADD COLUMN pool_at_capture boolean;
+
+CREATE VIEW pitwall_learning.pit_visit_grants WITH (security_invoker=true) AS
+SELECT d.id AS device_id, a.owner_user_id, a.policy_version, a.pooling_enabled,
+       a.updated_at, a.retention_source_days
+FROM public.simhub_devices d JOIN pitwall_learning.account_policy a USING (owner_user_id)
+JOIN pitwall_learning.runtime_settings s ON s.id = 1
+WHERE d.revoked_at IS NULL AND (d.expires_at IS NULL OR d.expires_at > statement_timestamp())
+  AND s.capture_enabled AND s.observation_enabled AND a.capture_enabled AND a.personal_fit_enabled AND a.serving_enabled;
+REVOKE ALL ON pitwall_learning.pit_visit_grants FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION pitwall_learning.guard_legacy_pit_visit() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '5ms' AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    NEW.stretch_seconds := OLD.stretch_seconds;
+    NEW.capture_policy_version := OLD.capture_policy_version;
+    NEW.pool_at_capture := OLD.pool_at_capture;
+    RETURN NEW;
+  END IF;
+  NEW.stretch_seconds := NULL;
+  SELECT g.policy_version, g.pooling_enabled INTO NEW.capture_policy_version, NEW.pool_at_capture
+  FROM pitwall_learning.pit_visit_grants g
+  WHERE g.device_id = NEW.device_id AND g.owner_user_id = NEW.owner_user_id
+    AND NEW.observed_at >= g.updated_at AND NEW.created_at >= g.updated_at;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION pitwall_learning.guard_legacy_pit_visit() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER guard_legacy_pit_visit BEFORE INSERT OR UPDATE ON pitwall_learning.pit_visits
+  FOR EACH ROW EXECUTE FUNCTION pitwall_learning.guard_legacy_pit_visit();
+CREATE OR REPLACE TRIGGER capture_pit_visits AFTER INSERT OR UPDATE OF v3_normalized ON public.simhub_telemetry_latest
+  FOR EACH ROW WHEN (NEW.v3_normalized->'observationPolicyRequested' = 'true'::jsonb
+    AND NEW.v3_normalized#>'{session,isInCar}' = 'true'::jsonb)
+  EXECUTE FUNCTION pitwall_learning.capture_pit_visits();
+
+-- Leave earlier rows intact. Missing historical sharing provenance is not
+-- permission to pool. The circuit reader also checks today's pooling switch.
+CREATE VIEW pitwall_learning.eligible_pit_visits WITH (security_invoker=true) AS
+SELECT v.*, g.pooling_enabled AS pool_now FROM pitwall_learning.pit_visits v
+JOIN pitwall_learning.pit_visit_grants g USING (owner_user_id, device_id)
+WHERE (v.capture_policy_version IS NULL OR v.capture_policy_version = g.policy_version)
+  AND v.created_at >= g.updated_at AND v.observed_at >= g.updated_at
+  AND v.created_at >= statement_timestamp() - make_interval(days => g.retention_source_days)
+  AND v.race_verified AND lower(btrim(v.session_type)) = 'race';
+CREATE VIEW pitwall_learning.pooled_pit_visits WITH (security_invoker=true) AS
+SELECT * FROM pitwall_learning.eligible_pit_visits WHERE pool_at_capture IS TRUE AND pool_now IS TRUE;
+REVOKE ALL ON pitwall_learning.eligible_pit_visits, pitwall_learning.pooled_pit_visits FROM PUBLIC, anon, authenticated, service_role;
+
+-- Redirect only the table reference, preserving existing signatures, defaults,
+-- grants and thresholds. The older text overload is not installed everywhere.
+DO $redirect$
+DECLARE fn regprocedure; body text; target text;
+BEGIN
+  FOREACH fn IN ARRAY ARRAY['pitwall_learning.circuit_pit_loss(text,text)'::regprocedure,
+    'public.pitwall_pit_loss_learned_v1(text,text,text)'::regprocedure,
+    to_regprocedure('public.pitwall_pit_loss_v1(text,text,text)')] LOOP
+    CONTINUE WHEN fn IS NULL;
+    body := pg_get_functiondef(fn);
+    IF cardinality(string_to_array(body,'FROM pitwall_learning.pit_visits')) <> 2 THEN
+      RAISE EXCEPTION 'Unexpected legacy pit reader: %', fn;
+    END IF;
+    target := CASE WHEN fn = 'pitwall_learning.circuit_pit_loss(text,text)'::regprocedure
+      THEN 'FROM pitwall_learning.pooled_pit_visits' ELSE 'FROM pitwall_learning.eligible_pit_visits' END;
+    EXECUTE replace(body,'FROM pitwall_learning.pit_visits',target);
+  END LOOP;
+END $redirect$;
+
 CREATE TABLE pitwall_learning.pit_loss_v2 (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   owner_user_id uuid NOT NULL REFERENCES pitwall_learning.account_policy(owner_user_id) ON DELETE CASCADE,
@@ -117,12 +188,8 @@ BEGIN
   ELSE
     WITH recent AS MATERIALIZED (
       SELECT v.* FROM pitwall_learning.pit_loss_v2 v
-      JOIN public.simhub_devices d ON d.id = v.device_id AND d.owner_user_id = v.owner_user_id
-      JOIN pitwall_learning.account_policy a ON a.owner_user_id = v.owner_user_id AND a.policy_version = v.policy_version
-      JOIN pitwall_learning.runtime_settings s ON s.id = 1
+      JOIN pitwall_learning.pit_visit_grants a USING (device_id, owner_user_id, policy_version)
       WHERE v.owner_user_id = uid AND v.car = btrim(p_car) AND v.track_id = p_track_id AND v.driver = btrim(p_driver)
-        AND d.revoked_at IS NULL AND (d.expires_at IS NULL OR d.expires_at > statement_timestamp())
-        AND s.capture_enabled AND s.observation_enabled AND a.capture_enabled AND a.personal_fit_enabled AND a.serving_enabled
         AND v.received_at >= a.updated_at AND v.received_at >= statement_timestamp() - make_interval(days => a.retention_source_days)
       ORDER BY v.received_at DESC, v.id DESC LIMIT 50
     ), paired AS MATERIALIZED (
