@@ -782,7 +782,7 @@ namespace ThreeSM.EnduranceConnector
                 {
                     var central = Settings.UseCentralRelay;
                     if (central && IsPaired && isInCar && PitVisitLearner.RacingFlags(_pitRaceFlags))
-                        ObservePitTick(pluginManager, data);
+                        ObservePitTick(pluginManager, data, isInCar);
                     else _pitVisits.Interrupt();
                     if (central && !IsPaired)
                     {
@@ -1568,7 +1568,7 @@ namespace ThreeSM.EnduranceConnector
             };
         }
 
-        private void ObservePitTick(PluginManager manager, GameData data)
+        private void ObservePitTick(PluginManager manager, GameData data, bool isInCar)
         {
             try
             {
@@ -1577,7 +1577,7 @@ namespace ThreeSM.EnduranceConnector
                 var player = snapshot.Opponents?.FirstOrDefault(o => o != null && o.IsPlayer);
                 var session = new V3Session
                 {
-                    IsInCar = true,
+                    IsInCar = isInCar,
                     SessionTimeSeconds = _sessionTime.Read(snapshot),
                     SessionState = raw.ReadSessionPhase(),
                     SessionType = ReadSessionType(snapshot.SessionTypeName, raw),
