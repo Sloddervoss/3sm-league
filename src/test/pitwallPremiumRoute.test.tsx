@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -234,11 +234,69 @@ afterEach(() => {
   localStorage.clear();
   window.matchMedia = originalMatchMedia;
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const premiumShell = (view: ReturnType<typeof render>) => view.container.querySelector(".ptp-root");
 
 describe("pitwall-test premium — alleen op de testroute, klassiek blijft klassiek", () => {
+  it("toont geen laadflits tijdens achtergrondpolls en bewaart de selectie", async () => {
+    const { view, client } = await renderPage();
+    await waitFor(() => expect(premiumShell(view)).not.toBeNull());
+    const root = premiumShell(view);
+    const selected = view.container.querySelector('.ptp-device[aria-pressed="true"]');
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    rpc.mockImplementationOnce(async () => { await pending; return { data: fleet, error: null }; });
+    rpc.mockImplementationOnce(async () => { await pending; return { data: details["device-1"], error: null }; });
+    const polls = Promise.all(["fleet", "device"].map((key) => client.refetchQueries({ queryKey: ["pitwall-test", key] })));
+    try {
+      await waitFor(() => expect(client.isFetching({ queryKey: ["pitwall-test"] })).toBeGreaterThanOrEqual(2));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+      expect(view.container.querySelector(".ptp-dock-loading")).toBeNull();
+      expect(root?.querySelector(".ptp-meta-refresh")).not.toBeVisible();
+      expect(view.container.querySelector('.ptp-device[aria-pressed="true"]')).toBe(selected);
+      expect(premiumShell(view)).toBe(root);
+    } finally {
+      release();
+      await polls;
+    }
+  });
+
+  it("gebruikt bij uitval het vrijgekomen stopvak voor de melding, zonder oud advies", async () => {
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.callback([{
+          target, borderBoxSize: [{ blockSize: 123, inlineSize: 400 }],
+          contentRect: target.getBoundingClientRect(), contentBoxSize: [], devicePixelContentBoxSize: [],
+        }], this);
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    const { view, client } = await renderPage();
+    await waitFor(() => expect(premiumShell(view)).not.toBeNull());
+    const root = premiumShell(view)!;
+    const key = ["pitwall-test", "device", "device-1", "user-1"];
+    const detail = details["device-1"];
+    const frame = (iso: string) => client.setQueryData(key, {
+      ...detail, telemetry: { ...detail.telemetry, received_at: iso, captured_at: iso, v3_normalized: { ...v3, capturedAt: iso } },
+    });
+    frame(new Date(Date.now() - 20_000).toISOString());
+    await waitFor(() => expect(root.querySelector('[data-pitwall-connection="stale"]')).not.toBeNull());
+    expect(root.querySelector('.ptp-pit-benchmark [role="status"]')).toHaveTextContent(/meting|telemetrie/);
+    expect(root.querySelector('[data-pitwall-call="NO_ADVICE"]')).not.toBeNull();
+    expect(root.querySelector('.ptp-kpi')).not.toHaveTextContent('1:42.400');
+    const band = root.querySelector<HTMLElement>('[data-pitwall-decision-band]')!;
+    expect(band.style.getPropertyValue("--ptp-live-height")).toBe("123px");
+    fireEvent.resize(window);
+    expect(band.style.getPropertyValue("--ptp-live-height")).toBe("");
+    frame(new Date().toISOString());
+    await waitFor(() => expect(root.querySelector('.ptp-kpi')).toHaveTextContent('1:42.400'));
+    expect(root.querySelector('.ptp-pit-benchmark [role="status"]')).toBeNull();
+  });
+
   it("opent standaard de nieuwe weergave met dock, timing, vier panelen, pitstops en bandenmodel", async () => {
     const { view } = await renderPage();
 

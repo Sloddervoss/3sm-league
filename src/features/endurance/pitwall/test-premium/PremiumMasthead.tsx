@@ -107,7 +107,7 @@ export function PremiumMasthead({
           </div>
           <div>
             <dt>Apparaat gezien</dt>
-            <dd>{lastSeen}</dd>
+            <dd data-ptp-last-seen>{lastSeen}</dd>
           </div>
           <div>
             <dt>Telemetrie</dt>
