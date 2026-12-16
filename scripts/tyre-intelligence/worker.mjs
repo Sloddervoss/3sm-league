@@ -21,7 +21,10 @@ export function apply(db, output, now) {
   const { groups, report } = collect(rows);
   // Entire snapshot: rejected wheel events and pre-estimator wheel samples.
   // Forecast decisions instead cover four slots per group's newest block.
-  const diagnostics = {blocks:rows.length, wheelRejections:{}, wheelSamples:0, trainOnlyWheelSamples:0,
+  // History exclusions are sample counts only for wheels reaching prediction.
+  const excludedHistoryWheelSamples = {};
+  const exclude = (reason,n) => { excludedHistoryWheelSamples[reason] = (excludedHistoryWheelSamples[reason] ?? 0) + n; };
+  const diagnostics = {blocks:rows.length, wheelRejections:{}, wheelSamples:0, trainOnlyWheelSamples:0, excludedHistoryWheelSamples,
     shortAnchorPairs:{zeroLaps:0, oneLap:0, twoLaps:0}, skippedForecastWheels:{}};
   const {wheelRejections, shortAnchorPairs, skippedForecastWheels} = diagnostics;
   const skip = reason => { skippedForecastWheels[reason] = (skippedForecastWheels[reason] ?? 0) + 1; };
@@ -40,7 +43,7 @@ export function apply(db, output, now) {
     });
   }
   // The host may lag the source. Never issue before the snapshot was sealed.
-  return {...runSnapshot(db,groups,Math.max(now,seal.completeAt),skip),diagnostics};
+  return {...runSnapshot(db,groups,Math.max(now,seal.completeAt),skip,exclude),diagnostics};
 }
 
 function openPrivate(dir) {
