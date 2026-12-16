@@ -47,7 +47,7 @@ function service(visit, w) {
 }
 
 /** One pre-scoped session, in receipt order. Rejections count wheel events. */
-export function extract(frames, laps) {
+export function extract(frames, laps, {includeOpen = false} = {}) {
   const samples = [], rejected = {};
   const byLap = new Map();
   for (const row of laps) {
@@ -119,5 +119,6 @@ export function extract(frames, laps) {
     prev = f;
   }
   if (prev?.pit) for (let w = 0; w < 4; w++) reject(w, 'missing_exit');
+  if (includeOpen) return { samples, rejected, anchors };
   return { samples, rejected };
 }
