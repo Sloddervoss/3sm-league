@@ -7,11 +7,13 @@ SELECT json_build_object(
  'unboundProof',(SELECT count(*) FROM marked WHERE proof IS NOT NULL AND binding IS NULL),
  'boundRows',(SELECT count(*) FROM marked WHERE binding IS NOT NULL),
  'qualifiedBlocks',(SELECT count(*) FROM qualified),
- 'driverMatchedBlocks',(SELECT count(*) FROM batches),
+ -- This is a name/time/session match with one distinct resolved lap UUID.
+ -- It does not assert equality with the connector's separate proof.driver ID.
+ 'nameMatchedSingleLapUuidBlocks',(SELECT count(*) FROM batches),
  'contexts',coalesce((SELECT json_agg(json_build_object(
    'kind',category,'boundRows',n,'distinctSnapshotTimes',snapshots,
    'anyCornerAboveOne',above_one,'missingCounters',missing,
-   'matchedBlocks',(SELECT count(*) FROM batches WHERE kind=category)
+   'nameMatchedSingleLapUuidBlocks',(SELECT count(*) FROM batches WHERE kind=category)
  ) ORDER BY category) FROM (
  SELECT kind category,count(*) n,
  count(DISTINCT (device_id,session_key,observed_at)) FILTER (WHERE observed_at IS NOT NULL) snapshots,
