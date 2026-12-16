@@ -79,7 +79,7 @@ export function collect(rows) {
       }
       const availableAt = Math.max(sample.end,first.known,last.known,...interior.map(l=>l.received));
       if (!Number.isSafeInteger(availableAt)) continue;
-      bucket.samples.push({...sample, session, availableAt, ...features(first,laps),
+      bucket.samples.push({...sample, session, availableAt, measuredAt:last.measured, ...features(first,laps),
         // Later confirmation may qualify training, never an earlier forecast.
         trainOnly:late(first)});
     }

@@ -39,6 +39,7 @@ function outcome(group, prediction, now) {
   const sample = group.starts.get(key(prediction));
   if (!sample || group.ends.get(key(sample, sample.end)) !== sample || sample.trainOnly ||
       !epoch(sample.availableAt) || sample.availableAt > now || sample.end <= prediction.issuedAt ||
+      !epoch(sample.measuredAt ?? sample.end) || (sample.measuredAt ?? sample.end) <= prediction.issuedAt ||
       prediction.start > prediction.issuedAt) return null;
   try {
     return score(prediction, sample);

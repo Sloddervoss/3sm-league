@@ -2,7 +2,9 @@
 BEGIN READ ONLY;
 SET LOCAL statement_timeout = '15s';
 WITH base AS MATERIALIZED (
- SELECT o.*, coalesce(o.raw->'shadowRaceV1', o.raw->'shadowSessionV2') proof,
+ SELECT o.device_id,o.session_key,o.received_at,o.frame_sequence,o.driver_name,o.endurance_event_id,o.endurance_team_id,
+   o.observed_at,o.lap,o.on_pit_road,o.fuel_litres,o.set_fl,o.set_fr,o.set_rl,o.set_rr,o.wear_fl,o.wear_fr,o.wear_rl,o.wear_rr,o.trigger,
+   o.raw ? 'shadowRaceV1' race_proof,coalesce(o.raw->'shadowRaceV1', o.raw->'shadowSessionV2') proof,
    CASE WHEN o.raw ? 'shadowRaceV1' THEN 'race' ELSE o.raw#>>'{shadowSessionV2,kind}' END kind,
    a.policy_version, greatest(a.created_at,a.updated_at) since, d.owner_user_id
  FROM public.simhub_tyre_observations o
@@ -12,7 +14,7 @@ WITH base AS MATERIALIZED (
  WHERE o.received_at BETWEEN now()-interval '30 days' AND now()
 ), marked AS (
  SELECT base.*,CASE WHEN (received_at>since AND proof->>'owner'=owner_user_id::text AND proof->'inCar'='true'::jsonb
-    AND (kind='race' AND raw ? 'shadowRaceV1' OR kind IN ('practice','offline testing') AND proof->'policyVersion'=to_jsonb(policy_version))
+    AND (kind='race' AND race_proof OR kind IN ('practice','offline testing') AND proof->'policyVersion'=to_jsonb(policy_version))
     AND proof->>'capturedAt' IS NOT NULL
     AND NOT EXISTS (SELECT FROM unnest(ARRAY['race','driver','car','track','layout','compound']) k WHERE nullif(trim(proof->>k),'') IS NULL)) THEN jsonb_build_array(kind,proof-ARRAY['capturedAt','inCar'],endurance_event_id,endurance_team_id) END binding
  FROM base WHERE (device_id,session_key) IN (SELECT device_id,session_key FROM base WHERE proof IS NOT NULL)
@@ -24,21 +26,28 @@ WITH base AS MATERIALIZED (
  FROM boundaries
 ), qualified AS (
  SELECT device_id,session_key,block,min(proof->>'race') sid,min(proof->>'driver') driver,min(kind) kind,min(driver_name) driver_name,
-   min(received_at) first_at,max(received_at) last_at,
+   min(received_at) first_at,max(received_at) last_at,min(since) policy_since,min(policy_version) policy_rev,
+   min((proof-ARRAY['race','inCar','capturedAt'])::text) scope_text,
    dense_rank() OVER (ORDER BY device_id,min(kind),min((proof-ARRAY['race','inCar','capturedAt'])::text),min(policy_version)) grp
  FROM src WHERE binding IS NOT NULL AND nullif(trim(session_key),'') IS NOT NULL
  GROUP BY device_id,session_key,block
  HAVING count(DISTINCT (kind,proof-ARRAY['capturedAt','inCar'],endurance_event_id,endurance_team_id))=1
  AND count(*)=count(DISTINCT frame_sequence) AND count(*)=count(nullif(trim(driver_name),'')) AND count(DISTINCT driver_name)=1
-), batches AS (
- SELECT q.*,dense_rank() OVER (ORDER BY q.grp, identity_check.driver_uuid) scoped,dense_rank() OVER (ORDER BY device_id,sid) session_num FROM qualified q
+), latest AS MATERIALIZED (SELECT device_id,max(received_at) latest_at FROM base GROUP BY device_id), batches AS (
+ SELECT q.*,latest_at,identity_check.driver_uuid,dense_rank() OVER (ORDER BY q.grp, identity_check.driver_uuid) scoped,dense_rank() OVER (ORDER BY device_id,sid) session_num FROM qualified q JOIN latest USING(device_id)
  CROSS JOIN LATERAL (SELECT min(current_driver_id::text) driver_uuid FROM public.simhub_lap_summaries l
  WHERE l.device_id=q.device_id::text AND l.transport_session_id=q.session_key AND l.delivered_session_id=q.session_key
  AND l.observed_session_id=q.sid AND l.current_driver_name=q.driver_name
  AND l.started_at>=q.first_at-interval '15 seconds' AND l.ended_at<=q.last_at+interval '15 seconds'
  HAVING count(DISTINCT current_driver_id)=1) identity_check
 )
+\if :{?tyre_worker}
+SELECT json_build_object('group',encode(sha256(convert_to(jsonb_build_array(device_id,scope_text,policy_rev,extract(epoch FROM policy_since),driver_uuid)::text,'UTF8')),'hex'),
+ 'kind',kind,'session',encode(sha256(convert_to(jsonb_build_array(device_id,sid)::text,'UTF8')),'hex'),
+ 'current',last_at=latest_at,
+\else
 SELECT json_build_object('group',b.scoped,'kind',b.kind,'session',b.session_num::text,
+\endif
  'frames',(SELECT json_agg(json_build_object('seq',s.frame_sequence,'at',floor(extract(epoch FROM (s.proof->>'capturedAt')::timestamptz)*1000),
  'measured',floor(extract(epoch FROM s.observed_at)*1000),'lap',s.lap,'pit',s.on_pit_road,'fuel',s.fuel_litres,
  'sets',ARRAY[s.set_fl,s.set_fr,s.set_rl,s.set_rr],'wear',ARRAY[s.wear_fl,s.wear_fr,s.wear_rl,s.wear_rr],
@@ -56,4 +65,7 @@ SELECT json_build_object('group',b.scoped,'kind',b.kind,'session',b.session_num:
  FROM public.simhub_lap_summaries l WHERE l.device_id=b.device_id::text AND l.transport_session_id=b.session_key AND l.delivered_session_id=b.session_key
  AND l.observed_session_id=b.sid AND l.started_at>=b.first_at-interval '15 seconds' AND l.ended_at<=b.last_at+interval '15 seconds'))
 FROM batches b;
+\if :{?tyre_worker}
+SELECT json_build_object('completeAt',floor(extract(epoch FROM clock_timestamp())*1000));
+\endif
 ROLLBACK;
