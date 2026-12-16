@@ -16,11 +16,14 @@ export function pitLossScope(viewer: string | undefined, owner: unknown, frame: 
   const driver = text(frame?.identity?.currentDriverId);
   const trackId = frame?.identity?.trackId;
   const transport = text(frame?.transportSessionId);
+  const observed = frame?.session?.observedSessionId;
   if (!viewer || viewer !== owner || !key || !transport || !car || !driver ||
+      frame?.session?.isInCar !== true || typeof observed !== "string" ||
+      !/^sim-(sub|event|uid)[1-9][0-9]{0,18}-s[0-9]{1,4}$/.test(observed) ||
       text(frame?.session?.sessionType).toLowerCase() !== "race" ||
       typeof trackId !== "number" || !Number.isInteger(trackId) || trackId < 1 || trackId > 2147483647) return null;
   return { owner: viewer, car, driver, trackId,
-    context: JSON.stringify([key, transport, frame?.session?.observedSessionId, frame?.identity?.trackConfig]) };
+    context: JSON.stringify([key, transport, observed, frame?.identity?.trackConfig]) };
 }
 
 export interface LearnedPitLoss {

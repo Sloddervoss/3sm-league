@@ -15,6 +15,7 @@ import { OwnCarPanel } from "./OwnCarPanel";
 import { DecisionBand } from "./DecisionBand";
 import { usePitwallStrategy } from "./usePitwallStrategy";
 import { PitStrategyBlock } from "./PitStrategyBlock";
+import { PitPoolingToggle } from "./PitPoolingToggle";
 import { pitLossScope } from "./strategy/learnedPitLoss";
 import { FuelPanel } from "./FuelPanel";
 import { PitSectorClockLine } from "./PitSectorClockLine";
@@ -239,6 +240,7 @@ export const PitwallTab = ({ event }: Props) => {
         ]}
         actions={
           <>
+            {!isDemo && user?.id && <PitPoolingToggle key={user.id} viewer={user.id} />}
             {!isDemo && (
               <button
                 type="button"
