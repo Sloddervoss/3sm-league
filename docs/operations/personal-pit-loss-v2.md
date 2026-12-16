@@ -1,0 +1,18 @@
+# Persoonlijk pitverlies v2 — servercontract
+
+`20261216143500_personal_pit_loss_v2.sql` onder `supabase/migrations/` voegt een privé-tabel en een AFTER-trigger op `public.simhub_telemetry_latest` toe. Geen backfill, nieuwe ingest-aanroep, model of koppeling aan advies. V1 blijft apart: zijn rijen missen de vereiste lay-out- en racesleutel. De gelijknamige rollback onder `supabase/rollbacks/` verwijdert de v2-functies, trigger en **alleen de v2-historie**.
+
+## Invoer voor de test
+
+`node --test supabase/tests/personal-pit-loss-v2.test.mjs` gebruikt uitsluitend PGlite in geheugen. Optioneel: `PIT_VISITS_JSON=/pad/naar/bezoeken.json node --test supabase/tests/personal-pit-loss-v2.test.mjs`. Het bestand bevat de JSON-array uit het **geparseerde** `pitVisits`-veld, niet de hele envelop. Gebruik een of meer geaccepteerde bezoeken met minstens één geldige stretch. De test hergebruikt de ongewijzigde array in drie aparte testraces; dit bewijst de koppeling, niet drie echte metingen.
+
+- De latest-rij levert `device_id`, `owner_user_id`, `received_at` en dezelfde `sequence`, `session_id`, `current_driver_id`, `car_id` als het genormaliseerde frame. Het apparaat moet bij deze eigenaar horen en mag niet ingetrokken of verlopen zijn.
+- `v3_normalized`: `protocolVersion: 3`, door Edge gezette `observationPolicyRequested: true`, `sequence`, niet-lege `transportSessionId`, `identity.currentDriverId` en `identity.carId` (tekst), `identity.trackId` (positieve JSON-integer t/m 2147483647), `session.sessionType: Race`, `session.isInCar: true` en sterke `session.observedSessionId` volgens `BuildObservedSessionId`: `sim-`, `sub`/`event`/`uid`, positief nummer, `-s` en sessienummer. `trackConfig` is geen sleutel. De trigger ziet de genormaliseerde identiteit na de bestaande pace-verwerking, niet de ruwe SDK-waarden.
+- `pitVisits` (1–50): numerieke `entryPct` en `exitPct` (0–1, verschillende punten; 1 = 0), `laneSeconds` (3–300), `standingSeconds` (0–180, kleiner dan lane), `stretchSeconds` (null/afwezig of positief en kleiner dan lane), `jumped: false`, `skipped` null/afwezig. Alleen de connector kan de onderliggende groene passages verifiëren. Zonder bezoek-ID geldt binnen één eigenaar/rijder/auto/trackId/race dezelfde combinatie van pitpunten en lane-tijd als retry, ook na opnieuw verbinden.
+- `runtime_settings.capture_enabled` en `observation_enabled`, plus `account_policy.capture_enabled`, `personal_fit_enabled` en `serving_enabled` zijn vereist. Lezen controleert opnieuw apparaat, beleid, versie, `updated_at` en `retention_source_days`. Bij nieuwe opname wordt per sleutel opgeruimd tot maximaal 50 recente bezoeken. Verlopen rijen van inactieve sleutels worden niet geserveerd; er is geen nieuwe periodieke opruimtaak. Bij lockconflict mag de optionele opname vervallen.
+
+## Lezen
+
+Alleen `authenticated` kan `public.pitwall_pit_loss_learned_v2(p_car text,p_track_id integer,p_driver text)` uitvoeren, uitsluitend voor `auth.uid()`. `source`: `unauthenticated`, `missing_context`, `none`, `insufficient` of `personal`. `samples` telt de grootste groep gepaarde bezoeken met onderling maximaal 0,01 ronde verschil per pitpunt, ook over start/finish. Bij gelijke grootte wint de recentste groep.
+
+`lastLaneSeconds` en `lastStandingSeconds` horen bij het laatste geldige bruto bezoek. Vanaf drie gepaarde bezoeken zijn `laneSeconds`, `standingSeconds`, `stretchSeconds` en `lossSeconds` medianen van de groep. Netto is de mediaan van **lane − stretch per bezoek**; stilstand zit al in lane. `lastLossSeconds` verschijnt alleen als het laatste bezoek zelf tot die groep behoort. Onbekende tijden zijn JSON-null.
