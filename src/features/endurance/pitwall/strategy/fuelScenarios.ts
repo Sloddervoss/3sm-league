@@ -73,7 +73,7 @@ const leeg = (reason: string, reserveLaps = DEFAULT_RESERVE_LAPS): FuelScenarios
  */
 const floor3 = (value: number) => Math.floor(value * 1000) / 1000;
 
-export function fuelScenarios(input: FuelScenarioInput): FuelScenarios {
+export function fuelScenarios(input: FuelScenarioInput, english = false): FuelScenarios {
   const { fuelLitres, perLap, lapsRemaining } = input;
   const reserve = typeof input.reserveLaps === "number" && Number.isFinite(input.reserveLaps) && input.reserveLaps >= 0
     ? input.reserveLaps
@@ -100,16 +100,17 @@ export function fuelScenarios(input: FuelScenarioInput): FuelScenarios {
   const fits = surplus >= 0 ? true : pos(tank) ? Math.abs(surplus) <= tank : null;
 
   if (surplus < 0) {
-    const tekort = round2(Math.abs(surplus));
+    const tekort = -surplus < 0.1 ? "<0.1" : (-surplus).toFixed(1);
     return {
       targetPerLap,
-      surplusLitres: -tekort,
+      surplusLitres: surplus,
       extraLaps: 0,
       fuelPerExtraLap: Math.floor(perLap * 1000) / 1000,
       fitsInOneStop: fits,
       reserveLaps: reserve,
       verdict: "tekort",
-      reason: `${tekort.toFixed(1)} L tekort voor de finish bij ${perLap.toFixed(3)} L/ronde.`,
+      reason: english ? `${tekort} L short of the finish at ${perLap.toFixed(3)} L/lap.`
+        : `${tekort} L tekort voor de finish bij ${perLap.toFixed(3)} L/ronde.`,
     };
   }
 
@@ -122,7 +123,8 @@ export function fuelScenarios(input: FuelScenarioInput): FuelScenarios {
       fitsInOneStop: fits,
       reserveLaps: reserve,
       verdict: "extra_ronde",
-      reason: `Brandstof voor ${extra} ${extra === 1 ? "ronde" : "rondes"} voorbij de finish; ${round2(surplus).toFixed(1)} L over.`,
+      reason: english ? `Fuel for ${extra} extra ${extra === 1 ? "lap" : "laps"} after the finish; ${round2(surplus).toFixed(1)} L left.`
+        : `Brandstof voor ${extra} ${extra === 1 ? "ronde" : "rondes"} voorbij de finish; ${round2(surplus).toFixed(1)} L over.`,
     };
   }
 
@@ -134,7 +136,8 @@ export function fuelScenarios(input: FuelScenarioInput): FuelScenarios {
     fitsInOneStop: fits,
     reserveLaps: reserve,
     verdict: "op_schema",
-    reason: `Net voldoende: ${round2(surplus).toFixed(1)} L over, geen hele ronde extra.`,
+    reason: english ? `Just enough: ${round2(surplus).toFixed(1)} L left, no full extra lap.`
+      : `Net voldoende: ${round2(surplus).toFixed(1)} L over, geen hele ronde extra.`,
   };
 }
 type FuelScope = Record<"car" | "layout" | "driver" | "conditions", string>;

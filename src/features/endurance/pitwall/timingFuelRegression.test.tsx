@@ -1,5 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
+import { LanguageContext } from "@/i18n/languageContextCore";
+import { buildStrategySnapshot } from "./strategy/snapshot";
 import { RaceTelemetryStrip } from "./RaceTelemetryStrip";
 import { deriveStandings, renderGap } from "./standings";
 import { devicePosition, deviceStrategyRow } from "./devicePitwallAdapters";
@@ -34,6 +36,42 @@ it("keeps direct position authoritative and does not mix conflicting ranks", () 
   expect(table.classPosition).toBeNull();
   expect(table.ahead).toBeNull();
   expect(table.rows.find(row => row.isPlayer)?.position).toBe(1);
+});
+
+it("does not assign P1 twice or reverse a gap when the player moves to P1", () => {
+  const table = deriveStandings({ position: { position: 1 }, opponents: [...opponents, { id: "first", position: 1 }] });
+  expect(table.rows.filter(r => r.position === 1).map(r => r.id)).toEqual([player.id]);
+  expect(table.behind).toBeNull();
+  expect(table.rows.find(r => r.id === "ahead")?.gapToPlayerSeconds).toBeNull();
+});
+
+it("withholds both neighbours when a direct rank contradicts the player row", () => {
+  const table = deriveStandings({ position: { position: 4 }, opponents: [...opponents, { id: "back", position: 5 }] });
+  expect(table).toMatchObject({ ahead: null, behind: null });
+});
+
+it("guards a class-only conflict without clearing another class leader", () => {
+  const table = deriveStandings({ position: { position: 3, classPosition: 1 }, opponents: [
+    { ...player, carClass: "GT" }, { ...opponents[1], carClass: "GT", classPosition: 1 },
+    { id: "other", carClass: "Proto", position: 1, classPosition: 1 },
+  ] });
+  expect(table.rows.filter(r => r.classPosition === 1).map(r => r.id)).toEqual([player.id, "other"]);
+  expect(table.ahead).toBeNull();
+});
+
+const first = { ...player, position: 1, classPosition: 1 };
+it.each([
+  { opponents: [{ ...first, connected: false }] },
+  { opponents: [first, { ...player, id: "duplicate" }] },
+  { opponents: [first], position: { position: 3 } },
+  { opponents, position: { position: 1 } },
+  { opponents: [first, { id: "rival", position: 1, lap: 12 }] },
+])("uses only an upper bound without a reliable leader: %#", frame => {
+  const capturedAt = "2026-12-01T10:00:00Z";
+  const input = buildStrategySnapshot({ strategy: null, plannedLaps: 30, nowMs: Date.parse(capturedAt),
+    v3: { ...frame, capturedAt, timing: { completedLaps: 10 }, track: { lapDistancePct: 0.2 } } });
+  expect(advise(input).finish?.reasonCode).toBe("no_leader");
+  expect(input).toMatchObject({ leaderLapsCompleted: null, leaderLapDistancePct: null });
 });
 
 it.each([[{ ...player, connected: false }], [player, { ...player, id: "other" }]])(
@@ -74,6 +112,21 @@ it("does not show a zero-litre deficit on an exact reserve boundary", () => {
   expect(fuelScenarios({ ...input, fuelLitres: 12.099999 }).targetPerLap).toBe(2.199);
   expect(fuelScenarios({ ...input, fuelLitres: 12.099999 }).verdict).toBe("tekort");
   expect(fuelScenarios({ ...input, lapsRemaining: 4 }).extraLaps).toBe(1);
+});
+
+it("preserves a real microlitre deficit", () => {
+  const scenario = fuelScenarios({ fuelLitres: 12.099999, perLap: 2.2, lapsRemaining: 5, reserveLaps: 0.5 });
+  expect(scenario.surplusLitres).toBe(-0.000001);
+  expect(scenario.reason).toContain("<0.1 L tekort");
+});
+
+it.each([["nl", "<0.1 L tekort"], ["en", "<0.1 L short"]] as const)("shows a sub-tenth deficit in %s", (language, text) => {
+  const fuelLitres = 12.099999;
+  const { container } = render(<LanguageContext.Provider value={{ language, setLanguage: () => {}, toggleLanguage: () => {}, t: x => x }}>
+    <FuelPanel strategy={deviceStrategyRow({ fuel: { fuelLitres } })}
+      advice={advise({ ...snapshot, fuelLitres, plannedLaps: 15, reserveLaps: 0.5 })} />
+  </LanguageContext.Provider>);
+  expect(container.querySelector("[data-pitwall-fuel-scenarios]")).toHaveTextContent(text);
 });
 
 it("does not round a more precise learned rate down to a boundary", () => {

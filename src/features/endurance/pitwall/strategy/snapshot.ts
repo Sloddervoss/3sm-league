@@ -1,6 +1,7 @@
 import { parseStopEvidence } from "../../../../../supabase/functions/_shared/stopEvidence";
 import { allowedFuel, qualifyPassage } from "./pitPassage";
 import { averageLapSecondsFromLaps } from "./fuelToFinish";
+import { ownPosition } from "../standings";
 import type { PitwallStrategyRow, V3Normalized } from "../pitwallHelpers";
 import type { TyreSample } from "./tyreWear";
 import type { TyreEstimate } from "./tyreGrade";
@@ -87,12 +88,12 @@ export function buildStrategySnapshot(input: SnapshotInput): StrategySnapshot {
    * persoonlijk leermodel: wat de bron niet zegt, blijft null.
    */
   const tegenstanders = Array.isArray(v3?.opponents) ? v3.opponents : [];
-  const leiderRij =
-    tegenstanders.find((rij) => rij.position === 1 && rij.connected !== false) ?? null;
-  const eigenPositie =
-    firstNumber(v3?.position?.position) ??
-    firstNumber(tegenstanders.find((rij) => rij.isPlayer)?.position);
-  const leiderIsSpeler = leiderRij == null ? eigenPositie === 1 : leiderRij.isPlayer === true;
+  const { overallPosition, conflict, player } = ownPosition(v3);
+  const leiders = tegenstanders.filter(rij => rij.position === 1 && rij.connected !== false);
+  const leiderIsSpeler = !conflict && overallPosition === 1 &&
+    (leiders.length === 0 || (leiders.length === 1 && leiders[0] === player));
+  const leiderRij = leiders.length === 1 && !leiders[0].isPlayer && overallPosition !== 1
+    ? leiders[0] : null;
 
   const leaderLapsCompleted = leiderIsSpeler
     ? lapsCompleted
