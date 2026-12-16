@@ -45,12 +45,13 @@ describe("pit visits stay optional but the four measurements are mandatory", () 
     const visits = Array.isArray(raw) ? raw : raw.pitVisits;
     expect(Array.isArray(visits) && visits.length > 0).toBe(true);
     const base = envelope();
-    const dto = snapshotDto(parseTelemetryV3Envelope({ ...base,
+    const frame = source ? raw : { ...base,
       identity: { ...base.identity, trackId: 249, trackConfig: null, currentDriverId: "123", carId: "42" },
-      session: { ...base.session, observedSessionId: "race-qa", sessionType: "Race" }, pitVisits: visits,
-    }));
-    expect(dto.identity).toMatchObject({ trackId: 249, currentDriverId: "123", carId: "42" });
-    expect(dto.session).toMatchObject({ observedSessionId: "race-qa", sessionType: "Race" });
+      session: { ...base.session, observedSessionId: "sim-sub12345-s2", sessionType: "Race" }, pitVisits: visits,
+    };
+    const dto = snapshotDto(parseTelemetryV3Envelope(frame));
+    expect(dto.identity).toMatchObject({ trackId: frame.identity.trackId, currentDriverId: frame.identity.currentDriverId, carId: frame.identity.carId });
+    expect(dto.session).toMatchObject({ observedSessionId: "sim-sub12345-s2", sessionType: "Race", isInCar: true });
     expect(dto.pitVisits).toMatchObject(visits);
     expect(visits.some((v: {stretchSeconds?: number}) => Number(v.stretchSeconds) > 0)).toBe(true);
     if (output) writeFileSync(output, JSON.stringify(dto.pitVisits), { flag: "wx", mode: 0o600 });
