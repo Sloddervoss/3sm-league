@@ -1,4 +1,4 @@
-import { estimateFuelPerLap, median, madSigma } from "./fuelModel";
+import { estimateFuelPerLap, median, madSigma, exactMicrolitres, fuelBalance, lapsOnFuel } from "./fuelModel";
 /**
  * Vier brandstofschattingen naast elkaar, zoals iRacing's eigen fuel-calculator
  * ze toont: een schatting, het gemiddelde van de laatste vijf, en het hoogste en
@@ -58,8 +58,6 @@ const MAX_PLAUSIBLE = 15;
 const bruikbaar = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= MIN_PLAUSIBLE && value <= MAX_PLAUSIBLE;
 
-const round2 = (value: number) => Math.round(value * 100) / 100;
-
 /** Geldige verbruiksmetingen, nieuwste eerst, met hun rondenummer. */
 export function usableFuelSamples(samples: ReadonlyArray<FuelSample> | null | undefined): Array<{ lap: number; used: number }> {
   if (!Array.isArray(samples)) return [];
@@ -76,8 +74,14 @@ export function usableFuelSamples(samples: ReadonlyArray<FuelSample> | null | un
     .sort((a,b) => b.lap-a.lap);
 }
 
-const gemiddelde = (waarden: number[]): number | null =>
-  waarden.length === 0 ? null : round2(waarden.reduce((som, w) => som + w, 0) / waarden.length);
+function gemiddelde(waarden: number[]): number | null {
+  if (!waarden.length) return null;
+  const units = waarden.map(exactMicrolitres);
+  if (units.every((n): n is number => n != null)) {
+    return units.reduce((sum, n) => sum + n, 0) / (waarden.length * 1_000_000);
+  }
+  return waarden.reduce((sum, n) => sum + n, 0) / waarden.length;
+}
 
 export function fuelVariants(input: FuelVariantInput): FuelVariant[] {
   const bruikbaarSamples = usableFuelSamples(input.samples);
@@ -93,13 +97,13 @@ export function fuelVariants(input: FuelVariantInput): FuelVariant[] {
 
   const maak = (key: FuelVariantKey, label: string, perLap: number | null, samples: number): FuelVariant => {
     const bruikbaarPerLap = typeof perLap === "number" && Number.isFinite(perLap) && perLap > 0 ? perLap : null;
-    const lapsLeft = bruikbaarPerLap != null && fuel != null ? Math.floor(fuel / bruikbaarPerLap) : null;
+    const lapsLeft = bruikbaarPerLap != null && fuel != null ? lapsOnFuel(fuel, bruikbaarPerLap, 0) : null;
     let toAdd: number | null = null;
     if (bruikbaarPerLap != null && fuel != null && afstand != null) {
       // Naar boven afronden: een halve liter tekort is nog steeds te weinig.
-      toAdd = Math.max(0, Math.ceil((afstand * bruikbaarPerLap - fuel) * 10) / 10);
+      toAdd = fuelBalance(fuel, bruikbaarPerLap, afstand).toAdd;
     }
-    return { key, label, perLap: bruikbaarPerLap != null ? round2(bruikbaarPerLap) : null, lapsLeft, toAddLitres: toAdd, samples };
+    return { key, label, perLap: bruikbaarPerLap, lapsLeft, toAddLitres: toAdd, samples };
   };
 
   const est = typeof input.estPerLap === "number" && Number.isFinite(input.estPerLap) && input.estPerLap > 0 ? input.estPerLap : null;

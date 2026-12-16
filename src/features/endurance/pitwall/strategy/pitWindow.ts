@@ -1,3 +1,4 @@
+import { lapsOnFuel } from "./fuelModel";
 import type { PitWindow } from "./types";
 
 /**
@@ -41,7 +42,7 @@ export function stintCapacityLaps(
 ): number | null {
   if (capacityLitres == null || !Number.isFinite(capacityLitres) || capacityLitres <= 0) return null;
   if (fuelPerLap == null || !Number.isFinite(fuelPerLap) || fuelPerLap <= 0) return null;
-  return Math.floor(capacityLitres / fuelPerLap);
+  return lapsOnFuel(capacityLitres, fuelPerLap, 0);
 }
 
 export function computePitWindow(input: PitWindowInput): PitWindow | null {

@@ -7,9 +7,10 @@ import { fetchPitwallData, fetchPersonalFuelLearning } from "../repository/pitwa
 import { resolveFuelLearning } from "./learning/fuelServing";
 import type {
   PitwallStrategyRow, PitwallTimelineEvent, TeamOption,
-  PitwallPositionData, PitwallPaceData, PitwallRaceClock,
+  PitwallPaceData, PitwallRaceClock,
   V3Normalized, PitwallPlannedStint, V3Opponent,
 } from "./pitwallHelpers";
+import { extractPosition } from "./standings";
 import { extractRaceClock } from "./pitwallHelpers";
 import type { PitwallContext } from "./pitwallHelpers";
 import { OpponentHistory } from "./opponentHistory";
@@ -86,18 +87,6 @@ interface PitwallRpcResponse {
   access: "staff" | "team_member";
 }
 
-
-/** Extract PitwallPositionData from V3 normalized telemetry */
-function extractPosition(v3?: V3Normalized | null): PitwallPositionData | null {
-  if (!v3?.position) return null;
-  const p = v3.position;
-  if (p.position == null && p.classPosition == null && p.gapToLeaderSeconds == null) return null;
-  return {
-    overallPosition: p.position ?? null,
-    classPosition: p.classPosition ?? null,
-    gapToLeaderSeconds: p.gapToLeaderSeconds ?? null,
-  };
-}
 
 /** Extract PitwallPaceData from V3 normalized telemetry */
 function extractPace(v3?: V3Normalized | null): PitwallPaceData | null {

@@ -100,6 +100,30 @@ export function estimateFuelPerLap(
   };
 }
 
+const scale = 1_000_000;
+
+export function exactMicrolitres(litres: number): number | null {
+  const units = Math.round(litres * scale);
+  return Number.isSafeInteger(units) && units / scale === litres ? units : null;
+}
+
+/** Use integer microlitres only when both inputs round-trip exactly. Never
+ * round a learned upper bound down or grant a tolerance on the reserve. */
+export function fuelBalance(fuel: number, rate: number, laps: number) {
+  const volume = exactMicrolitres(fuel);
+  const burn = exactMicrolitres(rate);
+  const required = burn == null ? null : burn * laps;
+  if (volume != null && burn != null && required != null &&
+      Number.isSafeInteger(laps * 2) && Number.isSafeInteger(required * 2)) {
+    const left = volume - required;
+    return { surplus: left / scale, wholeLaps: Math.max(0, Math.floor(left / burn)),
+      toAdd: Math.max(0, Math.ceil(-left / (scale / 10)) / 10) };
+  }
+  const surplus = fuel - rate * laps;
+  return { surplus, wholeLaps: Math.max(0, Math.floor(fuel / rate - laps)),
+    toAdd: Math.max(0, Math.ceil(-surplus * 10) / 10) };
+}
+
 /** Hoeveel hele rondes de huidige tank nog meegaat, na aftrek van de reserve. */
 export function lapsOnFuel(
   fuelLitres: number | null,
@@ -107,8 +131,7 @@ export function lapsOnFuel(
   reserveLaps = 0.5,
 ): number | null {
   if (fuelLitres == null || perLap == null || perLap <= 0) return null;
-  const rondes = fuelLitres / perLap - reserveLaps;
-  return Math.max(0, Math.floor(rondes));
+  return fuelBalance(fuelLitres, perLap, reserveLaps).wholeLaps;
 }
 
 /** Liters die nodig zijn om een aantal rondes te rijden. */

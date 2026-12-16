@@ -46,10 +46,26 @@ const classKey = (o: V3Opponent): string =>
 const classPositionKey = (o: V3Opponent): number =>
   typeof o.classPosition === "number" ? o.classPosition : positionKey(o);
 
-const fallbackOwnPosition = (rows: V3Opponent[]): number | null => {
-  const player = rows.find((o) => o.isPlayer);
-  return typeof player?.position === "number" ? player.position : null;
-};
+/** Never combine ranks from conflicting snapshots or multiple player rows. */
+export function ownPosition(v3?: V3Normalized | null) {
+  const direct = v3?.position;
+  const players = v3?.opponents?.filter(row => row.isPlayer) ?? [];
+  const player = players.length === 1 && players[0].connected !== false ? players[0] : null;
+  const conflict = (direct?.position != null && player?.position != null && direct.position !== player.position)
+    || (direct?.classPosition != null && player?.classPosition != null && direct.classPosition !== player.classPosition);
+  return {
+    overallPosition: direct?.position ?? (conflict ? null : player?.position ?? null),
+    classPosition: direct?.classPosition ?? (conflict ? null : player?.classPosition ?? null),
+    gapToLeaderSeconds: direct?.gapToLeaderSeconds ?? null,
+    player,
+  };
+}
+
+export function extractPosition(v3?: V3Normalized | null) {
+  const { overallPosition, classPosition, gapToLeaderSeconds } = ownPosition(v3);
+  return overallPosition == null && classPosition == null && gapToLeaderSeconds == null
+    ? null : { overallPosition, classPosition, gapToLeaderSeconds };
+}
 
 /** Derive standings from the current V3 snapshot. Bound ≤ opponent cap + player.
  *  Optional `trends`: opponent-id → closingRatePerLap (from bounded OpponentHistory). */
@@ -76,7 +92,9 @@ export function deriveStandings(
   const opponents = v3?.opponents ?? [];
   const noData = !Array.isArray(v3?.opponents) || opponents.length === 0;
 
-  const rows = [...opponents]
+  const { overallPosition: ownOverall, classPosition: ownClass, player } = ownPosition(v3);
+  const rows = opponents.map(row => row === player
+    ? { ...row, position: ownOverall, classPosition: ownClass } : row)
     .sort((a, b) => {
       // Eerst per klasse, anders lopen GT3 en de andere klasses door elkaar.
       const cls = classKey(a).localeCompare(classKey(b));
@@ -103,12 +121,7 @@ export function deriveStandings(
       };
     });
 
-  // Own overall/class position: prefer own v3.position; fallback to player row in snapshot.
-  const ownOverall = v3?.position?.position ?? fallbackOwnPosition(rows);
-  const ownClass = v3?.position?.classPosition ?? null;
-
-  // Direct ahead = lowest position strictly < ownOverall among active rows.
-  // Direct behind = highest position strictly > ownOverall among active rows.
+  // Nearest active neighbours by overall rank, independent of the class sort.
   let ahead: V3Opponent | null = null;
   let behind: V3Opponent | null = null;
   if (typeof ownOverall === "number") {

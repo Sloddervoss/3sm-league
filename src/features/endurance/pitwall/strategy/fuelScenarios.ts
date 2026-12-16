@@ -1,3 +1,4 @@
+import { exactMicrolitres, fuelBalance } from "./fuelModel";
 import { MAX_PIT_LANE_SECONDS } from "./pitStops";
 import { resolveFinishHorizon, type FinishHorizonInput } from "./finish";
 
@@ -90,19 +91,18 @@ export function fuelScenarios(input: FuelScenarioInput): FuelScenarios {
   }
 
   const metReserve = lapsRemaining + reserve;
-  const nodig = metReserve * perLap;
-  const surplus = fuelLitres - nodig;
-  const target = fuelLitres / metReserve;
-  // Rondes die de tank nog meegaat, min de afstand die je toch al moet: alleen
-  // hele rondes tellen, en nooit negatief.
-  const extra = Math.max(0, Math.floor(fuelLitres / perLap - metReserve));
+  const { surplus, wholeLaps: extra } = fuelBalance(fuelLitres, perLap, metReserve);
+  const volume = exactMicrolitres(fuelLitres);
+  const targetPerLap = volume != null && Number.isSafeInteger(metReserve * 2)
+    ? Math.floor(volume / (metReserve * 1000)) / 1000
+    : floor3(fuelLitres / metReserve);
   const tank = input.tankCapacityLitres;
   const fits = surplus >= 0 ? true : pos(tank) ? Math.abs(surplus) <= tank : null;
 
   if (surplus < 0) {
     const tekort = round2(Math.abs(surplus));
     return {
-      targetPerLap: floor3(Math.max(0, target)),
+      targetPerLap,
       surplusLitres: -tekort,
       extraLaps: 0,
       fuelPerExtraLap: Math.floor(perLap * 1000) / 1000,
@@ -115,7 +115,7 @@ export function fuelScenarios(input: FuelScenarioInput): FuelScenarios {
 
   if (extra >= 1) {
     return {
-      targetPerLap: floor3(Math.max(0, target)),
+      targetPerLap,
       surplusLitres: round2(surplus),
       extraLaps: extra,
       fuelPerExtraLap: Math.floor(perLap * 1000) / 1000,
@@ -127,7 +127,7 @@ export function fuelScenarios(input: FuelScenarioInput): FuelScenarios {
   }
 
   return {
-    targetPerLap: floor3(Math.max(0, target)),
+    targetPerLap,
     surplusLitres: round2(surplus),
     extraLaps: 0,
     fuelPerExtraLap: Math.floor(perLap * 1000) / 1000,
