@@ -415,12 +415,10 @@ namespace ThreeSM.EnduranceConnector
                     points.RemoveAt(points.Count - 1);
                 points.Add(new Point(position, time));
             }
-            // Een sentinel mag een eerder gemelde tijd niet wissen of verfrissen.
-            if (lastLap > 0 || !current.LastReported.HasValue)
-            {
-                current.LastReported = lastLap;
-                current.Fallback = fallback;
-            }
+            // Een sentinel mag geen referentie vormen of een geldige tijd wissen.
+            if (!(lastLap > 0) || double.IsInfinity(lastLap.Value)) return;
+            current.LastReported = lastLap;
+            current.Fallback = fallback;
 
             // SimHub kan LapValid standaard op true zetten. Bevestig daarom een
             // hele ronde met de gemelde rondetijd na de bronverversing, nooit
@@ -429,7 +427,7 @@ namespace ThreeSM.EnduranceConnector
             var prior = laps[laps.Count - 2];
             if (prior.Invalid || prior.Confirmed || prior.Points[0].Position != 0 || prior.Last.Position != 1) return;
             var sinceLine = time - prior.Last.Time;
-            if (sinceLine >= .25 && sinceLine <= 2 && lastLap > 0 && fallback == prior.Fallback
+            if (sinceLine >= .25 && sinceLine <= 2 && fallback == prior.Fallback
                 && prior.LastReported.HasValue && lastLap != prior.LastReported
                 && Math.Abs(prior.Last.Time - prior.Points[0].Time - lastLap.Value) <= .25)
                 prior.Confirmed = true;

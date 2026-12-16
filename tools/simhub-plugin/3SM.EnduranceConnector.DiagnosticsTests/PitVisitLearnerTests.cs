@@ -180,6 +180,11 @@ internal static class PitVisitLearnerTests
             c("pitvisit_tick/pit-name", Replay("pit-name").PitVisits == null, "naamwissel tijdens stop");
             c("pitvisit_tick/stale", Replay("frozen").PitVisits?[0].StretchSeconds == null, "oude tijd binnen tolerantie is geen bevestiging");
             c("pitvisit_tick/sentinel", Replay("sentinel").PitVisits?[0].StretchSeconds == null, "tijdelijk -1 maakt oude tijd niet nieuw");
+            var missing = Replay("full-sentinel").PitVisits?[0];
+            c("pitvisit_tick/full-sentinel", missing?.LaneSeconds == 50 && missing.StretchSeconds == null,
+                "oude tijd na een hele ronde -1 is geen bevestiging");
+            c("pitvisit_tick/cold-start", Replay("cold-start").PitVisits?[0].StretchSeconds == 16,
+                "na een ronde zonder referentie leveren latere verse tijden alsnog voldoende bewijs");
             c("pitvisit_tick/fallback", Replay("fallback").PitVisits?[0].StretchSeconds == 16, "verse SimHub-tijd bij afwezige SDK-tijd");
             c("pitvisit_tick/switch", Replay("switch").PitVisits?[0].StretchSeconds == null, "bronwisseling is geen verversing");
             c("pitvisit_tick/late", Replay("late").PitVisits?[0].StretchSeconds == null, "update buiten bevestigingsvenster");
@@ -221,6 +226,9 @@ internal static class PitVisitLearnerTests
             double Timing(int n) => (held || fault == "fast" ? 50 : fault == "outlier" && n == 1 ? 150 : 100) + n * .001;
             f.Timing.LastLapTimeSeconds = fault == "frozen" || fault == "sentinel" ? 100.1 : Timing(lap);
             if (fault == "sentinel" && position == .99) f.Timing.LastLapTimeSeconds = -1;
+            if (fault == "full-sentinel" && lap == 1) f.Timing.LastLapTimeSeconds = -1;
+            if (fault == "full-sentinel" && lap == 2) f.Timing.LastLapTimeSeconds = Timing(0);
+            if (fault == "cold-start" && lap == 0) f.Timing.LastLapTimeSeconds = -1;
             if (lap == 2 && ((fault == "delayed" && position < .02) || (fault == "late" && position < .03)))
                 f.Timing.LastLapTimeSeconds = Timing(1);
             if (fault == "no-time" && lap == 2) f.Timing.LastLapTimeSeconds = null;
@@ -244,8 +252,8 @@ internal static class PitVisitLearnerTests
                 problem == "no-flags" ? (uint?)null : problem == "yellow" ? 0x104u : problem == "caution" ? 0x4000u : 0x10000024u,
                 f.RaceState.Incidents, f.Timing.LastLapTimeSeconds);
         }
-        int laps = fault == "two" ? 3 : fault == "retention" ? 18 : 4;
-        int start = fault == "straight" ? 30 : 90;
+        int laps = fault == "two" ? 3 : fault == "retention" ? 18 : fault == "cold-start" ? 5 : 4;
+        int start = fault == "straight" || fault == "full-sentinel" ? 30 : 90;
         if (held)
         {
             laps = 5;
