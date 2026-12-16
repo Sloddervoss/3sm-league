@@ -1,10 +1,16 @@
 import { predict, score } from './estimator.mjs';
 
-const retention = 30 * 86400000;
+const maxDays = 30;
+const day = 86400000;
+// Legacy snapshots predate the account-specific field.
+export function predictionLimit(days = maxDays) {
+  if (!Number.isSafeInteger(days) || days < 1) throw new TypeError('Invalid prediction retention');
+  return Math.min(days,maxDays);
+}
 const epoch = n => Number.isSafeInteger(n) && n >= 0;
 const key = (row, time = row.start) => `${row.session}:${row.wheel}:${time}`;
 
-function indexGroup(scope, {samples, targets}) {
+function indexGroup(scope, {samples, targets, predictionDays}) {
   if (typeof scope !== 'string' || !/^(race|practice|offline testing):[a-f0-9]{64}$/.test(scope) ||
       !Array.isArray(samples) || !Array.isArray(targets)) throw new TypeError('Invalid snapshot scope');
   for (const rows of [samples, targets]) {
@@ -32,7 +38,7 @@ function indexGroup(scope, {samples, targets}) {
       open.set(sample.wheel, null);
     }
   }
-  return {samples, open, starts, ends};
+  return {samples, open, starts, ends, retention:predictionLimit(predictionDays)*day};
 }
 
 function outcome(group, prediction, now) {
@@ -54,9 +60,9 @@ function outcome(group, prediction, now) {
 export function* readForecasts(db, groups, sessions, now) {
   const indexed = new Map();
   for (const [scope, group] of groups) indexed.set(scope, indexGroup(scope, group));
-  for (const row of db.prepare('SELECT * FROM forecasts WHERE issuedAt > ? AND issuedAt <= ?').iterate(now-retention,now)) {
+  for (const row of db.prepare('SELECT * FROM forecasts WHERE issuedAt > ? AND issuedAt <= ?').iterate(now-maxDays*day,now)) {
     const group = indexed.get(row.scope);
-    if (!group || !sessions.get(row.scope)?.has(row.session)) continue;
+    if (!group || row.issuedAt <= now-group.retention || !sessions.get(row.scope)?.has(row.session)) continue;
     const result = outcome(group,row,now);
     const scored = result && row.error === result.error && row.baselineError === Math.abs(result.actual-row.baseline);
     yield {scope:row.scope, pair:scored ? [row.error,row.baselineError] : null};
@@ -82,7 +88,7 @@ export function runSnapshot(db, groups, now, skip, exclude) {
     // Read before inserting: this snapshot can never score a new prediction.
     for (const row of db.prepare('SELECT rowid, * FROM forecasts').all()) {
       const group = indexed.get(row.scope);
-      if (!group || row.issuedAt <= now - retention) {
+      if (!group || row.issuedAt <= now - group.retention) {
         counts.purged += remove.run(row.rowid).changes;
         continue;
       }
