@@ -232,6 +232,26 @@ internal static class MeasurementCoreTests
         var nothing = sampler.Close("test");
         Check("S33", nothing.Count == 0, "zonder metingen levert sluiten geen ronde op");
 
+        sampler = new TelemetrySampler();
+        for (var i = 0; i < 20; i++)
+        {
+            var point = Full(i * 0.5, 6, i, 45, 1, 0);
+            if (i % 2 == 0) point.FuelLitres = null;
+            if (i < 6) point.AirTempC = point.TrackTempC = null;
+            if (i % 2 == 0) point.LatAccelG = null;
+            else point.LongAccelG = null;
+            sampler.Offer(point);
+        }
+        sampler.Offer(Full(10, 7, 20, 44, 1, 0));
+        var sparse = sampler.Drain().Single();
+        Check("S34", !sparse.Complete && sparse.Coverage.Fuel.ValidDurationSeconds == 0
+            && sparse.FuelLevelIntegralLitreSeconds == null, "losse brandstofpunten vormen geen interval");
+        Check("S35", sparse.Coverage.Load.ValidDurationSeconds == 0,
+            "afwisselende assen vormen geen belastingsinterval");
+        Check("S36", sparse.Coverage.Temperature.MaxGapSeconds == 3
+            && sparse.Coverage.Temperature.ValidDurationSeconds == 6.5,
+            "de eerste drie seconden zonder temperatuur tellen als gat, niet als meting");
+
         return count;
     }
 }
