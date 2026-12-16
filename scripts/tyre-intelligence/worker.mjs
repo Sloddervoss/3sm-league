@@ -5,24 +5,27 @@ import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { collect } from './replay.mjs';
-import { runSnapshot } from './ledger.mjs';
+import { predictionLimit, runSnapshot } from './ledger.mjs';
 
 const digest = /^[0-9a-f]{64}$/;
 export function parseSnapshot(output, now) {
   const rows = output.trim().split('\n').map(line=>JSON.parse(line));
   const seal = rows.pop();
   if (!Number.isSafeInteger(seal?.completeAt) || !Number.isSafeInteger(now) || Math.abs(now-seal.completeAt)>5000) throw Error('Snapshot clock');
-  const active = new Map();
+  const active = new Map(), limits = new Map();
   for (const row of rows) {
     if (typeof row.group !== 'string' || typeof row.session !== 'string' || !digest.test(row.group) || !digest.test(row.session) || !Array.isArray(row.frames) || !row.frames.length || typeof row.current !== 'boolean') throw Error('Snapshot scope');
     const key = `${row.kind}:${row.group}`;
+    row.predictionDays = predictionLimit(row.predictionDays);
+    if (limits.has(key) && limits.get(key)!==row.predictionDays) throw Error('Conflicting prediction retention');
+    limits.set(key,row.predictionDays);
     if (row.current) active.set(key,active.has(key) ? null : row.session);
   }
-  return { rows, seal, active };
+  return { rows, seal, active, limits };
 }
 
 export function apply(db, output, now) {
-  const { rows, seal, active } = parseSnapshot(output, now);
+  const { rows, seal, active, limits } = parseSnapshot(output, now);
   const { groups, report } = collect(rows);
   // Entire snapshot: rejected wheel events and pre-estimator wheel samples.
   // Forecast decisions instead cover four slots per group's newest block.
@@ -38,6 +41,7 @@ export function apply(db, output, now) {
     for (const name of Object.keys(shortAnchorPairs)) shortAnchorPairs[name] += stats.shortAnchorPairs[name];
   }
   for (const [key,g] of groups) {
+    g.predictionDays = limits.get(key);
     diagnostics.wheelSamples += g.samples.length;
     for (const sample of g.samples) if (sample.trainOnly) diagnostics.trainOnlyWheelSamples++;
     g.skipped.forEach(skip);

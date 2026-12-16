@@ -6,12 +6,14 @@ WITH base AS MATERIALIZED (
    o.observed_at,o.lap,o.on_pit_road,o.fuel_litres,o.set_fl,o.set_fr,o.set_rl,o.set_rr,o.wear_fl,o.wear_fr,o.wear_rl,o.wear_rr,o.trigger,
    o.raw ? 'shadowRaceV1' race_proof,coalesce(o.raw->'shadowRaceV1', o.raw->'shadowSessionV2') proof,
    CASE WHEN o.raw ? 'shadowRaceV1' THEN 'race' ELSE o.raw#>>'{shadowSessionV2,kind}' END kind,
-   a.policy_version, greatest(a.created_at,a.updated_at) since, d.owner_user_id
+   a.policy_version, greatest(a.created_at,a.updated_at) since, d.owner_user_id,
+   least(30,a.retention_forecast_days) prediction_days
  FROM public.simhub_tyre_observations o
  JOIN public.simhub_devices d ON d.id=o.device_id AND d.revoked_at IS NULL AND (d.expires_at IS NULL OR d.expires_at>now())
  JOIN pitwall_learning.account_policy a ON a.owner_user_id=d.owner_user_id AND a.capture_enabled AND a.personal_fit_enabled
  JOIN pitwall_learning.runtime_settings r ON r.id=1 AND r.capture_enabled AND r.shadow_enabled AND r.worker_enabled
  WHERE o.received_at BETWEEN now()-interval '30 days' AND now()
+   AND o.received_at > now()-make_interval(days=>least(30,a.retention_source_days))
 ), marked AS (
  SELECT base.*,CASE WHEN (received_at>since AND proof->>'owner'=owner_user_id::text AND proof->'inCar'='true'::jsonb
     AND (kind='race' AND race_proof OR kind IN ('practice','offline testing') AND proof->'policyVersion'=to_jsonb(policy_version))
@@ -27,7 +29,7 @@ WITH base AS MATERIALIZED (
 ), qualified AS (
  SELECT device_id,session_key,block,min(proof->>'race') sid,min(proof->>'driver') driver,min(kind) kind,min(driver_name) driver_name,
    min(received_at) first_at,max(received_at) last_at,min(since) policy_since,min(policy_version) policy_rev,
-   min((proof-ARRAY['race','inCar','capturedAt'])::text) scope_text,
+   min(prediction_days) prediction_days,min((proof-ARRAY['race','inCar','capturedAt'])::text) scope_text,
    dense_rank() OVER (ORDER BY device_id,min(kind),min((proof-ARRAY['race','inCar','capturedAt'])::text),min(policy_version)) grp
  FROM src WHERE binding IS NOT NULL AND nullif(trim(session_key),'') IS NOT NULL
  GROUP BY device_id,session_key,block
@@ -44,7 +46,7 @@ WITH base AS MATERIALIZED (
 \if :{?tyre_worker}
 SELECT json_build_object('group',encode(sha256(convert_to(jsonb_build_array(device_id,scope_text,policy_rev,extract(epoch FROM policy_since),driver_uuid)::text,'UTF8')),'hex'),
  'kind',kind,'session',encode(sha256(convert_to(jsonb_build_array(device_id,sid)::text,'UTF8')),'hex'),
- 'current',last_at=latest_at,'car',scope_text::jsonb->'car','trackId',scope_text::jsonb->'track',
+ 'predictionDays',b.prediction_days,'current',last_at=latest_at,'car',scope_text::jsonb->'car','trackId',scope_text::jsonb->'track',
 \else
 SELECT json_build_object('group',b.scoped,'kind',b.kind,'session',b.session_num::text,
 \endif

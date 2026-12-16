@@ -4,7 +4,25 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { runSnapshot } from './ledger.mjs';
+import { readForecasts, runSnapshot } from './ledger.mjs';
+
+test('account expiry hides scores before purge and never extends the 30 day cap', t => {
+  const db = open(t), groups = snapshot();
+  groups.set(other, {...groups.get(scope), predictionDays:90});
+  const sessions = new Map([...groups.keys()].map(k => [k,new Set([target.session])]));
+  assert.deepEqual(runSnapshot(db,groups,now), counts(2));
+  groups.set(scope,{samples:[close],targets:[],predictionDays:2});
+  groups.set(other,{samples:[close],targets:[],predictionDays:90});
+  assert.deepEqual(runSnapshot(db,groups,close.availableAt), counts(0,2));
+  const read = time => [...readForecasts(db,groups,sessions,time)];
+  const expiry = now + 2*86400000;
+  assert.equal(read(expiry-1).length,2);
+  assert.deepEqual(read(expiry),[{scope:other,pair:[0.75,0.25]}]);
+  assert.equal(rows(db).length,2);
+  assert.deepEqual(runSnapshot(db,groups,expiry),counts(0,0,1));
+  assert.equal(rows(db)[0].scope,other);
+  assert.deepEqual(runSnapshot(db,groups,now+30*86400000),counts(0,0,1));
+});
 
 const now = 1700000000000;
 const scope = `offline testing:${'a'.repeat(64)}`;

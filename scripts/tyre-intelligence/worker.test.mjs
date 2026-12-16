@@ -49,6 +49,23 @@ test('synthetic complete operator snapshots: open, replay, later close and revok
   } finally {db.close();}
 });
 
+test('worker applies the account forecast limit even when the scope remains authorised', t=>{
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  const start=epoch+403000;
+  const rows=[session(1),session(2),session(3),session(4,true)].map(b=>({...b,predictionDays:1}));
+  const run=now=>apply(db,snapshot(rows,now),now);
+  assert.equal(run(start).issued,4);
+  assert.equal(run(start+86400000-1).purged,0);
+  assert.equal(run(start+86400000).purged,4);
+});
+
+test('reject malformed or conflicting retention in a sealed scope',()=>{
+  for(const predictionDays of [0,null,-1,1.5,'1',2]) {
+    assert.throws(()=>inspect([{...session(1),predictionDays:1},{...session(2),predictionDays}]),/retention/);
+  }
+});
+
 function inspect(rows,now=epoch+408000) {
   const db=new DatabaseSync(':memory:');
   try {return apply(db,snapshot(rows,now),now).diagnostics;}
