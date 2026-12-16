@@ -22,6 +22,7 @@ import { RolesRightsModule } from "@/features/control-room/roles/RolesRightsModu
 import { StewardingWorkspace } from "@/features/control-room/stewarding";
 import { CommunitySupportModule } from "@/features/control-room/support";
 import SimHubConnectorsModule from "@/features/control-room/connectors/SimHubConnectorsModule";
+import IntelligenceDashboard from "@/features/control-room/intelligence/IntelligenceDashboard";
 import {
   Activity,
   ArrowRight,
@@ -54,7 +55,7 @@ import {
   X,
 } from "lucide-react";
 
-type Workspace = "overview" | "race" | "season" | "community" | "support" | "intelligence" | "announcements" | "settings" | "connectors";
+type Workspace = "overview" | "race" | "season" | "community" | "support" | "intelligence" | "announcements" | "settings" | "connectors" | "telemetry";
 type Audience = "none" | "everyone" | "team";
 
 type AdminProfile = { user_id: string; display_name: string | null; iracing_name: string | null; iracing_id: string | number | null; irating: number | null; safety_rating: string | null };
@@ -67,6 +68,7 @@ const navigation: { id: Workspace; label: string; icon: typeof LayoutDashboard }
   { id: "race", label: "Resultaten", icon: Flag },
   { id: "season", label: "Races", icon: Trophy },
   { id: "connectors", label: "Connectors", icon: Cpu },
+  { id: "telemetry", label: "Intelligence", icon: Activity },
   { id: "community", label: "Community", icon: Users },
   { id: "support", label: "Community Support", icon: HandHeart },
   { id: "intelligence", label: "Track Intelligence", icon: BrainCircuit },
@@ -82,7 +84,7 @@ const importRows = [
 ];
 
 const AdminWorkspacePrototype = () => {
-  const [workspace, setWorkspace] = useState<Workspace>("overview");
+  const [selectedWorkspace, setWorkspace] = useState<Workspace>("overview");
   const [mobileOpen, setMobileOpen] = useState(false);
   const [importStep, setImportStep] = useState(1);
   const [activeAction, setActiveAction] = useState<ControlRoomActionId | null>(null);
@@ -99,6 +101,7 @@ const AdminWorkspacePrototype = () => {
   const [seasonAction, setSeasonAction] = useState<SeasonWorkspaceAction | null>(null);
   const [carLockLeagueId, setCarLockLeagueId] = useState<string | undefined>();
   const { user, isAdmin, isSuperAdmin, loading, rolesLoading } = useAuth();
+  const workspace = selectedWorkspace === "telemetry" && !isSuperAdmin ? "overview" : selectedWorkspace;
 
   const { data: profiles = [] } = useQuery({
     queryKey: ["workspace-prototype-profiles"],
@@ -205,7 +208,7 @@ const AdminWorkspacePrototype = () => {
   };
 
   const Sidebar = ({ mobile = false }: { mobile?: boolean }) => (
-    <nav className={mobile ? "space-y-1 p-4" : "flex h-full flex-col p-3"}>
+    <nav className={mobile ? "max-h-[calc(100dvh-4rem)] space-y-1 overflow-y-auto p-4" : "flex h-full flex-col overflow-y-auto p-3"}>
       {!mobile && (
         <div className="mb-8 flex items-center gap-3 px-3 pt-2">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-racing text-xs font-black text-white">3SM</div>
@@ -216,12 +219,14 @@ const AdminWorkspacePrototype = () => {
         </div>
       )}
       <div className="space-y-1">
-        {navigation.filter((item) => item.id !== "support" || isAdmin || isSuperAdmin).map((item) => {
+        {navigation.filter((item) => item.id !== "support" || isAdmin || isSuperAdmin)
+          .filter((item) => item.id !== "telemetry" || isSuperAdmin).map((item) => {
           const Icon = item.icon;
           const active = item.id === workspace;
           return (
             <button
               key={item.id}
+              aria-current={active ? "page" : undefined}
               onClick={() => openWorkspace(item.id)}
               className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-semibold transition-colors ${active ? "bg-orange-500/12 text-white ring-1 ring-orange-400/20" : "text-gray-400 hover:bg-white/[0.04] hover:text-white"}`}
             >
@@ -387,6 +392,7 @@ const AdminWorkspacePrototype = () => {
     race: <ResultImportWorkspace />,
     season: <SeasonRaceWorkspace onAction={openSeasonAction} />,
     connectors: <SimHubConnectorsModule />,
+    telemetry: isSuperAdmin ? <IntelligenceDashboard key={user?.id} /> : null,
     community: <CommunityModule />,
     support: <CommunitySupportModule />,
     intelligence: <TrackIntelligenceModule onAction={openTrackAction} />,
