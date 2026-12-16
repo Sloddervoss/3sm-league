@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseTelemetryV3Envelope } from "../../supabase/functions/_shared/simhub";
 import { snapshotDto } from "../../supabase/functions/_shared/simhubAggregates";
@@ -37,6 +37,24 @@ const envelope = () => ({
 });
 describe("pit visits stay optional but the four measurements are mandatory", () => {
   const row = { entryPct: 0.96, exitPct: 0.04, laneSeconds: 34, standingSeconds: 0 };
+  it("preserves measured race visits up to the SQL snapshot boundary", () => {
+    const source = process.env.PIT_VISIT_CSHARP;
+    const output = process.env.PIT_VISIT_PARSED;
+    if (output && !source) throw new Error("SQL fixture export requires C# input");
+    const raw = source ? JSON.parse(readFileSync(source, "utf8").replace(/^\uFEFF/, "")) : [{ ...row, stretchSeconds: 10 }];
+    const visits = Array.isArray(raw) ? raw : raw.pitVisits;
+    expect(Array.isArray(visits) && visits.length > 0).toBe(true);
+    const base = envelope();
+    const dto = snapshotDto(parseTelemetryV3Envelope({ ...base,
+      identity: { ...base.identity, trackId: 249, trackConfig: null, currentDriverId: "123", carId: "42" },
+      session: { ...base.session, observedSessionId: "race-qa", sessionType: "Race" }, pitVisits: visits,
+    }));
+    expect(dto.identity).toMatchObject({ trackId: 249, currentDriverId: "123", carId: "42" });
+    expect(dto.session).toMatchObject({ observedSessionId: "race-qa", sessionType: "Race" });
+    expect(dto.pitVisits).toMatchObject(visits);
+    expect(visits.some((v: {stretchSeconds?: number}) => Number(v.stretchSeconds) > 0)).toBe(true);
+    if (output) writeFileSync(output, JSON.stringify(dto.pitVisits), { flag: "wx", mode: 0o600 });
+  });
   it("keeps zero standing time and a wraparound", () => {
     expect(parseTelemetryV3Envelope({ ...envelope(), pitVisits: [row] }).pitVisits?.[0]).toMatchObject(row);
   });
