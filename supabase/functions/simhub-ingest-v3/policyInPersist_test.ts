@@ -410,6 +410,8 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
           assert(!(key in await send(kind, {}, { ...nord, trackId })), "inferred by name or adjacent ID");
         }
         assert(!(key in await send(kind, {}, nord, {}, { game: "Other" })), "inferred outside iRacing");
+        assert(!(key in await send(kind, {}, nord, {}, { game: "Other Simulation With A Long Game Name" })), "invalid game inferred as iRacing");
+        assert((key in await send(kind, {}, nord, {}, { game: "iRacing" })) === allowed, "explicit iRacing gate changed");
         assert(!(key in await send(kind, { observedSessionId: null }, nord)), "layout bypassed session gate");
       }
       assert(!("shadowSessionV2" in await send("Qualifying", {}, nord)), "layout bypassed session type");

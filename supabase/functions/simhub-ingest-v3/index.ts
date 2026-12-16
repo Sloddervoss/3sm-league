@@ -320,8 +320,11 @@ Deno.serve(async (request) => {
           const timing = tyreObservationTiming(tyres, context.normalized);
           const frame = context.normalized;
           // V3 defaults to iRacing. Only this layout ID is verified in public/tracks/layered/manifest.json.
+          // The parser also clears invalid game values; only default when absent.
+          const gameMissing = root.source == null || (typeof root.source === "object" &&
+            !Array.isArray(root.source) && !("game" in root.source));
           const layout = frame?.identity.trackConfig ??
-            (frame?.identity.trackId === 249 && (frame.source?.game ?? "IRacing").toLowerCase() === "iracing"
+            (frame?.identity.trackId === 249 && (gameMissing || frame.source?.game?.toLowerCase() === "iracing")
               ? "Industriefahrten" : null);
           // Same accepted frame, never infer race identity from device health or a later frame.
           const shadowEvidence = frame && frame.session.sessionType?.trim().toLowerCase() === "race"
