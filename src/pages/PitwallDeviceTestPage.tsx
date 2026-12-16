@@ -1,6 +1,8 @@
+import { useLiveRowSizes } from "@/features/endurance/pitwall/test-premium/useLiveRowSizes";
 import { useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
 import { sourceInputFromV3, useSourceIdentity } from "@/features/endurance/pitwall/sourceIdentity";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { LanguageContext } from "@/i18n/languageContextCore";
 import { Navigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Cable, ChevronRight, Cpu, Lock, Maximize2, RefreshCw } from "lucide-react";
@@ -291,8 +293,19 @@ export default function PitwallDeviceTestPage() {
     captured:v3?.capturedAt ?? tele?.captured_at,
     failed:Boolean(detailQuery.error),wrongSource:Boolean(detail?.device?.id && detail.device.id !== deviceId),
   });
+  const en = useContext(LanguageContext)?.language === "en";
+  const statusNote = en ? {
+    source: "Different source — no advice.",
+    error: "Connection interrupted — no advice.",
+    invalid: "No valid current measurement — no advice.",
+    waiting: "Waiting for a new measurement after the interruption.",
+    stale: "No current telemetry — no advice.",
+    delayed: `Telemetry delayed (${Math.floor(freshness.age / 1000)} s) — advice paused.`,
+    live: "",
+  }[freshness.status] : freshness.message;
   const live = Boolean(detail) && freshness.canDisplay;
   const canAdvise = live && freshness.canAdvise;
+  useLiveRowSizes(focus.shellRef, premium && detail ? contextKey : null, live, focusActive);
 
   const strategy = useMemo(() => deviceStrategyRow(live ? v3 : null), [v3, live]);
   const learnedFuel = resolveFuelLearning(sandboxQuery.error ? null : sandboxQuery.data?.learningFuel, live ? v3 : null, Date.now());
@@ -584,6 +597,7 @@ export default function PitwallDeviceTestPage() {
           <div
             ref={focus.shellRef}
             className="ptp-focus-shell"
+            data-ptp-device-feed={live ? "live" : "waiting"}
             data-ptp-focus-shell={focusActive ? "true" : undefined}
             role={focusActive ? "region" : undefined}
             aria-label={focusActive ? "Pitwall focusweergave" : undefined}
@@ -611,7 +625,7 @@ export default function PitwallDeviceTestPage() {
                 rows={fleetQuery.data}
                 selectedId={deviceId}
                 onSelect={setDeviceId}
-                loading={fleetQuery.isFetching}
+                loading={fleetQuery.isLoading}
                 error={Boolean(fleetQuery.error)}
                 controls={
                   <TestViewControls
@@ -645,7 +659,6 @@ export default function PitwallDeviceTestPage() {
             {deviceId && detail && (
               <PitwallPremiumView
                 key={contextKey}
-                statusNote={live ? undefined : freshness.message}
                 detail={detail}
                 deviceId={deviceId}
                 live={live}
@@ -664,17 +677,23 @@ export default function PitwallDeviceTestPage() {
                 tyre={tyre}
                 tyreEstimate={canAdvise ? tyreEstimate : null}
                 motionEnabled={motionEnabled}
-                refreshing={detailQuery.isFetching}
                 contextKey={contextKey}
                 gap={dataGap}
                 lastSeen={lastSeen}
                 pitDuration={
-                  <PitDurationPanel
-                    deviceId={deviceId}
-                    enabled={live}
-                    load={readAdminPitVisits}
-                    contextKey={contextKey}
-                  />
+                  <>
+                    {/* When the feed stops the benchmark is disabled. Reuse its
+                        row rather than inserting a new row above the call. */}
+                    {!live && statusNote && (
+                      <p role="status" className="px-3 py-2 text-sm text-amber-300">{statusNote}</p>
+                    )}
+                    <PitDurationPanel
+                      deviceId={deviceId}
+                      enabled={live}
+                      load={readAdminPitVisits}
+                      contextKey={contextKey}
+                    />
+                  </>
                 }
               />
             )}
