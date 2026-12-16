@@ -27,20 +27,47 @@ function prepare(frames) {
   });
 }
 
-// Only consume an entire private source.sql snapshot. Group numbers are local to that snapshot.
-export function replay(rows) {
-  const groups = new Map(), report = {};
+function features(first, laps) {
+  const prior = laps.filter(l => l.clean === true && l.lap === first.lap-1 && l.ended < first.at && l.received < first.at);
+  return {startFuel:first.fuel, startTemp:prior.length===1 ? prior[0].temp : null,
+    startLoad:prior.length===1 ? prior[0].load : null};
+}
+
+const late = f => f.confirmedAt !== null && f.confirmedAt > f.at;
+
+// Only consume an entire private snapshot. Numeric groups are snapshot-local.
+export function collect(rows) {
+  const groups = new Map(), latest = new Map(), report = {};
   for (const {kind, group, session, frames, laps} of rows) {
-    if (!['race','practice','offline testing'].includes(kind) || !Number.isSafeInteger(group) || group < 1 ||
+    const validGroup = (Number.isSafeInteger(group) && group > 0) ||
+      (typeof group === 'string' && /^[a-f0-9]{64}$/.test(group));
+    if (!['race','practice','offline testing'].includes(kind) || !validGroup ||
         typeof session !== 'string' || !session.trim()) throw Error('Invalid scope');
     const stats = report[kind] ??= {blocks:0, frames:0, cleanLaps:0, rejected:{}, wheels:[]};
     stats.blocks++;
     stats.frames += frames.length;
     stats.cleanLaps += laps.filter(l => l.clean === true).length;
     const key = `${kind}:${group}`;
-    if (!groups.has(key)) groups.set(key, {stats, samples:[]});
+    if (!groups.has(key)) groups.set(key, {stats, samples:[], targets:[]});
+    const bucket = groups.get(key);
     const prepared = prepare(frames);
-    const {samples, rejected} = extract(prepared, laps);
+    const {samples, rejected, anchors} = extract(prepared, laps, {includeOpen:true});
+    // Blocks arrive in arbitrary order; even an empty candidate set supersedes
+    // older targets. An unorderable block or tied newest receipts fail closed.
+    const ordered = prepared.length && prepared.every(({received},i) =>
+      Number.isSafeInteger(received) && received >= (i ? prepared[i-1].received : 0));
+    const stamp = ordered ? prepared.at(-1).received : Infinity;
+    const previous = latest.get(key) ?? -1;
+    if (stamp >= previous) {
+      latest.set(key, stamp);
+      bucket.targets = [];
+      if (stamp > previous && Number.isFinite(stamp)) {
+        anchors.forEach((f,wheel) => {
+          if (!f || late(f)) return;
+          bucket.targets.push({session,wheel,start:f.at,...features(f,laps),received:f.received});
+        });
+      }
+    }
     for (const [reason,n] of Object.entries(rejected)) stats.rejected[reason] = (stats.rejected[reason] ?? 0) + n;
     for (const sample of samples) {
       const first = prepared.find(f => f.at === sample.start);
@@ -50,13 +77,11 @@ export function replay(rows) {
         stats.rejected.timing = (stats.rejected.timing ?? 0)+1;
         continue;
       }
-      const prior = laps.filter(l => l.clean === true && l.lap === first.lap-1 && l.ended < first.at && l.received < first.at);
       const availableAt = Math.max(sample.end,first.known,last.known,...interior.map(l=>l.received));
       if (!Number.isSafeInteger(availableAt)) continue;
-      groups.get(key).samples.push({...sample, session, availableAt, startFuel:first.fuel,
+      bucket.samples.push({...sample, session, availableAt, ...features(first,laps),
         // Later confirmation may qualify training, never an earlier forecast.
-        trainOnly:first.confirmedAt !== null && first.confirmedAt > sample.start,
-        startTemp:prior.length===1 ? prior[0].temp : null, startLoad:prior.length===1 ? prior[0].load : null});
+        trainOnly:late(first)});
     }
   }
   for (const {stats,samples} of groups.values()) {
@@ -70,7 +95,11 @@ export function replay(rows) {
       }
     }
   }
-  return report;
+  return {report,groups};
+}
+
+export function replay(rows) {
+  return collect(rows).report;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const rows = [];
