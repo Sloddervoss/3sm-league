@@ -117,7 +117,7 @@ function Report({ data: { generatedAt, rows, pit } }: { data: Snapshot }) {
     </section>}
     <section className="space-y-3">
       <h3 className="text-base font-bold text-orange-300">{nl ? "Pitbezoeken" : "Pit visits"} · {nl ? "Groepen" : "Groups"}: {visits.length}</h3>
-      <p>{nl ? "Alle sessietypen samen. Deze aantallen zeggen niets over de beschikbaarheid van persoonlijk strategieadvies." : "All session types combined. These counts do not indicate whether personal strategy advice is available."}</p>
+      <p>{nl ? "Alleen races. Deze aantallen zeggen niets over de beschikbaarheid van persoonlijk strategieadvies." : "Races only. These counts do not indicate whether personal strategy advice is available."}</p>
       {!pit.length ? <p>{nl ? "Geen bruikbare pitbezoeken." : "No eligible pit visits."}</p> : !visits.length && <p>{noMatch}</p>}
       <div className="grid gap-4 xl:grid-cols-2">
         {visits.map(r => <article key={`${r.car}:${r.trackId}`} className={panel}>

@@ -15,8 +15,12 @@ function check(ok) {
 const count = n => Number.isInteger(n) && n >= 0 && n <= 2147483647;
 const rate = n => Number.isFinite(n) && n >= 0 && n <= 5;
 
-export function buildReport(db, output, now=Date.now()) {
+export function buildReport(db, output, now=Date.now(), publishing=false) {
   const { rows, seal } = parseSnapshot(output,now);
+  const generation = rows.length ? rows[0].generation : null;
+  if (publishing && rows.length) check(typeof generation === 'string' && /^(0|[1-9][0-9]{0,18})$/.test(generation)
+    && rows.every(row=>row.generation === generation));
+  const retention = new Map();
   // Use the beginning of the read transaction so a concurrent revocation cannot
   // be hidden by stamping the report with a later publication time.
   const { startedAt, completeAt } = seal;
@@ -33,6 +37,9 @@ export function buildReport(db, output, now=Date.now()) {
       buckets.set(key,{car,trackId,kind,blocks:[],issued:0,scored:0,sum:0,baselineSum:0});
     }
     const bucket = buckets.get(key), scope = `${kind}:${group}`;
+    const days = block.predictionDays;
+    check(Number.isInteger(days) && days > 0 && days <= 30 && (!retention.has(scope) || retention.get(scope) === days));
+    retention.set(scope,days);
     check(!scopes.has(scope) || scopes.get(scope) === bucket);
     scopes.set(scope,bucket);
     if (!sessions.has(scope)) sessions.set(scope,new Set());
@@ -45,7 +52,7 @@ export function buildReport(db, output, now=Date.now()) {
     bucket.stats = result.report[bucket.kind];
     bucket.wheelSamples = 0;
     for (const [scope,group] of result.groups) {
-      groups.set(scope,group);
+      groups.set(scope,{...group,predictionDays:retention.get(scope)});
       bucket.wheelSamples += group.samples.length;
     }
   }
@@ -71,7 +78,7 @@ export function buildReport(db, output, now=Date.now()) {
     aggregates.push({car,trackId,kind,blocks,cleanLaps,wheelSamples,rejected,issued,scored,
       mae:scored ? sum/scored : null, baselineMae:scored ? baselineSum/scored : null});
   }
-  return {generatedAt:new Date(startedAt).toISOString(), rows:aggregates};
+  return {generatedAt:new Date(startedAt).toISOString(), rows:aggregates,...(publishing ? {generation} : {})};
 }
 
 function psql(input,source) {
@@ -84,8 +91,15 @@ function psql(input,source) {
 
 export function runReporter(db,mode,transport=psql,clock=Date.now) {
   check(mode==='--dry-run' || mode==='--publish');
-  const output = transport(readFileSync(new URL('./source.sql',import.meta.url),'utf8'),true);
-  const report = buildReport(db,output,clock());
+  let sql = readFileSync(new URL('./source.sql',import.meta.url),'utf8');
+  if (mode==='--publish') {
+    // Same MVCC statement as the source permissions, never a later seal query.
+    const marker = "SELECT json_build_object('group',encode(";
+    check(sql.split(marker).length===2);
+    sql = sql.replace(marker,"SELECT json_build_object('generation',(SELECT generation::text FROM pitwall_learning.intelligence_v1 WHERE singleton),'group',encode(");
+  }
+  const output = transport(sql,true);
+  const report = buildReport(db,output,clock(),mode==='--publish');
   if (mode==='--publish') {
     // Only hex reaches the psql meta-command. No data on the command line.
     const hex = Buffer.from(JSON.stringify(report)).toString('hex');
@@ -95,7 +109,7 @@ PREPARE publish_dashboard(jsonb) AS SELECT pitwall_learning.replace_intelligence
 EXECUTE publish_dashboard(convert_from(decode(:'payload','hex'),'UTF8')::jsonb);
 `,false);
   }
-  return report;
+  return {generatedAt:report.generatedAt,rows:report.rows};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

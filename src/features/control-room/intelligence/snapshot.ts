@@ -12,7 +12,7 @@ export const reasons = {
   stale_wear: { nl: "Verouderde bandenmeting", en: "Stale tyre reading" },
   unknown_pit: { nl: "Pitstatus onbekend", en: "Unknown pit status" },
   unproven_change: { nl: "Bandenwissel niet bevestigd", en: "Unconfirmed tyre change" },
-  too_short: { nl: "Meetreeks te kort", en: "Too few readings" },
+  too_short: { nl: "Minder dan drie ronden", en: "Fewer than three laps" },
   implausible_rate: { nl: "Onwaarschijnlijk slijtagetempo", en: "Implausible wear rate" },
   lap_coverage: { nl: "Onvolledige rondegegevens", en: "Incomplete lap coverage" },
   timing: { nl: "Ongeldige tijdmeting", en: "Invalid timing" },

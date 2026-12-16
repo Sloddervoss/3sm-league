@@ -16,7 +16,7 @@ function block(overrides={}) {
     measured:t+[0,0,2008,2008,4000][i], received:t+i*1000+50, trigger:'sim_refresh',
     lap:[1,1,1,2,4][i], pit:i===1, fuel:50-i, wear:Array(4).fill(wear), sets:Array(4).fill(i<2?1:2)}));
   const laps = [3,4].map(lap=>({lap,clean:true,started:t+lap*1000-900,ended:t+lap*1000-100,received:t+lap*1000-50}));
-  return {car:' GT 3 ',trackId:42,kind:'race',group:'a'.repeat(64),session:'b'.repeat(64),current:false,frames,laps,...overrides};
+  return {generation:'7',predictionDays:1,car:' GT 3 ',trackId:42,kind:'race',group:'a'.repeat(64),session:'b'.repeat(64),current:false,frames,laps,...overrides};
 }
 function ledger(t) {
   const db = new DatabaseSync(':memory:');
@@ -103,5 +103,10 @@ test('explicit publish alone sends one parameterized aggregate via stdin',t=>{
   assert.deepEqual(runReporter(db,'--publish',transport,()=>now),result);
   assert.equal(calls.length,3);
   assert.match(calls[2],/pitwall_learning\.replace_intelligence_v1\(\$1\)/);
-  assert.deepEqual(JSON.parse(Buffer.from(calls[2].match(/payload ([a-f0-9]+)/)[1],'hex')),result);
+  assert.match(calls[1],/SELECT generation::text FROM pitwall_learning.intelligence_v1/);
+  assert.doesNotMatch(calls[0],/SELECT generation::text/);
+  assert.deepEqual(JSON.parse(Buffer.from(calls[2].match(/payload ([a-f0-9]+)/)[1],'hex')),{...result,generation:'7'});
+  for (const generation of [undefined,null,'8','-1']) {
+    assert.throws(()=>runReporter(db,'--publish',()=>snapshot([block(),block({generation})]),()=>now));
+  }
 });
