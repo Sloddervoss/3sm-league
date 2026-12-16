@@ -314,6 +314,7 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
     const previous = env.map(key => Deno.env.get(key));
     let handler: ((request: Request) => Response | Promise<Response>) | undefined;
     const calls: string[] = [];
+    let persistedLayout: unknown;
     let tyreRaw: Record<string, unknown> | undefined;
     let policy: unknown = { captureAllowed: true, policyVersion: 2 };
     let owner: string | null = "owner";
@@ -342,6 +343,7 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
         }
         if (name === "simhub_persist_v3") {
           const args = JSON.parse(String(init?.body));
+          persistedLayout = args.p_v3_normalized.identity.trackConfig;
           assert(args.p_v3_normalized.observationPolicyRequested === on, "forged intent reached SQL");
           return reply([{ result, received_at: "synthetic", observation_policy: policy }]);
         }
@@ -358,13 +360,13 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
       const capturedAt = new Date().toISOString();
       const expected = { owner: "owner", race: "sim-sub24-s2", driver: "user-jaimy", car: "car-mercedes-gt3",
         track: 42, layout: "Full Course", compound: 4, capturedAt, inCar: true };
-      const request = (sessionType: string, session = {}, identity = {}, tyres = {}) => {
+      const request = (sessionType: string, session = {}, identity = {}, tyres = {}, source?: { game: string }) => {
         calls.length = 0;
         tyreRaw = undefined;
         return handler!(new Request("http://s2e5.invalid/functions/v1/simhub-ingest-v3", {
           method: "POST",
           headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-          body: JSON.stringify({ ...fixture, ownerUserId: "forged", observationPolicyRequested: true,
+          body: JSON.stringify({ ...fixture, source, ownerUserId: "forged", observationPolicyRequested: true,
             shadowSessionV2: { owner: "forged" }, observation_policy: { captureAllowed: true, policyVersion: 1 },
             session: { ...fixture.session, sessionType, observedSessionId: expected.race, ...session },
             identity: { ...fixture.identity, ...identity }, tyres: { ...fixture.tyres, ...tyres }, capturedAt, sequence: 1 }),
@@ -391,6 +393,26 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
       const race = await send("Race");
       assert(JSON.stringify(race.shadowRaceV1) === JSON.stringify(expected) && !("shadowSessionV2" in race), "race changed");
       assert(!("shadowRaceV1" in await send("Race", { observedSessionId: null })), "unproven race");
+      const nord = { trackId: 249, trackName: "Nürburgring Nordschleife", trackConfig: null };
+      for (const kind of ["Race", "Practice", "Offline Testing"]) {
+        const key = kind === "Race" ? "shadowRaceV1" : "shadowSessionV2";
+        const allowed = kind === "Race" || setting === "active";
+        const raw = await send(kind, {}, nord);
+        assert(persistedLayout === null, "tyre layout leaked into telemetry");
+        const proof = raw[key] as Record<string, unknown> | undefined;
+        if (allowed) {
+          assert(proof?.track === 249 && proof.layout === "Industriefahrten" &&
+            (kind === "Race" || proof.kind === kind.toLowerCase()), `${kind}: missing Nordschleife proof`);
+          const explicit = await send(kind, {}, { ...nord, trackConfig: "Other" });
+          assert((explicit[key] as Record<string, unknown>)?.layout === "Other", "explicit layout overwritten");
+        } else assert(!(key in raw), `${kind}: layout bypassed flags`);
+        for (const trackId of [250, null]) {
+          assert(!(key in await send(kind, {}, { ...nord, trackId })), "inferred by name or adjacent ID");
+        }
+        assert(!(key in await send(kind, {}, nord, {}, { game: "Other" })), "inferred outside iRacing");
+        assert(!(key in await send(kind, { observedSessionId: null }, nord)), "layout bypassed session gate");
+      }
+      assert(!("shadowSessionV2" in await send("Qualifying", {}, nord)), "layout bypassed session type");
       if (setting !== "active") {
         assert(!("shadowSessionV2" in practice) && !("shadowSessionV2" in await send("Offline Testing")), "inactive proof");
         return;
@@ -422,6 +444,7 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
       result = "accepted";
       for (policy of [null, { captureAllowed: false, policyVersion: 2 }, { captureAllowed: "true", policyVersion: 1 },
         { captureAllowed: true, policyVersion: 3 }, { captureAllowed: true, policyVersion: "1" }, undefined]) {
+        assert(!("shadowSessionV2" in await send("Offline Testing", {}, nord)), "layout bypassed consent");
         assert(!("shadowSessionV2" in await send("Practice")), `unauthorized policy: ${JSON.stringify(policy)}`);
       }
     } finally {
