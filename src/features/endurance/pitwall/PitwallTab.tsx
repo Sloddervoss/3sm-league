@@ -15,7 +15,7 @@ import { OwnCarPanel } from "./OwnCarPanel";
 import { DecisionBand } from "./DecisionBand";
 import { usePitwallStrategy } from "./usePitwallStrategy";
 import { PitStrategyBlock } from "./PitStrategyBlock";
-import { useLearnedPitLoss } from "./useLearnedPitLoss";
+import { pitLossScope } from "./strategy/learnedPitLoss";
 import { FuelPanel } from "./FuelPanel";
 import { PitSectorClockLine } from "./PitSectorClockLine";
 import { PitStopAnchor } from "./PitStopAnchor";
@@ -48,7 +48,7 @@ const useTeams = (eventId: string, actorId: string, staff: boolean, enabled: boo
 export const PitwallTab = ({ event }: Props) => {
   const [controlOpen, setControlOpen] = useState(false);
   const { actorId, displayName } = useEnduranceActor();
-  const { isSuperAdmin, isEnduranceManager } = useAuth();
+  const { user, isSuperAdmin, isEnduranceManager } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -93,16 +93,7 @@ export const PitwallTab = ({ event }: Props) => {
   }, [demoScenario]);
 
   const isDemo = import.meta.env.DEV && demo !== null;
-  // Geleerd pitverlies hoort bij auto plus baan; de identiteit komt uit hetzelfde
-  // frame als de rest van de pitwall, dus geen tweede bron en geen tweede poller.
-  const identity = real.v3?.identity as
-    | { carId?: string | null; trackName?: string | null; trackConfig?: string | null }
-    | undefined;
-  const learnedPitLoss = useLearnedPitLoss({
-    car: real.canAdvise ? identity?.carId ?? null : null,
-    track: real.canAdvise ? identity?.trackName ?? null : null,
-    config: identity?.trackConfig ?? null,
-  });
+
   /* Fase 1: geen geldige racekoppeling? Dan zegt de pitwall waarom, in plaats van
      een oude race naast verse telemetrie te tonen. De tekst komt uit één plek
      (pitwallContextNotice) zodat server en UI hetzelfde verhaal vertellen. */
@@ -441,7 +432,7 @@ export const PitwallTab = ({ event }: Props) => {
                       driverName={driverName}
                       nextDriverName={nextDriverName}
                       pitLoss={isDemo ? null : real.pitStopMeasurement}
-                      learnedLoss={isDemo ? null : learnedPitLoss}
+                      lossScope={isDemo ? null : pitLossScope(user?.id, real.frameOwner, real.v3, sourceKey)}
                       sectorClock={!isDemo && isLive ? real.v3?.sectorProgress : null}
                     />
                   </div>

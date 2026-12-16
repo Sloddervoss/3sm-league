@@ -49,6 +49,8 @@ import { usePitwallFocus } from "@/features/endurance/pitwall/test-premium/usePi
 import { usePitwallTestSettings } from "@/features/endurance/pitwall/test-premium/usePitwallTestSettings";
 import { resolveFuelLearning } from "@/features/endurance/pitwall/learning/fuelServing";
 import { PitDurationPanel } from "@/features/personal-pitwall/PitDurationPanel";
+import { PersonalPitLoss } from "@/features/endurance/pitwall/PersonalPitLoss";
+import { pitLossScope } from "@/features/endurance/pitwall/strategy/learnedPitLoss";
 import { readAdminPitVisits } from "@/features/personal-pitwall/adminPitVisits";
 
 const ONLINE_WINDOW_MS = 5 * 60_000;
@@ -305,6 +307,8 @@ export default function PitwallDeviceTestPage() {
   }[freshness.status] : freshness.message;
   const live = Boolean(detail) && freshness.canDisplay;
   const canAdvise = live && freshness.canAdvise;
+  const lossScope = canAdvise && tele && tele.device_id === deviceId && !detail?.device.revoked_at
+    ? pitLossScope(user?.id, tele.owner_user_id, v3, contextKey) : null;
   useLiveRowSizes(focus.shellRef, premium && detail ? contextKey : null, live, focusActive);
 
   const strategy = useMemo(() => deviceStrategyRow(live ? v3 : null), [v3, live]);
@@ -550,7 +554,10 @@ export default function PitwallDeviceTestPage() {
                           live={live}
                         />
                       }
-                      notice={<PitStopAnchor source={{ deviceId }} enabled showExample />}
+                      notice={<>
+                        <PitStopAnchor source={{ deviceId }} enabled showExample />
+                        <PersonalPitLoss scope={lossScope} />
+                      </>}
                       panels={[
                         <PacePanel paceSource={{deviceId}} v3={v3} live={live} key="pace" strategy={strategy} pace={pace} lapTimes={[]} points={samplePoints} />,
                         <MySessionPanel
@@ -693,6 +700,7 @@ export default function PitwallDeviceTestPage() {
                       load={readAdminPitVisits}
                       contextKey={contextKey}
                     />
+                    <PersonalPitLoss scope={lossScope} />
                   </>
                 }
               />

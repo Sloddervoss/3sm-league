@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
   adminDetails: {} as Record<string, unknown>,
   feeds: {} as Record<string, PersonalPitFeed | Promise<PersonalPitFeed> | { error: string }>,
   rpc: vi.fn(),
+  learned: vi.fn(),
 }));
 
 vi.mock("@/contexts/AuthContext", () => ({
@@ -243,6 +244,7 @@ const feedFor = (deviceId: string) => h.feeds[deviceId];
 
 const rpc = () => {
   h.rpc.mockImplementation(async (fn: string, args: Record<string, unknown> = {}) => {
+    if (fn === "pitwall_pit_loss_learned_v2") return { data: await h.learned(args), error: null };
     if (fn === "pitwall_personal_pit_visits_v1") {
       const feed = feedFor(String(args.p_device_id));
       if (feed && typeof feed === "object" && !Array.isArray(feed) && !("visits" in feed) && "error" in feed) {
@@ -322,6 +324,8 @@ beforeEach(() => {
     "device-admin-a": visitFeed(38.125, "pit-admin-1"),
   };
   h.rpc.mockReset();
+  h.learned.mockReset().mockResolvedValue({ source: "personal", samples: 3, laneSeconds: 48, standingSeconds: 12,
+    stretchSeconds: 15, lossSeconds: 33, lastLaneSeconds: 51, lastStandingSeconds: 14, lastLossSeconds: 36 });
   rpc();
 });
 
@@ -330,6 +334,40 @@ afterEach(() => {
 });
 
 describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () => {
+  function race(id: string, owner = h.user.id) {
+    const detail = detailFor(id, id, owner);
+    const frame = { ...v3, identity: { ...v3.identity, currentDriverId: "123", carId: "77", trackId: 42, trackConfig: "" },
+      session: { ...v3.session, sessionType: "Race", observedSessionId: "race-1" } };
+    return { ...detail, telemetry: { ...detail.telemetry, v3_normalized: frame } };
+  }
+
+  it("gebruikt de eigenaarspoort van owner_device_detail_v2 zonder een owner-veld in de projectie", async () => {
+    const detail = race("device-owner");
+    h.ownerDetail = { ...detail, telemetry: { ...detail.telemetry, owner_user_id: undefined } };
+    renderPersonal();
+    expect(await screen.findByText("33.0 s")).toBeVisible();
+    expect(h.learned).toHaveBeenCalledWith({ p_car: "77", p_track_id: 42, p_driver: "123" });
+  });
+
+  it("toont de laatste bruto tijd en stilstand apart van het geleerde verlies in beide testweergaven", async () => {
+    h.adminDetails["device-admin-a"] = race("device-admin-a");
+    const view = await renderAdmin(/ADMIN-A/);
+    for (const classic of [false, true]) {
+      if (classic) fireEvent.click(screen.getByRole("button", { name: /Klassiek/ }));
+      expect(await screen.findByText("33.0 s")).toBeVisible();
+      const box = view.container.querySelector("[data-personal-pit-loss]");
+      expect(box).toHaveTextContent(/bruto.*51.0 s.*stilstand.*14.0 s.*netto.*33.0 s.*3 stops/i);
+      expect(box).not.toHaveTextContent("36.0 s");
+    }
+    expect(h.learned).toHaveBeenCalledWith({ p_car: "77", p_track_id: 42, p_driver: "123" });
+  });
+
+  it("leest geen eigen historie bij een ander apparaataccount, ook niet als beheerder", async () => {
+    h.adminDetails["device-admin-a"] = race("device-admin-a", "another");
+    const view = await renderAdmin(/ADMIN-A/);
+    await waitForStop(view, "38.125");
+    expect(h.learned).not.toHaveBeenCalled();
+  });
   it("toont op een geselecteerd niet-eigen device exact dezelfde gemeten stop als de ownerpagina", async () => {
     const personal = renderPersonal();
     await waitForStop(personal, "38.125");

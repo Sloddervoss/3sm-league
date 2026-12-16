@@ -5,11 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PitwallTab } from "@/features/endurance/pitwall/PitwallTab";
 import type { EnduranceEvent } from "@/features/endurance/core/types";
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), learning: vi.fn(), pitLoss: vi.fn() }));
-vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ isSuperAdmin: true }) }));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" }, isSuperAdmin: true }) }));
 vi.mock("@/features/endurance/core/ActorContext", () => ({ useEnduranceActor: () => ({ actorId: "owner", displayName: (id: string) => id }) }));
 vi.mock("@/integrations/supabase/client", () => ({supabase:{
  async rpc(name:string, args:{p_event_id:string;p_team_id:string}) {
-  if(name==="pitwall_pit_loss_learned_v1") mocks.pitLoss();
+  if(name==="pitwall_pit_loss_learned_v2") return {data:await mocks.pitLoss(args),error:null};
   if(name==="get_pitwall_teams") return {data:[{id:"team",name:"Team"}],error:null};
   if(name==="get_pitwall_data") return {data:await mocks.fetch(args.p_event_id,args.p_team_id),error:null};
   if(name==="pitwall_fuel_learning_for_team_v1") return {data:await mocks.learning(args.p_event_id,args.p_team_id),error:null};
@@ -29,6 +29,18 @@ function mount(plannedLaps?:number) {client=new QueryClient({defaultOptions:{que
 afterEach(()=>{cleanup();client?.clear();});
 beforeEach(()=>{mocks.fetch.mockReset().mockImplementation(async()=>response());mocks.learning.mockReset().mockResolvedValue(null);});
 describe("normal endurance pitwall learning chain",()=>{
+ it("toont alleen persoonlijke pitmetingen van een bevestigd eigen raceframe", async () => {
+  mocks.pitLoss.mockReset().mockResolvedValue({source:"insufficient",samples:1,lastLaneSeconds:49,lastStandingSeconds:12,lossSeconds:29});
+  mocks.fetch.mockImplementation(async()=>{
+    const r=response();
+    return {...r, telemetry:{...r.telemetry,owner_user_id:"owner"}, v3_normalized:{...r.v3_normalized,session:{...r.v3_normalized.session,sessionType:"Race"}}};
+  });
+  const view=mount();
+  expect(await screen.findByText("49.0 s")).toBeInTheDocument();
+  expect(mocks.pitLoss).toHaveBeenCalledWith({p_driver:"12345",p_car:"1321",p_track_id:42});
+  expect(view.container.querySelector("[data-personal-pit-loss]")).toHaveTextContent(/12.0 s.*netto pitverlies—1 stop/);
+  expect(band()).toHaveAttribute("data-fuel-per-lap","3");
+ });
  it("carries an authorized contribution from the real data hook into the real strategy and normal component",async()=>{
   mocks.learning.mockImplementation(async()=>envelope());mount();
   await waitFor(()=>expect(band()).toHaveAttribute("data-fuel-per-lap","3.3"));

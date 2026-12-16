@@ -1,52 +1,42 @@
 import { describe, expect, it } from "vitest";
-import { hasLearnedLoss, mapLearnedPitLoss, pickPitLossDisplay } from "./learnedPitLoss";
+import { mapLearnedPitLoss, pitLossScope } from "./learnedPitLoss";
+
+const frame = { transportSessionId: "transport", session: { sessionType: "Race" },
+  identity: { currentDriverId: "123", carId: "gt3", trackId: 42, trackName: "Spa" } };
+
+describe("pitLossScope", () => {
+  it("gebruikt de layout-ID en vereist een eigen raceframe", () => {
+    expect(pitLossScope("me", "me", frame, "key")).toMatchObject({ driver: "123", car: "gt3", trackId: 42 });
+    for (const owner of [undefined, null, "other"]) expect(pitLossScope("me", owner, frame, "key")).toBeNull();
+    for (const sessionType of ["Practice", "Offline Testing", undefined]) {
+      expect(pitLossScope("me", "me", { ...frame, session: { sessionType } }, "key")).toBeNull();
+    }
+    expect(pitLossScope("me", "me", { ...frame, transportSessionId: "" }, "key")).toBeNull();
+  });
+  it.each([{ currentDriverId: " " }, { carId: "" }, { trackId: null }, { trackId: 0 }, { trackId: 1.2 }, { trackId: Infinity }])(
+    "weigert onvolledige identiteit %j", change => {
+      expect(pitLossScope("me", "me", { ...frame, identity: { ...frame.identity, ...change } }, "key")).toBeNull();
+    });
+});
 
 describe("mapLearnedPitLoss", () => {
-  it("accepts a personal measurement with a real loss", () => {
-    const value = mapLearnedPitLoss({
-      source: "personal", samples: 4, laneSeconds: 47, standingSeconds: 41,
-      stretchSeconds: 12.5, lossSeconds: 34.5,
-    });
-    expect(value).not.toBeNull();
-    expect(hasLearnedLoss(value)).toBe(true);
-    expect(value?.lossSeconds).toBe(34.5);
+  it("houdt de laatste meting apart van de persoonlijke mediaan", () => {
+    expect(mapLearnedPitLoss({ source: "personal", samples: 4, laneSeconds: 47, standingSeconds: 14,
+      stretchSeconds: 12.5, lossSeconds: 34.5, lastLaneSeconds: 40, lastStandingSeconds: 0, lastLossSeconds: 27 }))
+      .toEqual({ source: "personal", samples: 4, lossSeconds: 34.5, lastLaneSeconds: 40, lastStandingSeconds: 0 });
   });
-
-  it("never turns a thin sample into a number", () => {
-    const value = mapLearnedPitLoss({ source: "insufficient", samples: 2, laneSeconds: 46, lossSeconds: null });
-    expect(value).not.toBeNull();
-    expect(hasLearnedLoss(value)).toBe(false);
-    expect(value?.lossSeconds).toBeNull();
+  it("gebruikt geen circuitprior, losse stop of bruto mediaan als vervanging", () => {
+    const result = mapLearnedPitLoss({ source: "insufficient", samples: 2, laneSeconds: 46, lossSeconds: 35,
+      lastLossSeconds: 33, circuit: { source: "circuit", samples: 6, lossSeconds: 36.55 } });
+    expect(result).toMatchObject({ lossSeconds: null, lastLaneSeconds: null, lastStandingSeconds: null });
+    expect(mapLearnedPitLoss({ source: "none", samples: 0 })?.lossSeconds).toBeNull();
   });
-
-  it("keeps the circuit median separate and only fills the gap", () => {
-    const shared = { source: "circuit", samples: 6, laneSeconds: 49, stretchSeconds: 12.45, lossSeconds: 36.55 };
-    const ownNone = mapLearnedPitLoss({ source: "none", samples: 0, circuit: shared });
-    expect(pickPitLossDisplay(ownNone)).toEqual({ kind: "circuit", seconds: 36.55, samples: 6 });
-
-    const ownThin = mapLearnedPitLoss({ source: "insufficient", samples: 2, circuit: shared });
-    expect(pickPitLossDisplay(ownThin)).toEqual({ kind: "circuit", seconds: 36.55, samples: 6 });
-
-    const own = mapLearnedPitLoss({
-      source: "personal", samples: 4, stretchSeconds: 12.5, lossSeconds: 34.5, circuit: shared,
-    });
-    expect(pickPitLossDisplay(own)).toEqual({ kind: "personal", seconds: 34.5, samples: 4 });
-
-    const thinCircuit = mapLearnedPitLoss({ source: "none", samples: 0, circuit: { source: "none", samples: 3, lossSeconds: null } });
-    expect(pickPitLossDisplay(thinCircuit)).toBeNull();
-    expect(pickPitLossDisplay(null)).toBeNull();
-  });
-
-  it("drops a personal answer without a loss", () => {
-    expect(mapLearnedPitLoss({ source: "personal", samples: 5, lossSeconds: null })).toBeNull();
-    expect(mapLearnedPitLoss({ source: "personal", samples: 5, lossSeconds: -1 })).toBeNull();
-  });
-
-  it("ignores unknown or malformed answers", () => {
-    expect(mapLearnedPitLoss(null)).toBeNull();
-    expect(mapLearnedPitLoss("personal")).toBeNull();
-    expect(mapLearnedPitLoss([])).toBeNull();
-    expect(mapLearnedPitLoss({ source: "guessed", samples: 3 })).toBeNull();
-    expect(mapLearnedPitLoss({ source: "none", samples: 0 }).source).toBe("none");
+  it("weigert ongeldige aantallen, tijden en onbevoegde antwoorden", () => {
+    for (const samples of [2, 3.5, 51, null, "3"]) expect(mapLearnedPitLoss({ source: "personal", samples, lossSeconds: 33 })).toBeNull();
+    for (const lossSeconds of [-1, null, Infinity, NaN, "33"]) expect(mapLearnedPitLoss({ source: "personal", samples: 4, lossSeconds })).toBeNull();
+    for (const source of ["guessed", "unauthenticated", "missing_context", "circuit"]) {
+      expect(mapLearnedPitLoss({ source, samples: 4, lastLaneSeconds: 42 })).toBeNull();
+    }
+    for (const raw of [null, "personal", []]) expect(mapLearnedPitLoss(raw)).toBeNull();
   });
 });
