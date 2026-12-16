@@ -49,7 +49,8 @@ test('persoonlijk pitverlies op de bestaande latest-upsert', async t => {
   const race = await sql('migrations/20261125113000_pitwall_learning_race_only');
   await exec(race.slice(race.indexOf('ALTER TABLE'), race.indexOf('CREATE OR REPLACE FUNCTION')) +
     race.slice(race.indexOf('CREATE OR REPLACE FUNCTION pitwall_learning.ingest_pit_visits'), race.indexOf('COMMENT ON FUNCTION')));
-  const legacy = () => one(`select jsonb_agg(pg_get_functiondef(oid) order by oid) as bodies from pg_proc where proname in
+  const legacy = () => one(`select jsonb_agg(jsonb_build_array(pg_get_functiondef(oid),proacl) order by oid) as bodies from pg_proc where proname in
+    ('pitwall_set_pooling','pitwall_pooling_state') or proname in
     ('pitwall_pit_loss_learned_v1','pitwall_pit_loss_v1','circuit_pit_loss','capture_pit_visits','ingest_pit_visits')`);
   const before = await legacy();
   await one(`select pitwall_learning.ingest_pit_visits($1,$2,'historisch',$3,'Race',now(),$4)`,
@@ -76,8 +77,57 @@ test('persoonlijk pitverlies op de bestaande latest-upsert', async t => {
       [device,uid,`transport-${id}`,seq,frame.identity.currentDriverId,frame.identity.carId,JSON.stringify(frame)]);
     } finally { await exec('reset role'); }
   }
+  async function pooling(uid, enabled) {
+    await exec(`set role authenticated; set test.uid='${uid}'`);
+    const result = enabled === undefined ? await one('select public.pitwall_pooling_state() result')
+      : await one('select public.pitwall_set_pooling($1) result',[enabled]);
+    await exec('reset role');
+    return result.result;
+  }
+  const policy = uid => one('select * from pitwall_learning.account_policy where owner_user_id=$1',[uid]);
+  await t.test('zonder beleid geen impliciete inschrijving of blokkade', async sub => {
+    await exec('begin');
+    sub.after(() => exec('rollback'));
+    assert.deepEqual(await pooling('',true),{ok:false,reason:'unauthenticated'});
+    assert.deepEqual(await pooling(other,null),{ok:false,reason:'missing_value'});
+    assert.deepEqual(await pooling(other,false),{ok:true,poolingEnabled:false});
+    assert.equal(await policy(other),undefined);
+    assert.deepEqual(await pooling(other,true),{ok:false,reason:'missing_policy'});
+    assert.equal(await policy(other),undefined);
+    assert.deepEqual(await pooling(other),{source:'default',poolingEnabled:false});
+  });
+  await t.test('v1 opt-in verhoogt alleen de benodigde versie en laat persoonlijke rechten intact', async () => {
+    await exec('begin');
+    try {
+      const untouched = await policy(owner);
+      await exec(`insert into pitwall_learning.account_policy(owner_user_id,capture_enabled,personal_fit_enabled,serving_enabled,pooling_enabled)
+        values ('${other}',true,true,false,false)`);
+      const initial = await policy(other);
+      for (const [enabled,version] of [[false,1],[true,2],[false,2],[true,2]]) {
+        assert.deepEqual(await pooling(other,enabled),{ok:true,poolingEnabled:enabled});
+        assert.deepEqual(await policy(other),{...initial,policy_version:version,pooling_enabled:enabled,updated_by:other});
+        assert.deepEqual(await pooling(other),{source:'policy',poolingEnabled:enabled});
+      }
+      assert.deepEqual(await policy(owner),untouched);
+    } finally { await exec('rollback'); }
+  });
+  await t.test('zwakke sessies blijven buiten beide tabellen, ook bij geldige Race', async () => {
+    await exec('begin');
+    try {
+      for (const observedSessionId of ['race-1',null,undefined,'sim-sub0-s2','sim-uid1-s12345'])
+        await send(seq+400,[visit],{session:{observedSessionId}});
+      const counts = () => one(`select (select count(*) from pitwall_learning.pit_visits where track='Circuit') v1,
+        (select count(*) from pitwall_learning.pit_loss_v2) v2`);
+      assert.deepEqual(await counts(),{v1:0,v2:0});
+      for (const observedSessionId of ['sim-sub1-s2','sim-event3-s0','sim-uid2-s1234'])
+        await send(seq+400,[visit],{session:{observedSessionId}});
+      assert.deepEqual(await counts(),{v1:3,v2:3});
+    } finally { await exec('rollback'); }
+  });
   await t.test('ACL, lege historie en ontbrekende context', async () => {
     for (const role of ['anon','authenticated','service_role']) {
+      for (const fn of ['public.pitwall_set_pooling(boolean)','public.pitwall_pooling_state()'])
+        assert.deepEqual(await one(`select has_function_privilege($1,$2,'execute') allowed`,[role,fn]),{allowed:role!=='anon'});
       assert.deepEqual(await one(`select has_function_privilege($1,'pitwall_learning.guard_legacy_pit_visit()','execute') helper,
         bool_or(has_table_privilege($1,rel,'select')) exposed from unnest(array['pitwall_learning.pit_visit_grants',
         'pitwall_learning.eligible_pit_visits','pitwall_learning.pooled_pit_visits']) rel`,[role]),{helper:false,exposed:false});
@@ -108,11 +158,14 @@ test('persoonlijk pitverlies op de bestaande latest-upsert', async t => {
     try { assert.equal((await one(`select public.pitwall_pit_loss_v1('GT','Circuit','') as result`)).result.samples,6); }
     finally { await exec('reset role'); }
     assert.deepEqual((await v1(other)).circuit,{samples:6,stretches:0,source:'none',laneSeconds:42,standingSeconds:12,stretchSeconds:null,lossSeconds:null});
-    await exec(`set role authenticated; set test.uid='${owner}'; select public.pitwall_set_pooling(false); reset role`);
+    const initial = await policy(owner);
+    assert.deepEqual(await pooling(owner,false),{ok:true,poolingEnabled:false});
+    assert.deepEqual(await policy(owner),{...initial,pooling_enabled:false,updated_by:owner});
     assert.equal((await v1(other)).circuit.samples,0);
     assert.equal((await read()).samples,6);
     await send(307);
-    await exec(`update pitwall_learning.account_policy set pooling_enabled=true`);
+    assert.deepEqual(await pooling(owner,true),{ok:true,poolingEnabled:true});
+    assert.deepEqual(await policy(owner),{...initial,updated_by:owner});
     assert.equal((await v1(owner)).samples,7);
     assert.equal((await v1(other)).circuit.samples,6);
     for (const [table,field,off,on] of [revokeDevice,['public.simhub_devices','expires_at','now()','null'],
