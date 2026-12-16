@@ -22,8 +22,9 @@ namespace ThreeSM.EnduranceConnector
         /// <summary>Onder dit aantal metingen is een geleerd pitpunt of stretch niet bruikbaar.</summary>
         public const int MinSamples = 3;
 
-        /// <summary>Aantal positiestempels per ronde voor de stretch-meting.</summary>
-        public const int Marks = 200;
+        // CaptureV3 meet normaal op 1 Hz, maximaal 2 Hz. Ook lange circuits passen.
+        private const int MaxTraceLaps = 12;
+        private const int MaxPoints = 2048;
 
         /// <summary>Een pitovergang die langer duurde dan dit is geen vloeiende overgang (tow/reset).</summary>
         public const double MaxJumpSeconds = 2.0;
@@ -40,7 +41,7 @@ namespace ThreeSM.EnduranceConnector
         public const double MaxSlowFactor = 1.3;
 
         private const double PitPointTolerance = 0.01;
-        private const double MaxMarkGapSeconds = 10.0;
+
 
         private sealed class Visit
         {
@@ -57,12 +58,13 @@ namespace ThreeSM.EnduranceConnector
             public double PositionPct;
             public double SessionSeconds;
             public Visit Visit;
-            public double[] Marks;
+            public readonly List<Trace> Laps = new List<Trace>();
+            public int? Incidents;
         }
 
         private readonly List<double> _entries = new List<double>();
         private readonly List<double> _exits = new List<double>();
-        private readonly List<double> _stretches = new List<double>();
+
         private readonly List<double> _laneMoving = new List<double>();
         private CarState _car = new CarState();
         private string _trackKey;
@@ -70,10 +72,7 @@ namespace ThreeSM.EnduranceConnector
         private double? _exit;
 
         /// <summary>Laatst geleerde stretch in seconden, of null als er nog te weinig metingen zijn.</summary>
-        public double? StretchSeconds
-        {
-            get { return _stretches.Count >= MinSamples ? (double?)Median(_stretches) : null; }
-        }
+        public double? StretchSeconds { get; private set; }
 
         /// <summary>Geleerd aantal pitbezoeken (met en zonder stilstaan) op dit circuit.</summary>
         public int Visits
@@ -88,7 +87,7 @@ namespace ThreeSM.EnduranceConnector
             _trackKey = trackKey;
             _entries.Clear();
             _exits.Clear();
-            _stretches.Clear();
+            StretchSeconds = null;
             _laneMoving.Clear();
             _car = new CarState();
             _entry = null;
@@ -97,10 +96,59 @@ namespace ThreeSM.EnduranceConnector
 
         private string _raceSessionKey;
 
-        public void Interrupt() { if (_car.Valid) _car = new CarState(); }
+        public void Interrupt()
+        {
+            if (_car.Valid) _car = new CarState();
+            StretchSeconds = null;
+        }
+
+        // Ook tussen twee V3-frames kan een neutralisatie vallen. In een lopende
+        // race is het groene bit niet permanent aan; wit, blauw en verborgen
+        // startlichten zijn ook verenigbaar met vrij racen.
+        internal static bool RacingFlags(uint? flags)
+        {
+            const uint racingBits = 0x10000000u | 0x20u | 0x04u | 0x02u;
+            return flags.HasValue && (flags.Value & ~racingBits) == 0;
+        }
+
+        // Gebruik precies de identiteit van het uitgaande frame. Geen afgeleide
+        // baanpositie uit een begrensd tegenstanderpercentage of een baannaam.
+        internal PitVisitEvidence ObserveFrame(TelemetryEnvelopeV3 frame, RawChannelReader raw,
+            double? speed, bool? lapValid, uint? flags)
+        {
+            var id = frame.Identity;
+            var session = frame.Session;
+            var pit = raw.StopFlag("OnPitRoad");
+            var laps = raw.StopNumber("LapCompleted");
+            if (session.IsInCar != true || session.SessionState != "racing" || session.IsStartSequence
+                || !RacingFlags(flags)
+                || string.IsNullOrWhiteSpace(frame.TransportSessionId) || string.IsNullOrWhiteSpace(session.ObservedSessionId)
+                || string.IsNullOrWhiteSpace(id.CurrentDriverId) || string.IsNullOrWhiteSpace(id.CarId) || !(id.TrackId > 0)
+                || raw.StopFlag("IsOnTrackCar") != true || raw.StopFlag("IsOnTrack") != true
+                || raw.StopNumber("PlayerCarTowTime") != 0 || pit != frame.Track.OnPitRoad
+                || !(laps >= 0 && laps <= 100000) || laps != Math.Truncate(laps.Value))
+            {
+                Interrupt();
+                return null;
+            }
+            var key = id.TrackId + "|" + Part(id.TrackConfig) + Part(id.CarId) + Part(id.CurrentDriverId);
+            var evidence = ObserveRace(session.SessionType, Part(frame.TransportSessionId) + session.ObservedSessionId,
+                key, session.SessionTimeSeconds, raw.StopNumber("LapDistPct"), speed, pit,
+                (int)laps.Value, lapValid, frame.RaceState?.Incidents,
+                raw.StopNumber("LapLastLapTime") ?? frame.Timing?.LastLapTimeSeconds);
+            if (evidence != null && evidence.Accepted)
+                frame.PitVisits = new List<V3PitVisit> { new V3PitVisit {
+                    EntryPct = evidence.EntryPct, ExitPct = evidence.ExitPct, LaneSeconds = evidence.LaneSeconds,
+                    StandingSeconds = evidence.StandingSeconds, StretchSeconds = evidence.StretchSeconds,
+                    Jumped = evidence.Jumped, Skipped = evidence.Skipped } };
+            return evidence;
+        }
+
+        private static string Part(string text) { return (text ?? "").Length + ":" + text; }
 
         public PitVisitEvidence ObserveRace(string sessionType, string sessionKey, string carTrackKey,
-            double? sessionSeconds, double? lapDistance, double? speed, bool? onPitRoad)
+            double? sessionSeconds, double? lapDistance, double? speed, bool? onPitRoad,
+            int? completed = null, bool? lapValid = null, int? incidents = null, double? lastLap = null)
         {
             var race = string.Equals(sessionType, "Race", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrEmpty(sessionKey) && !string.IsNullOrEmpty(carTrackKey);
@@ -116,14 +164,37 @@ namespace ThreeSM.EnduranceConnector
                 Interrupt();
                 return null;
             }
-            if (double.IsNaN(sessionSeconds.Value) || double.IsInfinity(sessionSeconds.Value)
+            if (double.IsNaN(sessionSeconds.Value) || double.IsInfinity(sessionSeconds.Value) || sessionSeconds < 0
                 || double.IsNaN(lapDistance.Value) || lapDistance < 0 || lapDistance > 1
-                || double.IsNaN(speed.Value) || double.IsInfinity(speed.Value) || speed < 0)
+                || double.IsNaN(speed.Value) || double.IsInfinity(speed.Value) || speed < 0 || speed > 600)
             {
                 Interrupt();
                 return null;
             }
-            return Update(sessionSeconds.Value, lapDistance.Value, speed.Value, onPitRoad.Value);
+            if (_car.Valid && sessionSeconds <= _car.SessionSeconds)
+            {
+                Interrupt();
+                return null;
+            }
+            if (completed.HasValue && _car.Laps.Count > 0)
+            {
+                var previous = _car.Laps[_car.Laps.Count - 1].Lap;
+                var wrap = lapDistance.Value < _car.PositionPct - .5;
+                if (completed.Value != previous + (wrap ? 1 : 0))
+                {
+                    Interrupt();
+                    return null;
+                }
+            }
+            var result = Update(sessionSeconds.Value, lapDistance.Value, speed.Value, onPitRoad.Value);
+            if (completed.HasValue)
+            {
+                var clean = lapValid == true && !onPitRoad.Value && speed > StillSpeedKph
+                    && (!_car.Incidents.HasValue || _car.Incidents == incidents);
+                Track(completed.Value, lapDistance.Value, sessionSeconds.Value, clean, lastLap);
+                _car.Incidents = incidents;
+            }
+            return result;
         }
 
         /// <summary>
@@ -152,33 +223,34 @@ namespace ThreeSM.EnduranceConnector
                 Interrupt();
                 return Update(sessionTimeSeconds, lapDistancePct, speedKph, onPitRoad);
             }
+            var progress = lapDistancePct - car.PositionPct;
+            if (progress < -0.5) progress += 1;
+            var jumped = progress < 0 || progress > MaxJumpPct;
+            if (jumped) car.Laps.Clear();
             PitVisitEvidence finished = null;
 
             if (!car.InLane && onPitRoad)
             {
                 // Naar binnen: een vloeiende overgang is kort en raakt de baan
                 // ongeveer waar we hem zagen. Anders is het een tow of reset.
-                var continuous = elapsed <= MaxJumpSeconds && DistancePct(lapDistancePct, car.PositionPct) <= MaxJumpPct;
                 car.Visit = new Visit
                 {
                     EntryPct = lapDistancePct,
                     StartSeconds = sessionTimeSeconds,
-                    Jumped = !continuous
+                    Jumped = jumped
                 };
             }
             else if (car.InLane && onPitRoad && car.Visit != null)
             {
                 if (speedKph < StillSpeedKph) car.Visit.StillSeconds += elapsed;
-                if (DistancePct(lapDistancePct, car.PositionPct) > MaxJumpPct) car.Visit.Jumped = true;
+                if (jumped) car.Visit.Jumped = true;
             }
             else if (car.InLane && !onPitRoad && car.Visit != null)
             {
-                if (DistancePct(lapDistancePct, car.PositionPct) > MaxJumpPct) car.Visit.Jumped = true;
+                if (jumped) car.Visit.Jumped = true;
                 finished = Finish(car.Visit, sessionTimeSeconds, lapDistancePct);
                 car.Visit = null;
             }
-
-            if (!onPitRoad && !car.InLane) Track(car, lapDistancePct, sessionTimeSeconds);
 
             car.InLane = onPitRoad;
             car.PositionPct = lapDistancePct;
@@ -194,7 +266,7 @@ namespace ThreeSM.EnduranceConnector
                 ExitPct = Round(exitPct, 5),
                 LaneSeconds = Round(exitSeconds - visit.StartSeconds, 3),
                 StandingSeconds = Round(visit.StillSeconds, 3),
-                StretchSeconds = StretchSeconds.HasValue ? (double?)Round(StretchSeconds.Value, 3) : null,
+
                 Jumped = visit.Jumped
             };
 
@@ -228,6 +300,8 @@ namespace ThreeSM.EnduranceConnector
                 return evidence;
             }
 
+            StretchSeconds = Measure(visit.EntryPct, exitPct, evidence.LaneSeconds);
+            evidence.StretchSeconds = StretchSeconds;
             Add(_entries, Round(visit.EntryPct, 5));
             Add(_exits, Round(exitPct, 5));
             Add(_laneMoving, evidence.StandingSeconds > 1.0 ? moving : evidence.LaneSeconds);
@@ -235,72 +309,93 @@ namespace ThreeSM.EnduranceConnector
             return evidence;
         }
 
-        /// <summary>
-        /// Houdt per 1/200 van de ronde een tijdstempel bij. Zodra de auto de
-        /// geleerde exitpositie passeert, is het verschil met de entrypositie de
-        /// tijd die dat stuk baan op racetempo kostte.
-        /// </summary>
-        private void Track(CarState car, double positionPct, double sessionSeconds)
+        private struct Point
         {
-            var moved = positionPct - car.PositionPct;
-            if (moved < -0.5) moved += 1.0;
-            if (moved <= 0.0 || moved > 0.1 || sessionSeconds <= car.SessionSeconds) return;
-
-            if (car.Marks == null)
-            {
-                car.Marks = new double[Marks];
-                for (var i = 0; i < Marks; i++) car.Marks[i] = double.NaN;
-            }
-
-            var target = car.PositionPct + moved;
-            for (var i = (int)Math.Floor(car.PositionPct * Marks) + 1; (double)i / Marks <= target; i++)
-            {
-                car.Marks[i % Marks] = car.SessionSeconds
-                    + (sessionSeconds - car.SessionSeconds) * (((double)i / Marks - car.PositionPct) / moved);
-            }
-
-            if (!_entry.HasValue || !_exit.HasValue) return;
-
-            var exitTime = Crossing(car.PositionPct, moved, _exit.Value, car.SessionSeconds, sessionSeconds);
-            if (!exitTime.HasValue) return;
-            var entryTime = MarkTime(car.Marks, exitTime.Value, _entry.Value, _exit.Value);
-            if (!entryTime.HasValue) return;
-
-            var stretch = exitTime.Value - entryTime.Value;
-            if (stretch <= 0.0 || stretch > MaxLaneSeconds) return;
-            Add(_stretches, Round(stretch, 3));
+            public double Position, Time;
+            public Point(double position, double time) { Position = position; Time = time; }
         }
 
-        /// <summary>Tijdstip waarop de auto de entrypositie passeerde, vóór de exitpassage.</summary>
-        private static double? MarkTime(double[] marks, double exitTime, double entryPct, double exitPct)
+        private sealed class Trace
         {
-            var from = (int)Math.Floor(entryPct * Marks);
-            var to = (int)Math.Floor(exitPct * Marks);
-            if (to < from) to += Marks;
+            public int Lap;
+            public bool Invalid;
+            public bool Confirmed;
+            public readonly List<Point> Points = new List<Point>();
+            public Point Last { get { return Points[Points.Count - 1]; } }
 
-            var last = double.NaN;
-            for (var i = from; i <= to; i++)
+            public double? Crossing(double position)
             {
-                var mark = marks[i % Marks];
-                if (double.IsNaN(mark) || mark > exitTime || exitTime - mark > MaxLaneSeconds) return null;
-                if (!double.IsNaN(last) && (mark <= last || mark - last > MaxMarkGapSeconds)) return null;
-                last = mark;
+                if (!Confirmed || Invalid || Points.Count < 2 || position < Points[0].Position) return null;
+                for (int i = 1; i < Points.Count; i++)
+                {
+                    var b = Points[i];
+                    if (position > b.Position) continue;
+                    var a = Points[i - 1];
+                    return a.Time + (b.Time - a.Time) * (position - a.Position) / (b.Position - a.Position);
+                }
+                return null;
             }
-            if (double.IsNaN(last) || exitTime - last > MaxMarkGapSeconds) return null;
-
-            var first = marks[from % Marks];
-            var next = marks[(from + 1) % Marks];
-            if (double.IsNaN(first) || double.IsNaN(next)) return null;
-            return first + (next - first) * (entryPct * Marks - from);
         }
 
-        /// <summary>Moment waarop de auto een punt op de baan passeerde, binnen deze meetlus.</summary>
-        private static double? Crossing(double from, double moved, double point, double startSeconds, double endSeconds)
+        // Eén spoor per SDK-ronde. Splits een echte passage van start/finish
+        // op dezelfde geïnterpoleerde tijd in beide aangrenzende sporen.
+        private void Track(int lap, double position, double time, bool clean, double? lastLap)
         {
-            var offset = point - from;
-            if (offset < 0.0) offset += 1.0;
-            if (offset > moved) return null;
-            return startSeconds + (endSeconds - startSeconds) * (offset / moved);
+            var laps = _car.Laps;
+            var current = laps.Count == 0 ? null : laps[laps.Count - 1];
+            if (current == null || lap != current.Lap)
+            {
+                var next = new Trace { Lap = lap };
+                if (current != null && !current.Invalid && clean)
+                {
+                    var last = current.Last;
+                    var distance = 1 - last.Position + position;
+                    if (lap != current.Lap + 1 || distance <= 0 || distance > MaxJumpPct)
+                        laps.Clear();
+                    else
+                    {
+                        var line = last.Time + (time - last.Time) * (1 - last.Position) / distance;
+                        if (last.Position < 1) current.Points.Add(new Point(1, line));
+                        if (position > 0) next.Points.Add(new Point(0, line));
+                    }
+                }
+                else if (current != null && !clean) current.Invalid = true;
+                laps.Add(next);
+                if (laps.Count > MaxTraceLaps) laps.RemoveAt(0);
+                current = next;
+            }
+            if (!clean || current.Points.Count >= MaxPoints || (current.Points.Count > 0 && position <= current.Last.Position))
+                current.Invalid = true;
+            if (!current.Invalid) current.Points.Add(new Point(position, time));
+
+            // SimHub kan LapValid standaard op true zetten. Bevestig daarom een
+            // hele ronde met de gemelde rondetijd na de bronverversing, nooit
+            // met een oude tijd of een deelronde die toevallig de pitpunten dekt.
+            if (laps.Count < 2) return;
+            var prior = laps[laps.Count - 2];
+            if (prior.Invalid || prior.Confirmed || prior.Points[0].Position != 0 || prior.Last.Position != 1) return;
+            var sinceLine = time - prior.Last.Time;
+            if (sinceLine >= .25 && sinceLine <= 2 && lastLap > 0
+                && Math.Abs(prior.Last.Time - prior.Points[0].Time - lastLap.Value) <= .25)
+                prior.Confirmed = true;
+        }
+
+        private double? Measure(double entry, double exit, double lane)
+        {
+            var laps = _car.Laps;
+            var samples = new List<double>();
+            // Het huidige (pit)spoor telt nooit mee, ook niet vóór de inrit.
+            int wrap = exit < entry ? 1 : 0;
+            for (int i = 0; i + wrap < laps.Count - 1; i++)
+            {
+                var start = laps[i].Crossing(entry);
+                var end = laps[i + wrap].Crossing(exit);
+                var duration = end - start;
+                if (duration > 0 && duration <= MaxLaneSeconds) samples.Add(duration.Value);
+            }
+            if (samples.Count < MinSamples) return null;
+            var median = Round(Median(samples), 3);
+            return median > 0 && median < lane ? (double?)median : null;
         }
 
         private void LearnPitPoints()

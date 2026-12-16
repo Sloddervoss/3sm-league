@@ -450,6 +450,14 @@ internal static class FaseDTests
                 Console.WriteLine("EXPORTED " + args[1]);
                 return 0;
             }
+            if (string.Equals(args[0], "--only-pit-visits", StringComparison.Ordinal))
+            {
+                Group("PitVisitLearnerTests", () => PitVisitLearnerTests.Run(Check));
+                Group("PitwallWireTests", () => PitwallWireTests.Run(Check));
+                Group("V3PayloadFixtureTests", () => V3PayloadFixtureTests.Run(Check));
+                Console.WriteLine("SUMMARY PASS=" + passed + " FAIL=" + failed);
+                return failed == 0 && passed > 0 ? 0 : 1;
+            }
             if (string.Equals(args[0], "--only-pitwall-wire", StringComparison.Ordinal))
             {
                 Group("PitwallWireTests", () => PitwallWireTests.Run(Check));
