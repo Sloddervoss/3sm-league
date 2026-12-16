@@ -27,7 +27,7 @@ import {
   probeObservationV1,
   shouldProbeObservation,
 } from "./observationCapability.ts";
-import { resolveObservationPolicy, observationUpgradeMetadata } from "../_shared/observationPolicyV1.ts";
+import { readPersistedObservationPolicy, resolveObservationPolicy, observationUpgradeMetadata } from "../_shared/observationPolicyV1.ts";
 
 declare const Deno: {
   env: { get(name: string): string | undefined };
@@ -78,6 +78,7 @@ let aggregatesCapability = initialCapability(0);
 const OBSERVATION_V1_ENABLED = (Deno.env.get("SIMHUB_OBSERVATION_V1_ENABLED") ?? "")
   .trim()
   .toLowerCase() === "true";
+const TYRE_SHADOW_SESSIONS_V2 = Deno.env.get("TYRE_SHADOW_SESSIONS_V2") === "true";
 let observationCapability = initialObservationCapability();
 
 const deviceToken = (request: Request): string => {
@@ -327,7 +328,23 @@ Deno.serve(async (request) => {
               track: frame.identity.trackId, layout: frame.identity.trackConfig, compound: tyres.compoundId,
               capturedAt: frame.capturedAt, inCar: frame.session.isInCar }
             : null;
-          const row = {
+          // De losse fallback voor de ACK bewijst geen toestemming tijdens deze persist.
+          const kind = TYRE_SHADOW_SESSIONS_V2 && observationMode === "on"
+            ? frame?.session.sessionType?.trim().toLowerCase() : undefined;
+          const tyrePolicy = kind === "practice" || kind === "offline testing"
+            ? readPersistedObservationPolicy(row).policy : undefined;
+          const sessionEvidence = tyrePolicy?.captureAllowed === true
+            && (tyrePolicy.policyVersion === 1 || tyrePolicy.policyVersion === 2)
+            && context.deviceId?.trim() && context.ownerUserId?.trim()
+            && frame?.session.isInCar === true && frame.session.observedSessionId
+            && frame.identity.currentDriverId && frame.identity.carId && frame.identity.trackId
+            && frame.identity.trackConfig && tyres.compoundId != null
+            ? { owner: context.ownerUserId, race: frame.session.observedSessionId,
+              driver: frame.identity.currentDriverId, car: frame.identity.carId,
+              track: frame.identity.trackId, layout: frame.identity.trackConfig, compound: tyres.compoundId,
+              capturedAt: frame.capturedAt, inCar: frame.session.isInCar, kind, policyVersion: tyrePolicy.policyVersion }
+            : null;
+          const tyreRow = {
             sessionKey: transport,
             frameSequence: sequence,
             observedAt: tyres.observedAt,
@@ -351,11 +368,12 @@ Deno.serve(async (request) => {
             onPitRoad: context.normalized?.track?.onPitRoad ?? null,
             fuelLitres: context.normalized?.fuel?.fuelLitres ?? null,
             fuelCapacityLitres: context.normalized?.fuel?.fuelCapacityLitres ?? null,
-            raw: shadowEvidence ? { ...tyres, shadowRaceV1: shadowEvidence } : tyres,
+            raw: shadowEvidence ? { ...tyres, shadowRaceV1: shadowEvidence }
+              : sessionEvidence ? { ...tyres, shadowSessionV2: sessionEvidence } : tyres,
           };
           const { error: tyreError } = await service.rpc("simhub_record_tyre_observations", {
             p_token_hash: await sha256Hex(token),
-            p_rows: [row],
+            p_rows: [tyreRow],
           });
           if (tyreError) console.warn("simhub-ingest-v3 tyreObservations niet opgeslagen", tyreError.message);
         }
