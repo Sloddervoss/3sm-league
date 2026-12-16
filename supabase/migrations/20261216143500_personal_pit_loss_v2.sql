@@ -1,5 +1,48 @@
 -- Only new, policy-bound visits: v1 lacks layout ID and observed race identity.
 BEGIN;
+-- Sharing never provisions learning: even an all-false placeholder blocks
+-- fuel_worker_provision. Keep the personal consent timestamp and rights intact.
+CREATE OR REPLACE FUNCTION public.pitwall_set_pooling(p_enabled boolean) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_owner uuid := auth.uid();
+BEGIN
+  IF v_owner IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'reason', 'unauthenticated');
+  END IF;
+  IF p_enabled IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'reason', 'missing_value');
+  END IF;
+
+  UPDATE pitwall_learning.account_policy
+     SET pooling_enabled = p_enabled,
+         policy_version = CASE WHEN p_enabled THEN greatest(policy_version, 2) ELSE policy_version END,
+         updated_by = v_owner
+   WHERE owner_user_id = v_owner;
+  IF NOT FOUND AND p_enabled THEN
+    RETURN jsonb_build_object('ok', false, 'reason', 'missing_policy');
+  END IF;
+  RETURN jsonb_build_object('ok', true, 'poolingEnabled', p_enabled);
+END $$;
+
+CREATE OR REPLACE FUNCTION public.pitwall_pooling_state() RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_owner uuid := auth.uid();
+  v_value boolean;
+BEGIN
+  IF v_owner IS NULL THEN
+    RETURN jsonb_build_object('source', 'unauthenticated', 'poolingEnabled', false);
+  END IF;
+  SELECT pooling_enabled INTO v_value
+    FROM pitwall_learning.account_policy WHERE owner_user_id = v_owner;
+  RETURN jsonb_build_object(
+    'source', CASE WHEN v_value IS NULL THEN 'default' ELSE 'policy' END,
+    'poolingEnabled', coalesce(v_value, false));
+END $$;
+REVOKE ALL ON FUNCTION public.pitwall_set_pooling(boolean), public.pitwall_pooling_state() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.pitwall_set_pooling(boolean), public.pitwall_pooling_state() TO authenticated, service_role;
+
 -- v1 and v2 receive the same array. Enforce gross-only at the legacy sink,
 -- including service_role calls to ingest_pit_visits outside the latest trigger.
 ALTER TABLE pitwall_learning.pit_visits ADD COLUMN capture_policy_version integer,
@@ -36,7 +79,8 @@ CREATE TRIGGER guard_legacy_pit_visit BEFORE INSERT OR UPDATE ON pitwall_learnin
   FOR EACH ROW EXECUTE FUNCTION pitwall_learning.guard_legacy_pit_visit();
 CREATE OR REPLACE TRIGGER capture_pit_visits AFTER INSERT OR UPDATE OF v3_normalized ON public.simhub_telemetry_latest
   FOR EACH ROW WHEN (NEW.v3_normalized->'observationPolicyRequested' = 'true'::jsonb
-    AND NEW.v3_normalized#>'{session,isInCar}' = 'true'::jsonb)
+    AND NEW.v3_normalized#>'{session,isInCar}' = 'true'::jsonb
+    AND NEW.v3_normalized#>>'{session,observedSessionId}' ~ '^sim-(sub|event|uid)[1-9][0-9]{0,18}-s[0-9]{1,4}$')
   EXECUTE FUNCTION pitwall_learning.capture_pit_visits();
 
 -- Leave earlier rows intact. Missing historical sharing provenance is not
