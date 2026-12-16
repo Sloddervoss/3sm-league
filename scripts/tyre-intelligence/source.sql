@@ -44,7 +44,7 @@ WITH base AS MATERIALIZED (
 \if :{?tyre_worker}
 SELECT json_build_object('group',encode(sha256(convert_to(jsonb_build_array(device_id,scope_text,policy_rev,extract(epoch FROM policy_since),driver_uuid)::text,'UTF8')),'hex'),
  'kind',kind,'session',encode(sha256(convert_to(jsonb_build_array(device_id,sid)::text,'UTF8')),'hex'),
- 'current',last_at=latest_at,
+ 'current',last_at=latest_at,'car',scope_text::jsonb->'car','trackId',scope_text::jsonb->'track',
 \else
 SELECT json_build_object('group',b.scoped,'kind',b.kind,'session',b.session_num::text,
 \endif
@@ -66,6 +66,7 @@ SELECT json_build_object('group',b.scoped,'kind',b.kind,'session',b.session_num:
  AND l.observed_session_id=b.sid AND l.started_at>=b.first_at-interval '15 seconds' AND l.ended_at<=b.last_at+interval '15 seconds'))
 FROM batches b;
 \if :{?tyre_worker}
-SELECT json_build_object('completeAt',ceil(extract(epoch FROM clock_timestamp())*1000));
+SELECT json_build_object('startedAt',floor(extract(epoch FROM transaction_timestamp())*1000),
+ 'completeAt',ceil(extract(epoch FROM clock_timestamp())*1000));
 \endif
 ROLLBACK;

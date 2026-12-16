@@ -50,6 +50,19 @@ function outcome(group, prediction, now) {
   }
 }
 
+// Revalidate stored score pairs without reconciling, issuing or persisting anything.
+export function* readForecasts(db, groups, sessions, now) {
+  const indexed = new Map();
+  for (const [scope, group] of groups) indexed.set(scope, indexGroup(scope, group));
+  for (const row of db.prepare('SELECT * FROM forecasts WHERE issuedAt > ? AND issuedAt <= ?').iterate(now-retention,now)) {
+    const group = indexed.get(row.scope);
+    if (!group || !sessions.get(row.scope)?.has(row.session)) continue;
+    const result = outcome(group,row,now);
+    const scored = result && row.error === result.error && row.baselineError === Math.abs(result.actual-row.baseline);
+    yield {scope:row.scope, pair:scored ? [row.error,row.baselineError] : null};
+  }
+}
+
 /** Reconcile a complete authorised snapshot, never a delta. Only errors are
  * mutable; purged counts deleted forecasts, not withdrawn measurements. */
 export function runSnapshot(db, groups, now, skip, exclude) {
