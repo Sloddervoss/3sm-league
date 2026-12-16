@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.110.7";
 import { assertAllowedOrigin, consumeEdgeRateLimit, jsonResponse, readBoundedJson, sha256Hex } from "../_shared/simhub.ts";
+import { tyreLayouts } from "./tyreLayouts.generated.ts";
 import { resolveTelemetryContext } from "./context.ts";
 import type { TelemetryContextClient } from "./context.ts";
 import { tyreObservationTiming } from "../_shared/tyreObservation.ts";
@@ -319,13 +320,13 @@ Deno.serve(async (request) => {
           // sessietijd komen daarom uit het frame; zie _shared/tyreObservation.ts.
           const timing = tyreObservationTiming(tyres, context.normalized);
           const frame = context.normalized;
-          // V3 defaults to iRacing. Only this layout ID is verified in public/tracks/layered/manifest.json.
+          // V3 defaults to iRacing. Infer only for tyre proof, never for persisted telemetry.
           // The parser also clears invalid game values; only default when absent.
           const gameMissing = root.source == null || (typeof root.source === "object" &&
             !Array.isArray(root.source) && !("game" in root.source));
           const layout = frame?.identity.trackConfig ??
-            (frame?.identity.trackId === 249 && (gameMissing || frame.source?.game?.toLowerCase() === "iracing")
-              ? "Industriefahrten" : null);
+            (frame?.identity.trackId != null && (gameMissing || frame.source?.game?.toLowerCase() === "iracing")
+              ? tyreLayouts.get(frame.identity.trackId) : null);
           // Same accepted frame, never infer race identity from device health or a later frame.
           const shadowEvidence = frame && frame.session.sessionType?.trim().toLowerCase() === "race"
             && frame.session.observedSessionId && context.ownerUserId && frame.identity.currentDriverId

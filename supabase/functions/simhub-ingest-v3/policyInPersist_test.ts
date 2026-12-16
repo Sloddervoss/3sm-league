@@ -360,7 +360,7 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
       const capturedAt = new Date().toISOString();
       const expected = { owner: "owner", race: "sim-sub24-s2", driver: "user-jaimy", car: "car-mercedes-gt3",
         track: 42, layout: "Full Course", compound: 4, capturedAt, inCar: true };
-      const request = (sessionType: string, session = {}, identity = {}, tyres = {}, source?: { game: string }) => {
+      const request = (sessionType: string, session = {}, identity = {}, tyres = {}, source?: unknown) => {
         calls.length = 0;
         tyreRaw = undefined;
         return handler!(new Request("http://s2e5.invalid/functions/v1/simhub-ingest-v3", {
@@ -406,7 +406,14 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
           const explicit = await send(kind, {}, { ...nord, trackConfig: "Other" });
           assert((explicit[key] as Record<string, unknown>)?.layout === "Other", "explicit layout overwritten");
         } else assert(!(key in raw), `${kind}: layout bypassed flags`);
-        for (const trackId of [250, null]) {
+        // The adjacent ID has its own layout, even with a misleading display name.
+        const gp = await send(kind, {}, { ...nord, trackId: 250 }, {}, { game: "IRacing" });
+        if (allowed) {
+          const layoutProof = gp[key] as Record<string, unknown> | undefined;
+          assert(layoutProof?.track === 250 && layoutProof.layout === "Grand Prix", `${kind}: missing catalog layout`);
+          assert(persistedLayout === null, "catalog layout leaked into telemetry");
+        } else assert(!(key in gp), `${kind}: catalog bypassed flags`);
+        for (const trackId of [12, 2147483647, null]) {
           assert(!(key in await send(kind, {}, { ...nord, trackId })), "inferred by name or adjacent ID");
         }
         assert(!(key in await send(kind, {}, nord, {}, { game: "Other" })), "inferred outside iRacing");
@@ -419,9 +426,9 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
         assert(!("shadowSessionV2" in practice) && !("shadowSessionV2" in await send("Offline Testing")), "inactive proof");
         return;
       }
-      const checkProof = (raw: Record<string, unknown>, kind: string, policyVersion: number, compound: number) => {
+      const checkProof = (raw: Record<string, unknown>, kind: string, policyVersion: number, compound: number, layout = expected.layout) => {
         const proof = raw.shadowSessionV2 as Record<string, unknown> | undefined;
-        const fields = Object.entries({ ...expected, compound, kind, policyVersion });
+        const fields = Object.entries({ ...expected, layout, compound, kind, policyVersion });
         assert(proof && Object.keys(proof).length === fields.length && fields.every(([k, v]) => proof[k] === v),
           `${kind}: wrong same-frame proof`);
       };
@@ -431,7 +438,15 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
       for (const kind of ["Qualifying", "Testing", "Open Practice"]) {
         assert(!("shadowSessionV2" in await send(kind)), `${kind} got proof`);
       }
-      for (const field of ["currentDriverId", "carId", "trackId", "trackConfig"]) {
+      checkProof(await send("Practice", {}, { trackConfig: null }, {}, {}), "practice", 1, 4, "Historical Grand Prix");
+      for (const source of [false, [], "IRacing", { game: null }, { game: 42 }, { game: " " }]) {
+        assert(!("shadowRaceV1" in await send("Race", {}, nord, {}, source)), "malformed source inferred");
+      }
+      for (const trackConfig of ["", " ", 42, [], "x".repeat(121)]) {
+        const response = await request("Race", {}, { ...nord, trackConfig });
+        assert(response.status === 422 && !tyreRaw && !calls.includes(PERSIST), "malformed config accepted");
+      }
+      for (const field of ["currentDriverId", "carId", "trackId"]) {
         assert(!("shadowSessionV2" in await send("Practice", {}, { [field]: null })), `missing ${field}`);
       }
       assert(!("shadowSessionV2" in await send("Practice", { observedSessionId: null })), "missing session");
