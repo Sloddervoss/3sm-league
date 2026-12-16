@@ -6,11 +6,13 @@ vi.mock("@tanstack/react-query", () => ({
   useQuery: () => ({ data: [] }),
 }));
 
+let superAdmin = false;
+vi.mock("@/features/control-room/intelligence/IntelligenceDashboard", () => ({ default: () => <div>Telemetry report</div> }));
 vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({
     user: { id: "admin-test" },
     isAdmin: true,
-    isSuperAdmin: false,
+    isSuperAdmin: superAdmin,
     loading: false,
     rolesLoading: false,
   }),
@@ -55,6 +57,20 @@ vi.mock("@/features/control-room/season/SeasonRaceActionForm", () => ({
 }));
 
 import AdminWorkspacePrototype from "@/pages/AdminWorkspacePrototype";
+
+it("keeps Intelligence separate from Track Intelligence and unmounts on role loss", () => {
+  const view = render(<AdminWorkspacePrototype />);
+  expect(screen.queryByText("Intelligence")).toBeNull();
+  expect(screen.getByText("Track Intelligence")).toBeVisible();
+  superAdmin = true;
+  view.rerender(<AdminWorkspacePrototype />);
+  fireEvent.click(screen.getByText("Intelligence"));
+  expect(screen.getByText("Telemetry report")).toBeVisible();
+  superAdmin = false;
+  view.rerender(<AdminWorkspacePrototype />);
+  expect(screen.queryByText("Telemetry report")).toBeNull();
+  expect(screen.queryByText("Intelligence")).toBeNull();
+});
 
 describe("Control Room form draft persistence", () => {
   it("keeps a race draft mounted when unrelated parent state rerenders", () => {

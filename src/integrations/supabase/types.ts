@@ -2528,6 +2528,7 @@ export type Database = {
         Args: { target_user_id: string }
         Returns: undefined
       }
+      admin_intelligence_v1: { Args: never; Returns: Json }
       admin_get_all_profiles: {
         Args: never
         Returns: {
