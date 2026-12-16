@@ -54,6 +54,7 @@ internal static class MeasurementObservationHostTests
         LazyFailures(counted).GetAwaiter().GetResult();
         DefaultOff(counted).GetAwaiter().GetResult();
         Vertical(counted).GetAwaiter().GetResult();
+        LongLap(counted).GetAwaiter().GetResult();
         Lifecycle(counted).GetAwaiter().GetResult();
         Concurrency(counted).GetAwaiter().GetResult();
         FinalBudgetAndKillRestart(counted).GetAwaiter().GetResult();
@@ -165,6 +166,44 @@ internal static class MeasurementObservationHostTests
             check("OH11-" + mode, calls == 0 && File.ReadAllText(path) == "synthetic corrupt evidence"
                 && File.ReadAllText(path + ".tmp") == "synthetic temp evidence" && File.ReadAllText(path + ".bak") == "synthetic backup evidence"
                 && !File.Exists(path + ".preserved"), "disabled/ineligible constructor/ticks/send/end/dispose preserve all file bytes");
+        }
+    }
+
+    private static async Task LongLap(Action<string, bool, string> check)
+    {
+        var dir = DirectoryFor("long-lap");
+        var path = Path.Combine(dir, "observation.json");
+        var handler = new Handler { Reply = AckAll };
+        var legacy = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+        var context = new ObservationLapContext("car", 123, "Track", null, 42, 3);
+        using (var http = new HttpClient(handler))
+        using (var host = new ObservationProducerHost(legacy, new MeasurementIdFactory(), Identity(), () => true, () => true,
+            fence => new ObservationLedgerStore(path, fence), new HttpObservationSendTransport(http, 16384),
+            () => "{}", null, () => T0.AddMinutes(10)))
+        {
+            for (var i = 0; i <= 10801; i++) host.Observe(() =>
+            {
+                var sample = new TelemetrySample
+                {
+                    ObservedAtUtc = T0.AddMilliseconds(i * 50), SdkTick = i, SessionTimeSeconds = i * 0.05,
+                    LapNumber = i < 10800 ? 2 : i == 10800 ? 3 : 4, ObservedSessionId = "sim-42-s3",
+                    CurrentDriverName = "Driver", OnPitRoad = false, FuelLitres = 60 - i * 0.001,
+                    TrackTempC = 30, LatAccelG = 1.2
+                };
+                host.BindSample(sample, context);
+                return sample;
+            });
+            var disk = new ObservationLedgerStore(path, new ObservationBindingFence(Identity().Binding));
+            check("OH-long", disk.EntryCount >= 1 && disk.Entries[0].RowJson.Contains("\"complete\":true")
+                && disk.Entries[0].RowJson.Contains("\"observation\":{") && !disk.Entries[0].RowJson.Contains("\"context\":"),
+                "9 min op 20 Hz zonder trackConfig: observation zonder context bij vaste toestemming en readiness");
+            check("OH-short", disk.EntryCount == 2 && disk.Entries[1].RowJson.Contains("\"complete\":false")
+                && legacy.LapCount == 0, "losse tick blijft expliciet onvolledig in de observation-ledger");
+            var result = await host.SendAsync(() => "{}", Endpoint, host.Snapshot(), T0.AddMinutes(11), null,
+                () => Task.CompletedTask, CancellationToken.None);
+            disk = new ObservationLedgerStore(path, new ObservationBindingFence(Identity().Binding));
+            check("OH-long-ack", handler.Calls == 1 && result != null && result.ObservationDelivered == 2
+                && disk.DeliveredTotal == 2 && disk.EntryCount == 0, "één gesimuleerde POST, beide ACKs duurzaam verwerkt");
         }
     }
 

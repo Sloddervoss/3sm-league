@@ -115,12 +115,14 @@ namespace ThreeSM.EnduranceConnector
         private int _sampleCount;
         private double _validDurationSeconds;
         private double _maxGapSeconds;
+        private DateTime? _firstPresentUtc;
         private DateTime? _lastPresentUtc;
 
         public void Mark(bool present, DateTime atUtc, double dtSeconds, bool integrate)
         {
             if (!present) return;
             _sampleCount++;
+            if (!_firstPresentUtc.HasValue) _firstPresentUtc = atUtc;
             if (_lastPresentUtc.HasValue)
             {
                 var gap = (atUtc - _lastPresentUtc.Value).TotalSeconds;
@@ -132,14 +134,18 @@ namespace ThreeSM.EnduranceConnector
 
         public bool HasSamples { get { return _sampleCount > 0; } }
 
-        public MeasurementCoverageGroupDto ToDto()
+        public MeasurementCoverageGroupDto ToDto(DateTime start, DateTime end)
         {
             if (_sampleCount == 0) return null;
+            // De grenstick hoort bij de volgende ronde. Tel de afstand tot die
+            // grens wel als gat, maar integreer geen waarde van de volgende ronde.
+            var edgeGap = Math.Max((_firstPresentUtc.Value - start).TotalSeconds,
+                (end - _lastPresentUtc.Value).TotalSeconds);
             return new MeasurementCoverageGroupDto
             {
                 ValidDurationSeconds = Math.Round(Clamp(_validDurationSeconds), 3, MidpointRounding.AwayFromZero),
                 SampleCount = _sampleCount,
-                MaxGapSeconds = Math.Round(_maxGapSeconds, 3, MidpointRounding.AwayFromZero)
+                MaxGapSeconds = Math.Round(Math.Max(_maxGapSeconds, Clamp(edgeGap)), 3, MidpointRounding.AwayFromZero)
             };
         }
 
@@ -304,17 +310,21 @@ namespace ThreeSM.EnduranceConnector
             var usable = _previous != null && dt > 0 && dt <= _options.MaxIntegrationGapSeconds;
 
             var hasTemperature = sample.TrackTempC.HasValue || sample.AirTempC.HasValue;
-            _temperature.Mark(hasTemperature, sample.ObservedAtUtc, dt, usable && hasTemperature);
-            if (sample.TrackTempC.HasValue) _trackTemp.Add(sample.TrackTempC.Value, usable ? dt : 0);
-            if (sample.AirTempC.HasValue) _airTemp.Add(sample.AirTempC.Value, usable ? dt : 0);
+            // Alleen een kanaal met twee eindpunten bewijst een meetinterval.
+            var trackInterval = usable && _previous.TrackTempC.HasValue && sample.TrackTempC.HasValue;
+            var airInterval = usable && _previous.AirTempC.HasValue && sample.AirTempC.HasValue;
+            _temperature.Mark(hasTemperature, sample.ObservedAtUtc, dt, trackInterval || airInterval);
+            if (sample.TrackTempC.HasValue) _trackTemp.Add(sample.TrackTempC.Value, trackInterval ? dt : 0);
+            if (sample.AirTempC.HasValue) _airTemp.Add(sample.AirTempC.Value, airInterval ? dt : 0);
 
             var hasFuel = sample.FuelLitres.HasValue;
-            _fuel.Mark(hasFuel, sample.ObservedAtUtc, dt, usable && hasFuel);
+            var fuelInterval = usable && _previous.FuelLitres.HasValue && hasFuel;
+            _fuel.Mark(hasFuel, sample.ObservedAtUtc, dt, fuelInterval);
             if (hasFuel)
             {
                 if (!_fuelStart.HasValue) _fuelStart = sample.FuelLitres.Value;
                 _fuelEnd = sample.FuelLitres.Value;
-                if (usable && _previous != null && _previous.FuelLitres.HasValue)
+                if (fuelInterval)
                 {
                     // Trapezium over het niveau; dit is de niveau-integraal, niet het verbruik.
                     _fuelIntegral += (_previous.FuelLitres.Value + sample.FuelLitres.Value) / 2.0 * dt;
@@ -323,12 +333,14 @@ namespace ThreeSM.EnduranceConnector
             }
 
             var hasLoad = sample.LatAccelG.HasValue || sample.LongAccelG.HasValue;
-            _load.Mark(hasLoad, sample.ObservedAtUtc, dt, usable && hasLoad);
+            var latInterval = usable && _previous.LatAccelG.HasValue && sample.LatAccelG.HasValue;
+            var longInterval = usable && _previous.LongAccelG.HasValue && sample.LongAccelG.HasValue;
+            _load.Mark(hasLoad, sample.ObservedAtUtc, dt, latInterval || longInterval);
             if (sample.LatAccelG.HasValue)
             {
                 var lateral = Math.Abs(sample.LatAccelG.Value);
                 if (!_maxAbsLat.HasValue || lateral > _maxAbsLat.Value) _maxAbsLat = lateral;
-                if (usable && _previous != null && _previous.LatAccelG.HasValue)
+                if (latInterval)
                 {
                     var previousLateral = Math.Abs(_previous.LatAccelG.Value);
                     _absLatIntegral += (previousLateral + lateral) / 2.0 * dt;
@@ -338,7 +350,7 @@ namespace ThreeSM.EnduranceConnector
                     _latIntervals++;
                 }
             }
-            if (sample.LongAccelG.HasValue && usable && _previous != null && _previous.LongAccelG.HasValue)
+            if (longInterval)
             {
                 _absLongIntegral += (Math.Abs(_previous.LongAccelG.Value) + Math.Abs(sample.LongAccelG.Value)) / 2.0 * dt;
                 _longIntervals++;
@@ -396,9 +408,9 @@ namespace ThreeSM.EnduranceConnector
             var ended = endedAtUtc < _startedAtUtc ? _startedAtUtc : endedAtUtc;
             var coverage = new MeasurementLapCoverageDto
             {
-                Temperature = _temperature.ToDto(),
-                Fuel = _fuel.ToDto(),
-                Load = _load.ToDto()
+                Temperature = _temperature.ToDto(_startedAtUtc, ended),
+                Fuel = _fuel.ToDto(_startedAtUtc, ended),
+                Load = _load.ToDto(_startedAtUtc, ended)
             };
             if (coverage.Temperature == null && coverage.Fuel == null && coverage.Load == null) coverage = null;
 
@@ -544,6 +556,10 @@ namespace ThreeSM.EnduranceConnector
 
         public MeasurementLapSummaryRecord ToSummary(string summaryUid, string summaryId, string observedSessionId)
         {
+            // Bewaar ook een onvolledige rij, zonder statistiek die bij nul
+            // meetduur de hele rij door Validate() zou laten afwijzen.
+            var temperature = CoverageRules.Has(Coverage, CoverageRules.GroupTemperature);
+            var load = CoverageRules.Has(Coverage, CoverageRules.GroupLoad);
             return new MeasurementLapSummaryRecord
             {
                 SummaryUid = summaryUid,
@@ -558,17 +574,17 @@ namespace ThreeSM.EnduranceConnector
                 PitLap = PitLap,
                 Complete = Complete,
                 InvalidReasons = InvalidReasons,
-                TrackTempCMean = TrackTempCMean,
-                TrackTempCMin = TrackTempCMin,
-                TrackTempCMax = TrackTempCMax,
-                AirTempCMean = AirTempCMean,
+                TrackTempCMean = temperature ? TrackTempCMean : null,
+                TrackTempCMin = temperature ? TrackTempCMin : null,
+                TrackTempCMax = temperature ? TrackTempCMax : null,
+                AirTempCMean = temperature ? AirTempCMean : null,
                 FuelStartLitres = FuelStartLitres,
                 FuelEndLitres = FuelEndLitres,
                 FuelLevelIntegralLitreSeconds = FuelLevelIntegralLitreSeconds,
                 FuelAddedLitresObserved = FuelAddedLitresObserved,
                 AbsLatAccelIntegralGSeconds = AbsLatAccelIntegralGSeconds,
                 LatAccelSquaredIntegralG2Seconds = LatAccelSquaredIntegralG2Seconds,
-                MaxAbsLatAccelG = MaxAbsLatAccelG,
+                MaxAbsLatAccelG = load ? MaxAbsLatAccelG : null,
                 AbsLongAccelIntegralGSeconds = AbsLongAccelIntegralGSeconds,
                 Coverage = Coverage,
                 SampleCount = SampleCount,

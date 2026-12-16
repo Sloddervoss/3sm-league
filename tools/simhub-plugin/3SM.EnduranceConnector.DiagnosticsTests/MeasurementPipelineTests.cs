@@ -194,6 +194,22 @@ internal static class MeasurementPipelineTests
             && status.Summary.Contains("samples=41"),
             "de statusregel telt wat er echt is waargenomen en bewaard (" + status.Summary + ")");
 
+        // Lange ronde: dezelfde dekkingseisen, ook aan de finishlijn.
+        pipeline = Pipeline(out var longOutbox);
+        for (var i = 0; i < 10800; i++) Emit(pipeline, i * 0.05, 2, 45, false);
+        Emit(pipeline, 540, 3, 44, false);
+        for (var i = 1; i <= 536; i++) Emit(pipeline, 540 + i, 3, 44, false);
+        Emit(pipeline, 1080, 4, 43, false);
+        Emit(pipeline, 1081, 5, 43, false);
+        var rows = longOutbox.Due(T0.AddSeconds(1100), 20, 5).Laps.Select(Summary).ToList();
+        Check("L25", rows.Any(x => x.LapNumber == 2 && x.Complete == true && x.SampleCount == 32400),
+            "negen minuten op 20 Hz bereiken de outbox zonder afkapping");
+        Check("L26", rows.Any(x => x.LapNumber == 3 && x.Complete == false && x.MaxGapSeconds == 4
+            && x.InvalidReasons.Contains("coverage_gap:fuel")), "vier seconden uitval tot de grens tellen als gat");
+        Check("L27", rows.Any(x => x.LapNumber == 4 && x.Complete == false && x.SampleCount == 3
+            && x.TrackTempCMean == null && x.MaxAbsLatAccelG == null && x.FuelStartLitres == 43),
+            "één tick blijft onvolledig in de outbox zonder statistiek waarvoor dekking ontbreekt");
+
         return count;
     }
 }
