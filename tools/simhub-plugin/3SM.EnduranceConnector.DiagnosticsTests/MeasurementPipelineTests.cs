@@ -237,6 +237,34 @@ internal static class MeasurementPipelineTests
         Check("L29", pipeline.SegmentId != known && starts.Count == 3
             && starts.All(e => e.RowJson.Contains("session_start")),
             "same ID after restart starts fresh; queued anchors survive without cross-session confirmation");
+        // Practice → Race: the session clock resets before the new ID is available.
+        pipeline = Pipeline(out var loss, "sim-uid132-s1");
+        Emit(pipeline, 0, 7, 25, false, wearFl: 80, setsUsed: 1, sessionId: "sim-uid132-s1");
+        var practice = pipeline.SegmentId;
+        var firstRace = new TelemetrySample { ObservedAtUtc = T0.AddSeconds(1), SessionTimeSeconds = 1,
+            LapNumber = 1, FuelLitres = 60, Wear = new WearReading(98, 98, 98, 98), TyreSetsUsed = 2 };
+        pipeline.Observe(firstRace);
+        var gap = pipeline.SegmentId;
+        Check("L30", gap != practice && firstRace.ObservedSessionId == null && pipeline.ObservedSessionId == null,
+            "missing Race ID does not inherit Practice identity or wear history");
+        pipeline.Observe(new TelemetrySample { ObservedAtUtc = T0.AddSeconds(2), SessionTimeSeconds = 2,
+            ObservedSessionId = "  ", LapNumber = 1, FuelLitres = 59, Wear = firstRace.Wear, TyreSetsUsed = 2 });
+        Check("L31", pipeline.SegmentId == gap && pipeline.ObservedSessionId == null,
+            "blank and absent IDs share one anonymous segment");
+        Emit(pipeline, 3, 1, 58, false, wearFl: 98, setsUsed: 2, sessionId: "sim-uid132-s2");
+        var race = pipeline.SegmentId;
+        Emit(pipeline, 4, 1, 57, false, wearFl: 98, setsUsed: 2, sessionId: "sim-uid132-s2");
+        var batch = loss.Due(T0.AddSeconds(5), 10, 10);
+        var anchors = batch.Events.Select(e => MeasurementJson.Deserialize<MeasurementEventDto>(e.RowJson)).ToList();
+        Check("L32", race != practice && race != gap && pipeline.SegmentId == race
+            && anchors.Count == 3 && anchors.All(e => e.Kind == "session_start")
+            && anchors.Any(e => e.SegmentId == practice && e.ObservedSessionId == "sim-uid132-s1")
+            && anchors.Any(e => e.SegmentId == gap && e.ObservedSessionId == null)
+            && anchors.Any(e => e.SegmentId == race && e.ObservedSessionId == "sim-uid132-s2"),
+            "one start per segment, no cross-session refresh or duplicate start after recovery");
+        Check("L33", batch.Laps.Select(Summary).Any(x => x.SegmentId == gap
+            && x.ObservedSessionId == null && x.FuelStartLitres == 60),
+            "recovering the Race ID does not backfill the anonymous lap");
         return count;
     }
 }

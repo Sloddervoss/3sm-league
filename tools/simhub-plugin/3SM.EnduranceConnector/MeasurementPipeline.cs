@@ -190,9 +190,9 @@ namespace ThreeSM.EnduranceConnector
         private void EnsureSession(TelemetrySample sample)
         {
             var observed = MeasurementIds.SanitizeObservedSessionId(sample.ObservedSessionId);
-            // A late identity starts a new segment; never backfill the unknown lap.
-            if (_segmentId == null || _ended || (observed != null
-                && !string.Equals(observed, _observedSessionId, StringComparison.Ordinal)))
+            // Losing or recovering identity starts a segment; consecutive unknown ticks stay together.
+            if (_segmentId == null || _ended
+                || !string.Equals(observed, _observedSessionId, StringComparison.Ordinal))
             {
                 BeginSession(observed);
             }
