@@ -85,8 +85,11 @@ def run(db):
         for k,f in jobs.items():
             try:parts[k]=f.result()
             except Exception as exc:print(k,type(exc).__name__)
-    failed=dict(ok=False,ms=None,dnsMs=None,tlsMs=None,status=None,error='unknown')
-    sample=parts.get('probe',dict(at=iso(time.time()),lan=failed,public=failed,tunnel=None))
+    # The SSH transport is not an API observation. Let the dashboard age
+    # and resume from the previous edge and Kong cursors on the next tick.
+    if 'probe' not in parts:
+        raise SystemExit(1)
+    sample=parts['probe']
     origin=parts.get('origin',{}); history=parts.get('edge',[])
     edge=history[-1] if history else {}
     rows,since=totals(db,origin.get('logs')) if origin else ([],None)

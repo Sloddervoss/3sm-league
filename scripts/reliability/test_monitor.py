@@ -14,6 +14,19 @@ class Monitor(unittest.TestCase):
             self.assertEqual([x['recovery'] for x in engine.pending(db)],[False,True])
             self.assertEqual([x['samples'] for x in state['windows'] if x['source']=='external'],[5,5,5])
 
+    def test_missing_probe_does_not_publish_or_create_outage(self):
+        import monitor, engine
+        from unittest.mock import patch
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        with patch.object(monitor,'remote',side_effect=TimeoutError), patch.object(monitor,'docker',return_value={}), patch.object(monitor,'external',return_value=[]), patch.object(monitor,'bridge',return_value=dict(published=True,ids=[])) as bridge:
+            for _ in range(3):
+                with self.assertRaises(SystemExit): monitor.run(db)
+            bridge.assert_not_called()
+            self.assertEqual(engine.pending(db),[])
+            if db.execute("select 1 from sqlite_master where name='observations'").fetchone():
+                self.assertEqual(db.execute('select count(*) from observations').fetchone()[0],0)
+
     def test_rollup(self):
         db=sqlite3.connect(':memory:')
         self.addCleanup(db.close)
