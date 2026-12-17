@@ -102,9 +102,9 @@ export function RaceTelemetryStrip({ v3, live, plannedLaps, plannedDurationMinut
       }}>{english ? "Pit advice ↑" : "Pitadvies ↑"}</button></>} group="sectoren" className={`${sectorCount>3 ? "pitwall-many-sectors" : ""}${(previous || (sectors != null && !usingSectorUpdates && !live)) ? " opacity-60" : ""}`} dimmed={sectors != null && !usingSectorUpdates && (!live || previous)}>
         {sectorCount === 0 && <Cell label="Sectorindeling onbekend" value="—" compact />}
         {usingSectorUpdates && Array.from({length:sectorCount},(_,i)=>(
-          <SectorKpi key={i} label={`S${i+1}`} slot={playerTiming?.slots[i] ?? null} compact={sectorCount>3} />
+          <SectorKpi key={i} label={`S${i+1}`} stableLayout={stableLayout} slot={playerTiming?.slots[i] ?? null} compact={sectorCount>3} />
         ))}
-        {!usingSectorUpdates && Array.from({length:sectorCount},(_,i)=><Cell key={i} compact={sectorCount>3} label={`S${i+1}`} value={second(sectors?.[i])} hint={deltas?.[i] != null ? <span className={deltas[i]! > 0 ? "text-red-300" : "text-emerald-300"}>{deltas[i]! > 0 ? "+" : ""}{deltas[i]!.toFixed(3)}</span> : undefined} />)}
+        {!usingSectorUpdates && Array.from({length:sectorCount},(_,i)=><Cell key={i} compact={sectorCount>3} label={`S${i+1}`} reserveHint={stableLayout} value={second(sectors?.[i])} hint={deltas?.[i] != null ? <span className={deltas[i]! > 0 ? "text-red-300" : "text-emerald-300"}>{deltas[i]! > 0 ? "+" : ""}{deltas[i]!.toFixed(3)}</span> : undefined} />)}
       </KpiGroup>
 
       <KpiGroup label="Rondetijd" group="rondetijd">
@@ -124,7 +124,7 @@ export function RaceTelemetryStrip({ v3, live, plannedLaps, plannedDurationMinut
   );
 }
 
-function SectorKpi({ label, slot, compact }: { label: string; slot: SectorSlot | null; compact: boolean }) {
+function SectorKpi({ label, slot, compact, stableLayout }: { stableLayout: boolean; label: string; slot: SectorSlot | null; compact: boolean }) {
   const delta = slot ? formatSectorDelta(slot.deltaSeconds) : null;
   const tone = sectorDeltaTone(slot?.deltaSeconds);
   const deltaClass = tone === "negative" ? "text-emerald-400" : tone === "positive" ? "text-red-400" : "text-slate-500";
@@ -151,8 +151,9 @@ function SectorKpi({ label, slot, compact }: { label: string; slot: SectorSlot |
           </span>
         )}
       </p>
-      {(delta != null || slot?.lap != null) && (
+      {(stableLayout || delta != null || slot?.lap != null) && (
         <p className="mt-0.5 font-mono text-[10px] leading-none tabular-nums">
+          {delta == null && slot?.lap == null && <span aria-hidden="true">&nbsp;</span>}
           {delta != null && <span className={deltaClass}>{delta}</span>}
           {slot?.lap != null && <span className={`text-slate-500 ${delta != null ? "ml-1" : ""}`}>R{slot.lap}</span>}
         </p>
@@ -182,12 +183,12 @@ function KpiGroup({
   );
 }
 
-function Cell({ label, value, tone = 'text-white', compact = false, hint }: { label: string; value: string; tone?: string; compact?: boolean; hint?: ReactNode }) {
+function Cell({ label, value, tone = 'text-white', compact = false, hint, reserveHint }: { reserveHint?: boolean; label: string; value: string; tone?: string; compact?: boolean; hint?: ReactNode }) {
   return (
     <div className="min-w-0">
       <p className="text-[12px] font-semibold uppercase tracking-[0.1em] text-slate-500">{label}</p>
       <p className={`mt-0.5 font-mono ${compact ? "text-[18px]" : "text-[26px]"} font-bold leading-none tabular-nums ${tone}`}>{value}</p>
-      {hint != null && <p className="mt-0.5 font-mono text-[10px] leading-none tabular-nums" title="Verschil met de snelste beschikbare laatste ronde in het veld, alle klassen">{hint}</p>}
+      {(reserveHint || hint != null) && <p aria-hidden={hint == null || undefined} className="mt-0.5 font-mono text-[10px] leading-none tabular-nums" title={hint == null ? undefined : "Verschil met de snelste beschikbare laatste ronde in het veld, alle klassen"}>{hint ?? "\u00a0"}</p>}
     </div>
   );
 }
