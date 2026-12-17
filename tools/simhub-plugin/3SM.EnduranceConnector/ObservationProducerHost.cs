@@ -39,6 +39,7 @@ namespace ThreeSM.EnduranceConnector
         private ObservationProducerIdentity _identity;
         private ObservationLedgerCandidate _pending;
         private bool _captureBlocked;
+        private readonly WearLaunchGate _wearLaunch;
         private bool _intakeStopped;
         private bool _ended;
         private bool _transitioning;
@@ -52,6 +53,7 @@ namespace ThreeSM.EnduranceConnector
             ObservationReadinessCache readiness = null)
         {
             if (storeProvider == null) throw new ArgumentNullException("storeProvider");
+            _wearLaunch = legacy?.WearLaunch;
             _ids = ids ?? throw new ArgumentNullException("ids");
             _identity = identity ?? new ObservationProducerIdentity(null, null);
             _optIn = optIn ?? delegate { return false; };
@@ -344,8 +346,15 @@ namespace ThreeSM.EnduranceConnector
                 ObservationSendAttemptResult result = null;
                 if (mixed)
                 {
-                    result = await Coordinator.SendOnceAsync(buildCore(), endpoint, nowUtc, cancel,
-                        () => { lock (_gate) return CanSend(expected) && Eligible(); }, finalizeBody).ConfigureAwait(false);
+                    // A veto at HTTP launch has sent nothing. Rebuild core and offered
+                    // rows together once; on continued churn use the guarded legacy path.
+                    for (var attempt = 0; attempt < 2; attempt++)
+                    {
+                        var permit = _wearLaunch?.Snapshot();
+                        result = await Coordinator.SendOnceAsync(buildCore(), endpoint, nowUtc, cancel,
+                            () => { lock (_gate) return CanSend(expected) && Eligible(); }, finalizeBody, permit).ConfigureAwait(false);
+                        if (result.Status != ObservationSendStatus.PermissionChanged) break;
+                    }
                     if (!result.SafeToBypass && result.Status != ObservationSendStatus.LeaseTimeout) return result;
                 }
                 Task send;
