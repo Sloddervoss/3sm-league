@@ -98,13 +98,17 @@ def _external(db, sample, now, new_tick):
     remote = sample.get('externalAt')
     check = sample.get('external')
     if new_tick:
-        if remote and check is not None:
+        for item in sample.get('externalHistory', [{'at':remote,'check':check}]):
+            remote, check = item['at'], item['check']
+            if not remote or check is None:
+                continue
             stamp = _time(remote)
             if stamp <= now and (last is None or stamp > last):
                 last = stamp
+                if now - stamp <= 31 * DAY:
+                    _check(db, 'external', check, sample['at'], now, stamp)
                 if now - stamp <= FRESH:
                     payload = json.dumps(check)
-                    _check(db, 'external', check, sample['at'], now, stamp)
         if now - (since if last is None else last) > FRESH:
             # Missing telemetry is a feed incident, never an availability sample.
             _advance(db, 'external', 'stale', sample['at'], now)

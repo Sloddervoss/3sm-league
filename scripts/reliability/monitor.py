@@ -23,16 +23,20 @@ def remote(host, cmd, data, timeout=14):
     return json.loads(r.stdout)
 
 
-def external():
+def external(last=None):
     cfg=json.loads((Path.home()/'.hermes/rel2-d1.json').read_text())
     if not re.fullmatch(r'https://api\.cloudflare\.com/client/v4/accounts/[a-f0-9]+/d1/database/[a-f0-9-]+/query', cfg['url']):
         raise ValueError('invalid endpoint')
+    query={'sql':'select at,payload from checks order by at desc limit 1'}
+    if last is not None:
+        query={'sql':'select at,payload from checks where at > ? order by at limit 500',
+               'params':[datetime.fromtimestamp(last,timezone.utc).isoformat(timespec='milliseconds').replace('+00:00','Z')]}
     r=requests.post(cfg['url'],headers={'Authorization':'Bearer '+cfg['token']},
-                    json={'sql':'select at,payload from checks order by at desc limit 1'},
+                    json=query,
                     timeout=(2,4),allow_redirects=False)
     r.raise_for_status()
-    row=r.json()['result'][0]['results'][0]
-    return {'at':row['at'],'check':json.loads(row['payload'])}
+    rows=r.json()['result'][0]['results']
+    return [{'at':row['at'],'check':json.loads(row['payload'])} for row in rows]
 
 
 def docker(start):
@@ -68,20 +72,26 @@ def totals(db,logs):
 def run(db):
     import engine
     totals(db,None)
+
+    last=None
+    if db.execute("select 1 from sqlite_master where type='table' and name='feed'").fetchone():
+        row=db.execute('select last from feed').fetchone()
+        if row:last=row[0]
     cursor=db.execute('select stop from coverage').fetchone()
     with cf.ThreadPoolExecutor(3) as pool:
         jobs={'probe':pool.submit(remote,'3sm-web','python3 -',(ROOT/'probe.py').read_bytes(),17),
-              'origin':pool.submit(docker,cursor[0] if cursor else 0), 'edge':pool.submit(external)}
+              'origin':pool.submit(docker,cursor[0] if cursor else 0), 'edge':pool.submit(external,last)}
         parts={}
         for k,f in jobs.items():
             try:parts[k]=f.result()
             except Exception as exc:print(k,type(exc).__name__)
     failed=dict(ok=False,ms=None,dnsMs=None,tlsMs=None,status=None,error='unknown')
     sample=parts.get('probe',dict(at=iso(time.time()),lan=failed,public=failed,tunnel=None))
-    origin=parts.get('origin',{}); edge=parts.get('edge',{})
+    origin=parts.get('origin',{}); history=parts.get('edge',[])
+    edge=history[-1] if history else {}
     rows,since=totals(db,origin.get('logs')) if origin else ([],None)
     sample.update(replica=origin.get('replica'),replicaEnabled=True,externalEnabled=True,
-                  external=edge.get('check'),externalAt=edge.get('at'),simhub=rows,simhubSince=since)
+                  externalHistory=history,simhub=rows,simhubSince=since)
     snapshot=engine.tick(db,sample)
     alerts=list(engine.pending(db))[:6]
     result=bridge(snapshot,alerts)
