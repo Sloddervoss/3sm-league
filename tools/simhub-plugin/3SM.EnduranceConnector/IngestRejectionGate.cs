@@ -25,6 +25,8 @@ namespace ThreeSM.EnduranceConnector
 
         internal void Record(string session, int status, long elapsedMs)
         {
+            // The mixed sender reports 0 on transport failure; no HTTP response broke the streak.
+            if (status == 0) return;
             lock (_gate)
             {
                 if (session != _session) return;

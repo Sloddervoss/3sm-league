@@ -697,6 +697,7 @@ namespace ThreeSM.EnduranceConnector
 
         public void DataUpdate(PluginManager pluginManager, ref GameData data)
         {
+            bool ownsSendSlot = false;
             try
             {
                 if (Volatile.Read(ref _ending) != 0) return;
@@ -793,8 +794,15 @@ namespace ThreeSM.EnduranceConnector
                     var interval = Math.Max(500, Settings.SendIntervalMilliseconds);
                     var now = _sendClock.ElapsedMilliseconds;
                     if (now - _lastQueuedMilliseconds < interval) return;
-                    if (central && _rejections.Defer(_sessionId, now)) return;
+                    // The previous send records its HTTP status before releasing this slot.
+                    // Check cooldown only after acquisition so a racing 422 cannot slip past.
                     if (Interlocked.CompareExchange(ref _sendBusy, 1, 0) != 0) return;
+                    ownsSendSlot = true;
+                    if (central && _rejections.Defer(_sessionId, now))
+                    {
+                        Volatile.Write(ref _sendBusy, 0);
+                        return;
+                    }
                     _lastQueuedMilliseconds = now;
                     if (central)
                     {
@@ -848,7 +856,7 @@ namespace ThreeSM.EnduranceConnector
             }
             catch (Exception error)
             {
-                Volatile.Write(ref _sendBusy, 0);
+                if (ownsSendSlot) Volatile.Write(ref _sendBusy, 0);
                 Status = "Capturefout · " + error.Message;
                 SimHub.Logging.Current.Warn("3SM Endurance capturefout: " + error);
             }
