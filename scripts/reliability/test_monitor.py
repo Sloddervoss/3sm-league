@@ -1,0 +1,20 @@
+import unittest, sqlite3
+from monitor import totals, bridge, external, docker
+
+class Monitor(unittest.TestCase):
+    def test_rollup(self):
+        db=sqlite3.connect(':memory:')
+        data=dict(first=60000, stop=60060, rows=[[1000,'simhub-overlay',409,7]])
+        self.assertEqual(totals(db,None),([],None))
+        for _ in range(2):
+            rows,since=totals(db,data)
+            self.assertEqual(rows,[dict(endpoint='simhub-overlay',status=409,count=7)])
+            self.assertTrue(since)
+        self.assertEqual(totals(db,dict(first=None,stop=60060+86400,rows=[])),([],None))
+
+    def test_live(self):
+        import os
+        if not os.getenv('REL_SMOKE'):self.skipTest('explicit live checks only')
+        self.assertEqual(bridge(None,[]),{'published':False,'ids':[]})
+        self.assertTrue(docker(0)['logs']['hits'])
+        self.assertTrue(external()['at'])
