@@ -62,5 +62,5 @@ test('production entry shares the updater between startup and hourly maintenance
   const src = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
   assert.match(src, /const updateCalendarEmbed = createCalendarMessageUpdater\(/);
   assert.match(src, /runGuarded\('startupCalendar', updateCalendarEmbed\)/);
-  assert.match(src, /'hourlyMaintenance', async \(\) => \{\s*await updateCalendarEmbed\(\)/);
+  assert.match(src, /'hourlyMaintenance', async \(ctx\) => \{\s*await updateCalendarEmbed\(\)/);
 });

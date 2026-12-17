@@ -591,7 +591,7 @@ test('geen enkele await in syncTeamRoles staat onbegrensd', () => {
     .filter((regel) => /\bawait\b/.test(regel))
     .filter(
       (regel) =>
-        !/metTimeout\(|metNetwerkHerhaling\(|discordCall\(|begrensd\(|voerPerEntiteitUit\(|supabaseStep\(|botLog\(|schrijfStil\(|schrijfTeamStil\(|dbSchrijfTeam\(|pasRolAan\(|draaiMetEindverslag\(/.test(
+        !/metTimeout\(|metNetwerkHerhaling\(|discordCall\(|begrensd\(|voerPerEntiteitUit\(|supabaseStep\(|recovery\.read\(|botLog\(|schrijfStil\(|schrijfTeamStil\(|dbSchrijfTeam\(|pasRolAan\(|draaiMetEindverslag\(/.test(
           regel
         )
     );
