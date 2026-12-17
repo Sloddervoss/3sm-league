@@ -103,6 +103,26 @@ internal static class RejectionTests
             && plugin.Contains("_rejections.Record(envelope.TransportSessionId, result.HttpStatus,")
             && plugin.Contains("_rejections.Record(envelope.TransportSessionId, (int)response.StatusCode,"),
             "central scheduler, mixed and legacy clients wired");
-        return 18;
+        // Both HTTP paths complete before releasing the slot. A tick that checks
+        // earlier can race the third 422 and queue a fourth frame immediately.
+        int acquire = plugin.IndexOf("Interlocked.CompareExchange(ref _sendBusy, 1, 0)", StringComparison.Ordinal);
+        int defer = plugin.IndexOf("central && _rejections.Defer(", StringComparison.Ordinal);
+        int queued = plugin.IndexOf("_lastQueuedMilliseconds = now;", StringComparison.Ordinal);
+        check("IG10", acquire >= 0 && acquire < defer && defer < queued
+            && plugin.Substring(defer, queued - defer).Contains("Volatile.Write(ref _sendBusy, 0)"),
+            "check cooldown while owning slot; release without consuming interval");
+
+        gate.Record("B", 422, 12500);
+        gate.Record("B", 422, 13000);
+        gate.Record("B", 0, 13500); // mixed transport failure, no HTTP response
+        gate.Record("B", 422, 14000);
+        check("IG11", gate.Defer("B", 15999) && !gate.Defer("B", 16000), "missing response preserves streak");
+        gate.Record("B", 0, 16000);
+        gate.Record("B", 422, 16500);
+        check("IG12", gate.Defer("B", 21499) && !gate.Defer("B", 21500), "failed probe preserves escalation");
+        gate.Record("B", 202, 21500);
+        gate.Record("B", 422, 22000);
+        check("IG13", !gate.Defer("B", 22500), "accepted probe recovers normal cadence");
+        return 22;
     }
 }

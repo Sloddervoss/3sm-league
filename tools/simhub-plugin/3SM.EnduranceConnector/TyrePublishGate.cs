@@ -4,6 +4,41 @@ using System.Text;
 
 namespace ThreeSM.EnduranceConnector
 {
+    // Leaf lock shared only by settings writes and synchronous HTTP launch.
+    // Never hold it while planning, taking host/outbox locks or awaiting I/O.
+    internal sealed class WearLaunchGate
+    {
+        private readonly object _gate = new object();
+        private Permit _current;
+
+        internal void Update(ConnectorSettings settings, Action<ConnectorSettings> update)
+        {
+            lock (_gate)
+            {
+                var before = settings.TyreTelemetryEnabled;
+                try { update(settings); }
+                finally { if (before != settings.TyreTelemetryEnabled) _current = null; }
+            }
+        }
+
+        internal Permit Snapshot()
+        {
+            lock (_gate) return _current ?? (_current = new Permit(this));
+        }
+
+        internal sealed class Permit
+        {
+            private readonly WearLaunchGate _owner;
+            internal Permit(WearLaunchGate owner) { _owner = owner; }
+
+            // Null means discard the entire plan, including its ACK set.
+            internal T TryStart<T>(Func<T> launch) where T : class
+            {
+                lock (_owner._gate) return _owner._current == this ? launch() : null;
+            }
+        }
+    }
+
     /// <summary>
     /// Bepaalt of het optionele `tyres`-blok in dit frame meegaat. Een bandenmeting
     /// verandert in de praktijk alleen bij een pitstop of een nieuwe set; elk frame
@@ -16,6 +51,15 @@ namespace ThreeSM.EnduranceConnector
     public sealed class TyrePublishGate
     {
         public const int DefaultIntervalMilliseconds = 30000;
+
+        internal static void RemoveWear(TelemetryEnvelopeV3 frame)
+        {
+            frame.Tyres = null;
+            var vehicle = frame.Vehicle;
+            if (vehicle == null) return;
+            foreach (var corner in new[] { vehicle.FrontLeft, vehicle.FrontRight, vehicle.RearLeft, vehicle.RearRight })
+                if (corner != null) corner.WearPercent = null;
+        }
 
         private string _signature;
         private long _publishedAtMs;
@@ -66,9 +110,13 @@ namespace ThreeSM.EnduranceConnector
         {
             if (tyres == null) return null;
             var sb = new StringBuilder(192);
-            Text(sb, tyres.ObservedAt);
-            DoubleValue(sb, tyres.SessionTimeSeconds);
-            IntValue(sb, tyres.Lap);
+            // Without a zone snapshot these are frame timestamps, not refresh evidence.
+            if (tyres.WearPercent != null || tyres.CarcassTempC != null)
+            {
+                Text(sb, tyres.ObservedAt);
+                DoubleValue(sb, tyres.SessionTimeSeconds);
+                IntValue(sb, tyres.Lap);
+            }
             Text(sb, tyres.Trigger);
             IntValue(sb, tyres.CompoundId);
             Zones(sb, tyres.WearPercent);

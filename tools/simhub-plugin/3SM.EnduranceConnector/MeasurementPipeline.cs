@@ -58,6 +58,7 @@ namespace ThreeSM.EnduranceConnector
         private string _lastEnqueueProblem;
         private string _lastAnchorKind;
         private int _completedLaps;
+        private bool _ended;
 
         public MeasurementPipeline(MeasurementOutbox outbox, MeasurementIdFactory ids)
             : this(outbox, ids, new SamplerOptions()) { }
@@ -88,7 +89,9 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         public void BeginSession(string observedSessionId)
         {
-            if (_segmentId != null) End("session_changed");
+            if (_segmentId != null && !_ended) End("session_changed");
+            _ended = false;
+            _lastAnchorKind = null;
             _segmentId = _ids.NewSegmentId();
             _observedSessionId = MeasurementIds.SanitizeObservedSessionId(observedSessionId);
             _pits = new PitServiceTracker(_segmentId);
@@ -160,6 +163,7 @@ namespace ThreeSM.EnduranceConnector
 
             var closed = _sampler.Close(code);
             foreach (var aggregate in closed) EnqueueSummary(aggregate);
+            _ended = true; // Keep final status readable, but never reuse this segment.
             return closed;
         }
 
@@ -185,15 +189,12 @@ namespace ThreeSM.EnduranceConnector
 
         private void EnsureSession(TelemetrySample sample)
         {
-            if (_segmentId == null)
+            var observed = MeasurementIds.SanitizeObservedSessionId(sample.ObservedSessionId);
+            // Losing or recovering identity starts a segment; consecutive unknown ticks stay together.
+            if (_segmentId == null || _ended
+                || !string.Equals(observed, _observedSessionId, StringComparison.Ordinal))
             {
-                BeginSession(sample.ObservedSessionId);
-            }
-            else if (!string.IsNullOrEmpty(sample.ObservedSessionId)
-                && !string.IsNullOrEmpty(_observedSessionId)
-                && !string.Equals(sample.ObservedSessionId, _observedSessionId, StringComparison.Ordinal))
-            {
-                BeginSession(sample.ObservedSessionId);
+                BeginSession(observed);
             }
             sample.SegmentId = _segmentId;
             sample.ObservedSessionId = _observedSessionId;

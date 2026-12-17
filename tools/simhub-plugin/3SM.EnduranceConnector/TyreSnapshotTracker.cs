@@ -24,6 +24,25 @@ namespace ThreeSM.EnduranceConnector
         public bool HasCarcass { get; private set; }
         public bool IsEmpty { get { return !HasWear && !HasCarcass; } }
 
+        internal WearReading MeasurementWear()
+        {
+            if (!HasWear) return null;
+            var corners = new double[4];
+            var incomplete = 0;
+            for (var corner = 0; corner < 4; corner++)
+            {
+                double? worst = null;
+                foreach (var value in WearPercent[corner])
+                {
+                    if (!value.HasValue) incomplete |= 1 << corner;
+                    else if (!worst.HasValue || value.Value < worst.Value) worst = value;
+                }
+                if (!worst.HasValue) return null;
+                corners[corner] = worst.Value;
+            }
+            return new WearReading(corners[0], corners[1], corners[2], corners[3]) { IncompleteCorners = incomplete };
+        }
+
         internal static double?[][] Normalize(double?[][] zones)
         {
             var result = new double?[4][];
@@ -97,6 +116,18 @@ namespace ThreeSM.EnduranceConnector
         private TyreSnapshot _pitEntry;
         private bool _refreshSeen;
         private bool _onPitRoad;
+        private string _session;
+        private double? _time;
+        private int? _setsUsed;
+        private object _epoch = new object();
+        private TyreZoneReading _current;
+
+        internal WearReading MeasurementWear()
+        {
+            var wear = _current?.MeasurementWear();
+            if (wear != null) wear.CaptureEpoch = _epoch;
+            return wear;
+        }
 
         /// <summary>Laatst gezien stand (de set die er nu op zit), of null.</summary>
         public TyreSnapshot Last { get { return _last; } }
@@ -110,6 +141,11 @@ namespace ThreeSM.EnduranceConnector
             _pitEntry = null;
             _refreshSeen = false;
             _onPitRoad = false;
+            _session = null;
+            _time = null;
+            _setsUsed = null;
+            if (_current != null) _epoch = new object();
+            _current = null;
         }
 
         /// <summary>
@@ -117,14 +153,20 @@ namespace ThreeSM.EnduranceConnector
         /// vóór deze tick is de set die eraf gaat), dan de refresh detecteren, dan het
         /// anker zetten, dan het venster sluiten.
         /// </summary>
-        public void Update(TyreZoneReading reading, double? sessionTimeSeconds, int? lap, int? setsUsed, bool onPitRoad, DateTime utcNow)
+        public bool Update(TyreZoneReading reading, double? sessionTimeSeconds, int? lap, int? setsUsed, bool? onPitRoad, DateTime utcNow, string session = null)
         {
-            var pitEntryFlank = onPitRoad && !_onPitRoad;
-            _onPitRoad = onPitRoad;
             var sessionTime = Finite(sessionTimeSeconds);
+            var restart = session != _session || sessionTime < _time - ClockSkewToleranceSeconds;
+            if (restart) Reset();
+            _session = session;
+            _time = sessionTime ?? _time;
+            _current = reading;
+            var pitEntryFlank = onPitRoad == true && !_onPitRoad;
+            _onPitRoad = onPitRoad ?? _onPitRoad;
             var previous = _last;
 
-            if (reading != null && !reading.IsEmpty && (previous == null || Differs(reading, previous)))
+            if (reading == null || reading.IsEmpty) _last = null;
+            else if (previous == null || Differs(reading, previous))
             {
                 _last = new TyreSnapshot
                 {
@@ -140,29 +182,30 @@ namespace ThreeSM.EnduranceConnector
                 _refreshSeen = true;
             }
 
-            if (pitEntryFlank && _pitEntry == null)
+            if (pitEntryFlank)
             {
-                // Voorkeur voor de stand van vóór deze tick: die is gegarandeerd van de
-                // afgelegde set, ook als de sim-refresh en de pit-entry in dezelfde tick
-                // vallen. Bestaat er nog niets, dan is de huidige lezing het beste dat we hebben.
-                var source = previous ?? _last;
-                if (source != null)
+                // Only an observed incoming set can anchor a visit. Never recycle
+                // the previous visit or use a post-service counter on this flank.
+                _pitEntry = null;
+                if (previous != null && _last != null)
                 {
                     _pitEntry = new TyreSnapshot
                     {
                         ObservedAt = UtcText(utcNow),
                         SessionTimeSeconds = sessionTime,
                         Lap = lap,
-                        SetsUsed = setsUsed,
+                        SetsUsed = _setsUsed,
                         Trigger = "pit_entry",
-                        WearPercent = Clone(source.WearPercent),
-                        CarcassTempC = Clone(source.CarcassTempC),
+                        WearPercent = Clone(previous.WearPercent),
+                        CarcassTempC = Clone(previous.CarcassTempC),
                         CapturedUtc = utcNow
                     };
                 }
             }
 
+            _setsUsed = setsUsed;
             ExpirePitEntry(sessionTime, utcNow);
+            return restart;
         }
 
         private void ExpirePitEntry(double? sessionTimeSeconds, DateTime utcNow)

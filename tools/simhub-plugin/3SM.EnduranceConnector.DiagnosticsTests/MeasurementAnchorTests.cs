@@ -128,6 +128,34 @@ internal static class MeasurementAnchorTests
         Check("A19", two[0].Record.EventUid == two[0].AnchorId && two[0].Record.RecordRevision == 1,
             "de gebeurtenis houdt zijn UUID en begint op revisie 1");
 
+        anchors = Tracker(out _, 6000);
+        anchors.Observe(WearSample(0, Wear(70, 70, 70, 70), 1), null, false);
+        anchors.Observe(WearSample(1, Wear(70, 70, 70, 70), 2), null, false);
+        anchors.Observe(WearSample(2, Wear(90, 70, 70, 70), 2), null, false);
+        Check("A20", anchors.Drain().All(x => !x.Confirmed) && anchors.Generation.Corner(0) == 0,
+            "an earlier counter-only increase cannot confirm a later wear change");
+        var zones = new[] { new double?[] { 60, 80, 80 }, new double?[] { 80, 80, 80 },
+            new double?[] { 80, 80, 80 }, new double?[] { 80, 80, 80 } };
+        anchors = Tracker(out _, 7000);
+        anchors.Observe(WearSample(0, new TyreZoneReading(zones, null).MeasurementWear(), 1), null, false);
+        zones[0][0] = null;
+        anchors.Observe(WearSample(1, new TyreZoneReading(zones, null).MeasurementWear(), 2), null, false);
+        Check("A21", anchors.Drain().All(x => !x.Confirmed) && anchors.Generation.Corner(0) == 0,
+            "losing the worst zone does not prove a new tyre");
+        zones[1] = new double?[] { 99, 99, 99 };
+        anchors.Observe(WearSample(2, new TyreZoneReading(zones, null).MeasurementWear(), 3), null, false);
+        Check("A22", anchors.Drain().Single().Confirmed && anchors.Generation.Corner(1) == 1,
+            "other fully measured corners remain eligible");
+        var snapshots = new TyreSnapshotTracker();
+        snapshots.Update(new TyreZoneReading(zones, null), 200, 1, 3, false, T0, "same");
+        anchors.Observe(WearSample(3, snapshots.MeasurementWear(), 3), null, false);
+        anchors.Drain();
+        zones[2] = new double?[] { 95, 95, 95 };
+        snapshots.Update(new TyreZoneReading(zones, null), 1, 0, 4, false, T0.AddSeconds(1), "same");
+        anchors.Observe(WearSample(4, snapshots.MeasurementWear(), 4), null, false);
+        Check("A23", anchors.Drain().Single().Kind == TyreAnchorTracker.KindSessionStart,
+            "clock restart without a new ID cannot confirm a change");
+        TyreGateTests.SnapshotChecks(Check);
         return count;
     }
 }

@@ -122,6 +122,17 @@ internal static class MeasurementPipelineTests
         pipeline.End("test");
 
         var pitLaps = pitOutbox.Due(T0.AddSeconds(20), 20, 5).Laps.Select(Summary).ToList();
+        var saved = pitOutbox.Due(T0.AddSeconds(20), 20, 5).Events.ToArray();
+        var enabled = false;
+        pitOutbox.WearSharingEnabled = () => enabled;
+        var sender = new MeasurementSender(pitOutbox, null, null, null);
+        var body = sender.BuildBody("{}", 2, T0.AddSeconds(20), out var filtered);
+        Check("L30", body != null && !body.Contains("wearAfter") && !body.Contains("wearBefore")
+            && filtered.Batch.Events.Count > 0 && filtered.Batch.Laps.Count == 2 && body.Contains("fuelAddedLitresObserved")
+            && pitOutbox.EventCount == saved.Length, "opt-out defers queued wear only, not pit events or fuel summaries");
+        enabled = true;
+        Check("L31", saved.Any(e => e.RowJson.Contains("wearAfter")) && saved.SequenceEqual(pitOutbox.Due(T0.AddSeconds(20), 20, 5).Events)
+            && saved.All(e => e.Attempts == 0), "restoring permission restores the same untouched queue");
         var lapFive = pitLaps.FirstOrDefault(lap => lap.LapNumber == 5);
         var lapSix = pitLaps.FirstOrDefault(lap => lap.LapNumber == 6);
         Check("L10", lapFive != null && lapSix != null, "beide rondes zijn afgerond en bewaard");
@@ -210,6 +221,50 @@ internal static class MeasurementPipelineTests
             && x.TrackTempCMean == null && x.MaxAbsLatAccelG == null && x.FuelStartLitres == 43),
             "één tick blijft onvolledig in de outbox zonder statistiek waarvoor dekking ontbreekt");
 
+        pipeline = Pipeline(out var transitions, null);
+        pipeline.Observe(new TelemetrySample { ObservedAtUtc = T0, LapNumber = 1, FuelLitres = 42,
+            Wear = new WearReading(70, 70, 70, 70), TyreSetsUsed = 1 });
+        var unknown = pipeline.SegmentId;
+        Emit(pipeline, 1, 1, 41, false, wearFl: 90, setsUsed: 2);
+        var known = pipeline.SegmentId;
+        Check("L28", known != unknown && pipeline.ObservedSessionId == "sessie-1"
+            && transitions.Due(T0.AddSeconds(5), 10, 10).Laps.Select(Summary)
+                .Any(x => x.ObservedSessionId == null && x.FuelStartLitres == 42),
+            "late ID opens a segment without relabelling fuel from the unknown session");
+        pipeline.End("session_end");
+        Emit(pipeline, 2, 1, 40, false, wearFl: 99, setsUsed: 3);
+        var starts = transitions.Due(T0.AddSeconds(5), 10, 10).Events;
+        Check("L29", pipeline.SegmentId != known && starts.Count == 3
+            && starts.All(e => e.RowJson.Contains("session_start")),
+            "same ID after restart starts fresh; queued anchors survive without cross-session confirmation");
+        // Practice → Race: the session clock resets before the new ID is available.
+        pipeline = Pipeline(out var loss, "sim-uid132-s1");
+        Emit(pipeline, 0, 7, 25, false, wearFl: 80, setsUsed: 1, sessionId: "sim-uid132-s1");
+        var practice = pipeline.SegmentId;
+        var firstRace = new TelemetrySample { ObservedAtUtc = T0.AddSeconds(1), SessionTimeSeconds = 1,
+            LapNumber = 1, FuelLitres = 60, Wear = new WearReading(98, 98, 98, 98), TyreSetsUsed = 2 };
+        pipeline.Observe(firstRace);
+        var gap = pipeline.SegmentId;
+        Check("L30", gap != practice && firstRace.ObservedSessionId == null && pipeline.ObservedSessionId == null,
+            "missing Race ID does not inherit Practice identity or wear history");
+        pipeline.Observe(new TelemetrySample { ObservedAtUtc = T0.AddSeconds(2), SessionTimeSeconds = 2,
+            ObservedSessionId = "  ", LapNumber = 1, FuelLitres = 59, Wear = firstRace.Wear, TyreSetsUsed = 2 });
+        Check("L31", pipeline.SegmentId == gap && pipeline.ObservedSessionId == null,
+            "blank and absent IDs share one anonymous segment");
+        Emit(pipeline, 3, 1, 58, false, wearFl: 98, setsUsed: 2, sessionId: "sim-uid132-s2");
+        var race = pipeline.SegmentId;
+        Emit(pipeline, 4, 1, 57, false, wearFl: 98, setsUsed: 2, sessionId: "sim-uid132-s2");
+        var batch = loss.Due(T0.AddSeconds(5), 10, 10);
+        var anchors = batch.Events.Select(e => MeasurementJson.Deserialize<MeasurementEventDto>(e.RowJson)).ToList();
+        Check("L32", race != practice && race != gap && pipeline.SegmentId == race
+            && anchors.Count == 3 && anchors.All(e => e.Kind == "session_start")
+            && anchors.Any(e => e.SegmentId == practice && e.ObservedSessionId == "sim-uid132-s1")
+            && anchors.Any(e => e.SegmentId == gap && e.ObservedSessionId == null)
+            && anchors.Any(e => e.SegmentId == race && e.ObservedSessionId == "sim-uid132-s2"),
+            "one start per segment, no cross-session refresh or duplicate start after recovery");
+        Check("L33", batch.Laps.Select(Summary).Any(x => x.SegmentId == gap
+            && x.ObservedSessionId == null && x.FuelStartLitres == 60),
+            "recovering the Race ID does not backfill the anonymous lap");
         return count;
     }
 }

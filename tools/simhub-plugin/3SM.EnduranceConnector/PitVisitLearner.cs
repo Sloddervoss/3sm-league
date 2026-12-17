@@ -63,6 +63,8 @@ namespace ThreeSM.EnduranceConnector
             public int? Incidents;
             public bool LastClean;
             public PitVisitEvidence Pending;
+            public int? PlayerIndex;
+            public string PlayerRowName;
         }
 
         private readonly List<double> _entries = new List<double>();
@@ -97,7 +99,27 @@ namespace ThreeSM.EnduranceConnector
             _exit = null;
         }
 
-        private string _raceSessionKey;
+        // Bij tijdelijk ontbrekende SubSessionID wisselt de sleutel naar de
+        // evenement-ID en terug. Bewaar alleen klokgrenzen, nooit oude bezoeken.
+        private const int MaxRaceClocks = 8;
+        private sealed class RaceClock
+        {
+            public string Key;
+            public double LatestSeconds;
+        }
+
+        private readonly List<RaceClock> _raceClocks = new List<RaceClock>();
+        private RaceClock _raceClock;
+
+        private void SwitchRace(string sessionKey)
+        {
+            Interrupt();
+            _raceClock = _raceClocks.Find(clock => clock.Key == sessionKey);
+            if (_raceClock != null) _raceClocks.Remove(_raceClock);
+            else _raceClock = new RaceClock { Key = sessionKey };
+            if (_raceClocks.Count == MaxRaceClocks) _raceClocks.RemoveAt(0);
+            _raceClocks.Add(_raceClock);
+        }
 
         public void Interrupt()
         {
@@ -122,11 +144,14 @@ namespace ThreeSM.EnduranceConnector
         }
 
         internal void ObserveTick(string transport, V3Identity id, V3Session session, RawChannelReader raw,
-            double? speed, bool? lapValid, uint? flags, int? incidents, double? fallbackTime)
+            double? speed, bool? lapValid, uint? flags, int? incidents, double? fallbackTime, string playerRowName)
         {
             var pit = raw.StopFlag("OnPitRoad");
             var laps = raw.StopNumber("LapCompleted");
+            var player = raw.StopNumber("PlayerCarIdx");
             if (session.IsInCar != true || session.SessionState != "racing" || session.IsStartSequence
+                || !(player >= 0 && player < RawChannelReader.CarSlots) || player != Math.Truncate(player.Value)
+                || player != raw.StopNumber("DriverCarIdx", true)
                 || !RacingFlags(flags)
                 || string.IsNullOrWhiteSpace(transport) || string.IsNullOrWhiteSpace(session.ObservedSessionId)
                 || string.IsNullOrWhiteSpace(id.CurrentDriverId) || string.IsNullOrWhiteSpace(id.CarId) || !(id.TrackId > 0)
@@ -137,10 +162,14 @@ namespace ThreeSM.EnduranceConnector
                 Interrupt();
                 return;
             }
+            // De spelersrij kan al gewisseld zijn terwijl snapshot.PlayerName nog gelijk is.
+            if (_car.Valid && (_car.PlayerIndex != player || _car.PlayerRowName != playerRowName)) Interrupt();
             var rawTime = raw.StopNumber("LapLastLapTime");
             var evidence = ObserveRace(session.SessionType, Part(transport) + session.ObservedSessionId,
                 IdentityKey(id), session.SessionTimeSeconds, raw.StopNumber("LapDistPct"), speed, pit,
                 (int)laps.Value, lapValid, incidents, rawTime ?? fallbackTime, !rawTime.HasValue);
+            _car.PlayerIndex = (int)player.Value;
+            _car.PlayerRowName = playerRowName;
             if (evidence != null && evidence.Accepted) _car.Pending = evidence;
         }
 
@@ -151,7 +180,7 @@ namespace ThreeSM.EnduranceConnector
             if (evidence == null) return null;
             _car.Pending = null;
             var session = frame.Session;
-            if (IdentityKey(frame.Identity) != _trackKey || Part(frame.TransportSessionId) + session.ObservedSessionId != _raceSessionKey
+            if (IdentityKey(frame.Identity) != _trackKey || Part(frame.TransportSessionId) + session.ObservedSessionId != _raceClock?.Key
                 || !string.Equals(session.SessionType, "Race", StringComparison.OrdinalIgnoreCase)
                 || !session.IsInCar || session.SessionState != "racing" || session.IsStartSequence
                 || session.SessionTimeSeconds != _car.SessionSeconds || frame.Track.OnPitRoad != false)
@@ -175,12 +204,7 @@ namespace ThreeSM.EnduranceConnector
             var race = string.Equals(sessionType, "Race", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrEmpty(sessionKey) && !string.IsNullOrEmpty(carTrackKey);
             BeginTrack(carTrackKey);
-            var activeKey = race ? sessionKey : null;
-            if (!string.Equals(activeKey, _raceSessionKey, StringComparison.Ordinal))
-            {
-                _raceSessionKey = activeKey;
-                Interrupt();
-            }
+
             if (!race || !sessionSeconds.HasValue || !lapDistance.HasValue || !speed.HasValue || !onPitRoad.HasValue)
             {
                 Interrupt();
@@ -193,11 +217,15 @@ namespace ThreeSM.EnduranceConnector
                 Interrupt();
                 return null;
             }
-            if (_car.Valid && sessionSeconds < _car.SessionSeconds)
+            if (sessionKey != _raceClock?.Key) SwitchRace(sessionKey);
+            // Interrupt wist de meetreeks, niet de klokgrens. Een teruggespoeld
+            // bezoek mag ook na een onderbreking niet opnieuw meetellen.
+            if (sessionSeconds < _raceClock.LatestSeconds)
             {
                 Interrupt();
                 return null;
             }
+            _raceClock.LatestSeconds = sessionSeconds.Value;
             if (completed.HasValue && _car.Laps.Count > 0)
             {
                 var previous = _car.Laps[_car.Laps.Count - 1].Lap;

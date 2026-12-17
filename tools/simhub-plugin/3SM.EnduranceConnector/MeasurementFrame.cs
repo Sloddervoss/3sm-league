@@ -243,6 +243,29 @@ namespace ThreeSM.EnduranceConnector
             return MeasurementJson.InjectIntoFrame(coreBodyJson, members);
         }
 
+        // Also used when measurement initialization failed (sender == null).
+        internal static Task<HttpResponseMessage> LaunchLegacyV3(HttpClient http, HttpRequestMessage request,
+            WearLaunchGate gate, MeasurementSender sender, Func<string> buildCore, Func<string, string> finalizeBody,
+            int maxBytes, DateTime attemptUtc, CancellationToken cancellationToken, out MeasurementBatchPlan plan)
+        {
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                var permit = gate.Snapshot();
+                plan = null;
+                var body = buildCore();
+                if (sender != null)
+                    body = sender.BuildBody(body, Encoding.UTF8.GetByteCount(body), attemptUtc, out plan) ?? body;
+                body = finalizeBody(body);
+                if (Encoding.UTF8.GetByteCount(body) > maxBytes) throw new InvalidOperationException("payload_too_large");
+                request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+                var pending = permit.TryStart(() => http.SendAsync(request, cancellationToken));
+                if (pending != null) return pending;
+                plan = null; // no HTTP: never ACK or back off these rows
+                request.Content.Dispose();
+            }
+            throw new InvalidOperationException("wear_permission_changed");
+        }
+
         /// <summary>
         /// Verstuurt één frame inclusief meetserie en verwerkt het ACK.
         ///

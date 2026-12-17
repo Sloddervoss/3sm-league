@@ -118,12 +118,18 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         public void Observe(TelemetrySample sample, string pitVisitId, bool pitServiceCompleted)
         {
-            if (sample == null || sample.Wear == null || !sample.Wear.IsValid) return;
+            if (sample == null) return;
+            if (sample.Wear == null || !sample.Wear.IsValid)
+            {
+                _baselineWear = null;
+                _baselineSetsUsed = null;
+                return;
+            }
             var wear = sample.Wear;
             if (!string.IsNullOrEmpty(sample.SegmentId)) _segmentId = sample.SegmentId;
             if (!string.IsNullOrEmpty(sample.ObservedSessionId)) _observedSessionId = sample.ObservedSessionId;
 
-            if (_baselineWear == null)
+            if (_baselineWear == null || _baselineWear.CaptureEpoch != wear.CaptureEpoch)
             {
                 _baselineWear = wear;
                 _baselineAtUtc = sample.ObservedAtUtc;
@@ -140,6 +146,8 @@ namespace ThreeSM.EnduranceConnector
             var anyIncrease = AnyCornerIncreased(_baselineWear, wear, out var increased);
             var setsIncremented = sample.TyreSetsUsed.HasValue && _baselineSetsUsed.HasValue
                 && sample.TyreSetsUsed.Value > _baselineSetsUsed.Value;
+            // Consume counter changes even when wear did not change on this tick.
+            _baselineSetsUsed = sample.TyreSetsUsed;
 
             if (changed > 0)
             {
@@ -168,7 +176,6 @@ namespace ThreeSM.EnduranceConnector
                 _baselineWear = wear;
                 _baselineAtUtc = sample.ObservedAtUtc;
                 _baselineTick = sample.SdkTick;
-                _baselineSetsUsed = sample.TyreSetsUsed ?? _baselineSetsUsed;
                 return;
             }
 
@@ -184,7 +191,13 @@ namespace ThreeSM.EnduranceConnector
                     "wear ongewijzigd na pitservice: geen bewijs dat opnieuw gemeten is");
                 _baselineAtUtc = sample.ObservedAtUtc;
                 _baselineTick = sample.SdkTick;
-                _baselineSetsUsed = sample.TyreSetsUsed ?? _baselineSetsUsed;
+            }
+            // Restore eligibility when all zones return at the same minimum.
+            if (_baselineWear.IncompleteCorners != wear.IncompleteCorners)
+            {
+                _baselineWear = wear;
+                _baselineAtUtc = sample.ObservedAtUtc;
+                _baselineTick = sample.SdkTick;
             }
         }
 
@@ -256,7 +269,8 @@ namespace ThreeSM.EnduranceConnector
             var any = false;
             for (var corner = 0; corner < 4; corner++)
             {
-                if (after.Corner(corner) - before.Corner(corner) > WearChangeThresholdPercent)
+                if (((before.IncompleteCorners | after.IncompleteCorners) & (1 << corner)) == 0
+                    && after.Corner(corner) - before.Corner(corner) > WearChangeThresholdPercent)
                 {
                     increased[corner] = true;
                     any = true;
