@@ -37,6 +37,8 @@ type State = {
   clock: number | null;
   count: number;
   laps: Map<string, RetainedLapSectors>;
+  /** Presentation only: never part of the current segment or delta calculation. */
+  previousSegment: Map<string, RetainedLapSectors>;
   /**
    * Bevestigde ongeldigheden per auto en ronde. Deze blijven binnen de sessie
    * staan, ook als een later frame de invalidated-sector niet meer meezendt.
@@ -56,6 +58,7 @@ const empty = (input: State["input"], context: string): State => ({
   clock: null,
   count: 0,
   laps: new Map(),
+  previousSegment: new Map(),
   invalidated: new Map(),
   stale: true,
 });
@@ -296,7 +299,47 @@ function update(previous: State | null, input: State["input"], context: string, 
     ? observedCount
     : reset ? 0 : previous?.count ?? 0;
 
+  // A PACE recorder restart can leave only the player in the first poll.
+  // Require a matching complete lap as a layout witness before bridging the
+  // rotation. Never merge segments: only show a dimmed, labelled prior lap.
+  const previousSegment = new Map<string, RetainedLapSectors>();
+  const before = previous?.lastInput;
+  const oldHistory = freshPaceHistory(before);
+  if (previous && before && history && oldHistory && previous.context === context
+    && !identityChanged && !layoutChanged && observedCount > 0 && observedCount === previous.count
+    && clock != null && previous.clock != null && clock >= previous.clock
+    && input.identity?.trackId != null && input.identity.trackId === before.identity?.trackId
+    && input.identity.trackConfig === before.identity?.trackConfig
+    && history.transportSessionId && history.transportSessionId === oldHistory.transportSessionId
+    && history.observedSessionId && history.observedSessionId === oldHistory.observedSessionId
+    && input.session?.observedSessionId === before.session?.observedSessionId
+    && input.session?.sessionType === before.session?.sessionType
+    && (input.timing?.completedLaps ?? -1) >= (before.timing?.completedLaps ?? 0)) {
+    const matchingLap = [...laps].some(([id, lap]) => {
+      const old = previous.laps.get(id);
+      return old && lap.lap != null && old.lap === lap.lap && lap.seconds.length === observedCount
+        && old.seconds.length === observedCount && lap.seconds.every((s, i) => s === old.seconds[i]);
+    });
+    const source = segmentChanged && matchingLap
+      ? new Map([...previous.previousSegment, ...previous.laps])
+      : segmentChanged ? null : previous.previousSegment;
+    for (const o of opponents) {
+      const old = source?.get(o.id);
+      if (!old || old.lap == null || old.observedSessionTime == null || old.seconds.length !== observedCount
+        || nowMs - old.observedAtMs > 15_000 || clock < old.observedSessionTime || clock - old.observedSessionTime > 15
+        || laps.has(o.id) || history.cars.some(c => c.id === o.id && (c.metrics || c.sectors?.length))
+        || invalidated.has(o.id) || previous.invalidated.has(o.id)) continue;
+      const row = before.opponents?.find(car => car.id === o.id);
+      if (!row || o.connected === false || !o.carNumber || row.carNumber !== o.carNumber
+        || row.driverName !== o.driverName || row.lap !== o.lap || o.lap !== old.lap + 1
+        || !o.lastLapSeconds || row.lastLapSeconds !== o.lastLapSeconds
+        || Math.abs(old.seconds.reduce((a, s) => a + s, 0) - o.lastLapSeconds) > 0.100000001) continue;
+      previousSegment.set(o.id, old);
+    }
+  }
+
   return {
+    previousSegment,
     input,
     lastInput: input,
     context,

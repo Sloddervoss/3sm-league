@@ -428,3 +428,47 @@ describe("opponent sector intermittency — sparse PACE field", () => {
     expect(value(view.container, "f0820", 0)).toBeNull();
   });
 });
+
+describe("Premium sparse PACE rotation", () => {
+  const sample = (time: number, segment: string, full = false) => frame({
+    sessionTime: time, segment,
+    cars: [paceCar("player", 4, time, [40, 41, 40.7]),
+      ...(full ? [paceCar("leroy", 4, time, [39, 42, 40.7])] : [])],
+  });
+  it("reserves delta space without displaying stale comparisons", () => {
+    const strip = (v3: V3Normalized) => <RaceTelemetryStrip v3={v3} live stableLayout />;
+    const { container, rerender } = render(strip(sample(600, "a", true)));
+    expect(container.textContent).toContain("+1.000");
+    rerender(strip(frame({ sessionTime: 607, segment: "a", cars: [] })));
+    expect(container.textContent).not.toContain("+1.000");
+    expect(container.querySelectorAll('[data-pitwall-kpi-group="sectoren"] p:nth-child(3)')).toHaveLength(3);
+  });
+  it("bridges a sparse segment with matching lap proof only as dimmed history", () => {
+    const { container, rerender } = render(panel(sample(600, "a", true)));
+    rerender(panel(sample(601, "b")));
+    expect(value(container, "leroy")).toBe("39.000");
+    expect(cellOf(container, "leroy", 0)?.querySelector('[data-retained-stale=true][data-sector-lap="4"]')).toBeTruthy();
+    rerender(panel(sample(602, "b2")));
+    expect(value(container, "leroy")).toBe("39.000");
+    rerender(panel(sample(602, "b2", true)));
+    expect(value(container, "leroy")).toBe("39.000");
+    expect(cellOf(container, "leroy", 0)?.querySelector('[data-retained-stale]')).toBeNull();
+    rerender(panel(sample(603, "c")));
+    rerender(panel(sample(620, "c")));
+    expect(value(container, "leroy")).toBeNull();
+  });
+  it.each(["session", "sim", "clock", "car", "lap", "invalid", "layout", "witness", "driver", "context"])("does not bridge %s", reason => {
+    const { container, rerender } = render(panel(sample(600, "a", true)));
+    const next = sample(601, "b");
+    if (reason === "session") next.paceHistory!.observedSessionId = "other";
+    if (reason === "sim") next.session!.observedSessionId = "other";
+    if (reason === "clock") next.session!.sessionTimeSeconds = 599;
+    if (reason === "layout") next.identity!.trackConfig = "short";
+    if (reason === "witness") next.paceHistory!.cars = [];
+    if (reason === "invalid") next.paceHistory!.cars.push(paceCar("leroy", 4, 601, null, [], { lapValid: false }));
+    next.opponents = FIELD.map(o => o.id !== "leroy" ? o : { ...o,
+      ...(reason === "car" ? { carNumber: "88" } : reason === "driver" ? {driverName: "Replacement"} : reason === "lap" ? {lap: 6} : {}) });
+    rerender(panel(next, reason === "context" ? "other" : undefined));
+    expect(value(container, "leroy")).toBeNull();
+  });
+});

@@ -249,7 +249,8 @@ export function PremiumTimingPanel({
     const legacyComplete = legacySectors?.length === sectorCount;
     // Per cel de nieuwste bruikbare stand: een nieuwe S1 mag direct staan,
     // terwijl S2/S3 nog de vorige ronde zijn. Elke cel toont zijn eigen R.
-    const cachedBefore = retained.laps.get(r.id);
+    const historical = live ? retained.previousSegment.get(r.id) : undefined;
+    const cachedBefore = retained.laps.get(r.id) ?? historical;
     const retainedLap = cachedBefore?.seconds.length === sectorCount ? cachedBefore : undefined;
     const cells = composeSectorCells(live ? timing : null, retainedLap, sectorCount, retained.invalidated.get(r.id));
     const mixedRow = isMixedComposedRow(cells);
@@ -257,7 +258,7 @@ export function PremiumTimingPanel({
     const prior = newestLap != null && r.lap != null && r.lap > newestLap + 1;
     // Dimen betekent "niet meer de laatste afgeronde ronde" of "feed ligt stil",
     // nooit "de meting is vijf seconden oud".
-    const retainedStale = retainedLap != null && (!live || prior);
+    const retainedStale = retainedLap != null && (!live || prior || historical != null);
     const metrics = freshMetrics(v3, r.id);
     // Zelfde ongeldigheidsgrens als de klassieke StandingsWidget: een
     // reset/tow-ronde mag ook niet via de verse PACE-meting als tijd
