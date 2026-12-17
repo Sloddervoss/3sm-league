@@ -25,6 +25,8 @@ namespace ThreeSM.EnduranceConnector
         private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
 
         private readonly object _gate = new object();
+        private readonly object _cacheGate = new object();
+        private long _generation;
         private readonly HttpClient _http;
         private readonly Uri _endpoint;
         private readonly string _cachePath;
@@ -92,6 +94,7 @@ namespace ThreeSM.EnduranceConnector
         {
             lock (_gate)
             {
+                _generation++;
                 _token = token ?? string.Empty;
                 _lastError = string.Empty;
                 _nextPollUtc = DateTime.MinValue;
@@ -101,20 +104,17 @@ namespace ThreeSM.EnduranceConnector
         /// <summary>Wist de oude planning bij unpair of een nieuwe koppeling.</summary>
         internal void Clear()
         {
-            lock (_gate)
+            lock (_cacheGate)
             {
-                _cached = null;
-                _cachedAtUtc = DateTime.MinValue;
-                _lastError = string.Empty;
-            }
-            try
-            {
-                if (!string.IsNullOrWhiteSpace(_cachePath) && File.Exists(_cachePath))
-                    File.Delete(_cachePath);
-            }
-            catch
-            {
-                // Cache verwijderen is best-effort.
+                lock (_gate)
+                {
+                    _generation++;
+                    _token = string.Empty;
+                    _cached = null;
+                    _cachedAtUtc = DateTime.MinValue;
+                    _lastError = string.Empty;
+                }
+                TryDeleteCache();
             }
         }
 
@@ -129,18 +129,19 @@ namespace ThreeSM.EnduranceConnector
                 if (Volatile.Read(ref _disposed) != 0) return;
 
                 string token;
+                long generation;
                 lock (_gate)
                 {
                     token = _token;
                     if (string.IsNullOrWhiteSpace(token)) return;
                     var now = _utcNow();
-                    if (now < _nextPollUtc) return;
+                    if (now < _nextPollUtc || Interlocked.CompareExchange(ref _busy, 1, 0) != 0) return;
+                    generation = _generation;
                     _nextPollUtc = now.AddSeconds(isInCar ? 5 : (iRacingRunning ? 15 : 60));
                 }
 
-                if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0) return;
                 var cancellationToken = _shutdown.Token;
-                var request = Task.Run(() => FetchAsync(token, cancellationToken));
+                var request = Task.Run(() => FetchAsync(token, generation, cancellationToken));
                 lock (_gate) _activeRequest = request;
             }
             catch
@@ -149,7 +150,7 @@ namespace ThreeSM.EnduranceConnector
             }
         }
 
-        private async Task FetchAsync(string token, CancellationToken cancellationToken)
+        private async Task FetchAsync(string token, long generation, CancellationToken cancellationToken)
         {
             try
             {
@@ -165,7 +166,10 @@ namespace ThreeSM.EnduranceConnector
 
                         if (!response.IsSuccessStatusCode)
                         {
-                            SetError(ReadErrorCode(body, (int)response.StatusCode));
+                            var code = ReadErrorCode(body, (int)response.StatusCode);
+                            if ((int)response.StatusCode == 409 && code == "not_bound")
+                                Unbound(generation);
+                            else SetError(generation, code);
                             return;
                         }
 
@@ -173,18 +177,23 @@ namespace ThreeSM.EnduranceConnector
                         if (snapshot == null ||
                             !string.Equals(snapshot.Contract, ExpectedContract, StringComparison.Ordinal))
                         {
-                            SetError("invalid_contract");
+                            SetError(generation, "invalid_contract");
                             return;
                         }
 
                         var now = _utcNow();
-                        lock (_gate)
+                        // Serialize disk changes with Clear without holding the Tick lock during I/O.
+                        lock (_cacheGate)
                         {
-                            _cached = snapshot;
-                            _cachedAtUtc = now;
-                            _lastError = string.Empty;
+                            lock (_gate)
+                            {
+                                if (generation != _generation) return;
+                                _cached = snapshot;
+                                _cachedAtUtc = now;
+                                _lastError = string.Empty;
+                            }
+                            SaveCache(snapshot, now);
                         }
-                        SaveCache(snapshot, now);
                     }
                 }
             }
@@ -194,7 +203,7 @@ namespace ThreeSM.EnduranceConnector
             }
             catch
             {
-                SetError("network_error");
+                SetError(generation, "network_error");
             }
             finally
             {
@@ -202,9 +211,26 @@ namespace ThreeSM.EnduranceConnector
             }
         }
 
-        private void SetError(string code)
+        private void Unbound(long generation)
         {
-            lock (_gate) _lastError = string.IsNullOrWhiteSpace(code) ? "overlay_error" : code;
+            lock (_cacheGate)
+            {
+                lock (_gate)
+                {
+                    if (generation != _generation) return;
+                    _cached = null;
+                    _cachedAtUtc = DateTime.MinValue;
+                    _lastError = "not_bound";
+                    var retry = _utcNow().AddSeconds(30);
+                    if (_nextPollUtc < retry) _nextPollUtc = retry;
+                }
+                TryDeleteCache();
+            }
+        }
+
+        private void SetError(long generation, string code)
+        {
+            lock (_gate) if (generation == _generation) _lastError = string.IsNullOrWhiteSpace(code) ? "overlay_error" : code;
         }
 
         private static string ReadErrorCode(string body, int statusCode)
