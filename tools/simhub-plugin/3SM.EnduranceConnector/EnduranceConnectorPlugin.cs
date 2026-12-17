@@ -954,6 +954,29 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         private void ObserveMeasurements(PluginManager manager, GameData data, bool running, bool isInCar)
         {
+            // Observe once per tick, independent of the outbox and the send gates.
+            if (running && isInCar && data.NewData != null && Settings.TyreTelemetryEnabled)
+            {
+                try
+                {
+                    var raw = new RawChannelReader(data.NewData, property => GetRaw(manager, property));
+                    var pit = CaptureValueRules.OnPitRoad(raw.ReadBool("OnPitRoad"), GetNullableBool(manager, Settings.PitLaneProperty));
+                    if (_tyreTracker.Update(TyreZoneReader.Read(raw), _sessionTime.Read(data.NewData),
+                        Math.Max(0, GetInt(manager, Settings.CompletedLapsProperty, 0)), raw.ReadInt("TireSetsUsed", 0, 255),
+                        pit, DateTime.UtcNow, BuildObservedSessionId(raw) + "|" + ReadSessionType(data.NewData.SessionTypeName, raw)))
+                        _tyreGate.Reset();
+                }
+                catch (Exception)
+                {
+                    _tyreTracker.Reset();
+                    _tyreGate.Reset();
+                }
+            }
+            else
+            {
+                _tyreTracker.Reset();
+                _tyreGate.Reset();
+            }
             if (_measurementPipeline == null || !running || !isInCar || data.NewData == null) return;
             try
             {
@@ -1063,7 +1086,7 @@ namespace ThreeSM.EnduranceConnector
                 TrackTempC = trackTemp,
                 AirTempC = RoundTyreValue(channels.ReadNumber("AirTemp", MinAmbientTempC, MaxAmbientTempC), 1),
                 FuelLitres = CaptureValueRules.FuelLitres(GetNullableDouble(manager, Settings.FuelProperty, false)),
-                Wear = ReadMeasurementWear(channels),
+                Wear = Settings.TyreTelemetryEnabled ? _tyreTracker.MeasurementWear() : null,
             };
             IrSdkImage.PopulateResetEvidence(sample, sdk);
             if (_observationHost != null) _observationHost.BindSample(sample, new ObservationLapContext(
@@ -1098,29 +1121,6 @@ namespace ThreeSM.EnduranceConnector
             return text;
         }
 
-        /// <summary>
-        /// De wear-lezing als één waarde per hoek: de laagste van de drie zones, in procenten
-        /// rest. Ontbreekt voor één hoek elk kanaal, dan is er geen lezing — geen halve wear
-        /// met een verzonnen 0.
-        /// </summary>
-        private static WearReading ReadMeasurementWear(RawChannelReader channels)
-        {
-            var reading = TyreZoneReader.Read(channels);
-            var corners = new double[4];
-            for (var corner = 0; corner < 4; corner++)
-            {
-                double? worst = null;
-                for (var zone = 0; zone < 3; zone++)
-                {
-                    var value = reading.WearPercent[corner][zone];
-                    if (!value.HasValue) continue;
-                    if (!worst.HasValue || value.Value < worst.Value) worst = value;
-                }
-                if (!worst.HasValue) return null;
-                corners[corner] = worst.Value;
-            }
-            return new WearReading(corners[0], corners[1], corners[2], corners[3]);
-        }
 
         /// <summary>
         /// Eén integer SDK-kanaal binnen [minimum, maximum]; onleesbaar of buiten de grens is
@@ -1771,7 +1771,7 @@ namespace ThreeSM.EnduranceConnector
                 // server moet het blok kennen; een oude receiver geeft 422 op een nieuwe key).
                 // 0.7.1: niet meer elk frame — zie PublishTyres (wijziging of 30 s-hartslag).
                 Tyres = Settings.TyreTelemetryEnabled
-                    ? PublishTyres(CaptureTyres(rawChannels, sessionTimeSeconds, completedLaps, inPitLaneProperty), Settings.TyreSnapshotIntervalMilliseconds, onPitRoad == true)
+                    ? PublishTyres(CaptureTyres(rawChannels, sessionTimeSeconds, completedLaps), Settings.TyreSnapshotIntervalMilliseconds, onPitRoad == true)
                     : null,
             };
             var evidence = _pitVisits.AttachPending(frame);
@@ -1835,17 +1835,17 @@ namespace ThreeSM.EnduranceConnector
             return _tyreGate.ShouldPublish(TyreSignature.Of(fresh), now, intervalMilliseconds, inPitLane) ? fresh : null;
         }
 
-        private static V3Tyre CaptureTyre(PluginManager manager, string corner)
+        private V3Tyre CaptureTyre(PluginManager manager, string corner)
         {
             var pressure = VehicleNumber(manager, "TyrePressure" + corner, 2000, true);
             var temperature = VehicleNumber(manager, "TyreTemperature" + corner, 1000, true);
-            var wear = VehicleNumber(manager, "TyreWear" + corner, 100, true);
+            var wear = Settings.TyreTelemetryEnabled ? VehicleNumber(manager, "TyreWear" + corner, 100, true) : null;
             // All-zero SDK defaults are not evidence of a measured/depleted tyre.
             if (!pressure.HasValue && !temperature.HasValue && (!wear.HasValue || wear.Value == 0)) return null;
             return new V3Tyre { Pressure = pressure, Temperature = temperature, WearPercent = wear };
         }
 
-        private static V3Vehicle CaptureVehicle(PluginManager manager, IrSdkImage directSdk)
+        private V3Vehicle CaptureVehicle(PluginManager manager, IrSdkImage directSdk)
         {
             const string prefix = "DataCorePlugin.GameData.NewData.";
             var pressureUnit = GetNullableString(manager, prefix + "TyrePressureUnit");
@@ -1942,15 +1942,9 @@ namespace ThreeSM.EnduranceConnector
         /// Bouwt het optionele bandenblok. Geeft null terug als er niets te melden is: een
         /// leeg blok is duurder dan geen blok (EmitDefaultValue=false doet de rest).
         /// </summary>
-        private V3Tyres CaptureTyres(RawChannelReader channels, double? sessionTimeSeconds, int? lap, bool? inPitLaneProperty)
+        private V3Tyres CaptureTyres(RawChannelReader channels, double? sessionTimeSeconds, int? lap)
         {
-            var reading = TyreZoneReader.Read(channels);
             var setsUsed = channels.ReadInt("TireSetsUsed", 0, 255);
-            // Dezelfde waarneming als track.onPitRoad: ruwe OnPitRoad eerst, de
-            // pitlane-property als vangnet. De tracker krijgt "onbekend" als false, want
-            // zonder waarneming is er geen pit-flank; dat raakt de payload niet.
-            var onPitRoad = CaptureValueRules.OnPitRoad(channels.ReadBool("OnPitRoad"), inPitLaneProperty);
-            _tyreTracker.Update(reading, sessionTimeSeconds, lap, setsUsed, onPitRoad == true, DateTime.UtcNow);
 
             var last = _tyreTracker.Last;
             var wear = ToTyreZones(last == null ? null : last.WearPercent, 2);

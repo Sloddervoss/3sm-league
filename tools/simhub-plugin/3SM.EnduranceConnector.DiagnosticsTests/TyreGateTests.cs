@@ -37,6 +37,45 @@ internal static class TyreGateTests
             pit.ShouldPublish(signature, 1000, interval) && pit.ShouldPublish(signature, 2000, interval, true)
             && !pit.ShouldPublish(signature, 2500, interval),
             "pitstraat dwingt verzenden af, daarna weer gedempt");
+
+    }
+
+    internal static void SnapshotChecks(Action<string, bool, string> check)
+    {
+        var onlySets = new V3Tyres { ObservedAt = "a", Lap = 1, SessionTimeSeconds = 1, Sets = new V3TyreSets { Used = 1 } };
+        var initial = TyreSignature.Of(onlySets);
+        onlySets.ObservedAt = "b"; onlySets.Lap++; onlySets.SessionTimeSeconds++;
+        check("G12", initial == TyreSignature.Of(onlySets), "send time does not change set-only evidence");
+        onlySets.Sets.Used++;
+        check("G13", initial != TyreSignature.Of(onlySets), "set-only increments still publish");
+
+        var tracker = new TyreSnapshotTracker();
+        var t = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+        var incoming = new TyreZoneReading(new[] { new double?[] { 70 } }, null);
+        var fresh = new TyreZoneReading(new[] { new double?[] { 99 } }, null);
+        tracker.Update(incoming, 100, 1, 1, false, t);
+        tracker.Update(fresh, 101, 2, 2, true, t.AddSeconds(1));
+        tracker.Update(fresh, 102, 2, 2, false, t.AddSeconds(2));
+        check("G14", tracker.PitEntry?.SetsUsed == 1 && tracker.PitEntry.SessionTimeSeconds == 101
+            && tracker.PitEntry.WearPercent[0][0] == 70 && tracker.Last.WearPercent[0][0] == 99,
+            "an entire visit between sends retains entry time, incoming wear and incoming counter");
+        tracker.Update(fresh, 110, 2, 2, true, t.AddSeconds(10));
+        check("G15", tracker.PitEntry?.SessionTimeSeconds == 110 && tracker.PitEntry.SetsUsed == 2, "second visit replaces anchor");
+        tracker.Update(fresh, 111, 2, 2, false, t.AddSeconds(11));
+        tracker.Update(fresh, 250, 3, 2, true, t.AddSeconds(150));
+        check("G16", tracker.PitEntry?.SessionTimeSeconds == 250, "expired anchor cannot swallow next flank");
+        tracker.Update(fresh, 370, 4, 2, true, t.AddSeconds(270));
+        check("G17", tracker.PitEntry != null, "120 s inclusive");
+        tracker.Update(fresh, 371, 4, 2, true, t.AddSeconds(271));
+        check("G18", tracker.PitEntry == null, "121 s expires");
+        tracker.Update(incoming, 1, 0, 1, false, t.AddSeconds(272));
+        tracker.Update(new TyreZoneReading(null, null), 2, 0, null, true, t.AddSeconds(273));
+        check("G19", tracker.Last == null && tracker.PitEntry == null, "empty tick cannot fabricate pit wear");
+        tracker.Update(fresh, 10, 0, 1, false, t.AddSeconds(274), "practice");
+        tracker.Update(fresh, 11, 0, 1, true, t.AddSeconds(275), "practice");
+        check("G20", tracker.Update(fresh, 12, 0, 1, false, t.AddSeconds(276), "race")
+            && tracker.Last.SessionTimeSeconds == 12 && tracker.Last.Trigger == "session_start" && tracker.PitEntry == null,
+            "same values and forward clock still restart on session change");
     }
 
     private static V3Tyres Sample(string observedAt, double frontLeftWear, double airTempC)
