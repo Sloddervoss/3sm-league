@@ -153,6 +153,21 @@ internal static class PitVisitLearnerTests
             c("pitvisit_rewind/interrupted", Pass("a", 100) == null && learner.Visits == 1, "onderbreking wist de klokgrens niet");
             c("pitvisit_rewind/later", Pass("a", 200)?.Accepted == true && learner.Visits == 2, "nieuw bezoek na inhalen klok");
             c("pitvisit_rewind/new-session", Pass("b", 0)?.Accepted == true && learner.Visits == 3, "nieuwe sessie mag opnieuw beginnen");
+
+            learner = new PitVisitLearner();
+            const string original = "sim-sub77-s0";
+            c("pitvisit_rewind/original", Pass(original, 100)?.Accepted == true, "eerste bezoek met SubSessionID");
+            learner.ObserveRace("Race", "sim-event88-s0", "track", 109, .35, 50, false);
+            c("pitvisit_rewind/fallback", Pass(original, 100) == null && learner.Visits == 1,
+                "één tick zonder SubSessionID wist de klokgrens niet");
+            c("pitvisit_rewind/resume", Pass(original, 110)?.Accepted == true && learner.Visits == 2,
+                "na terugspoelen telt een nieuw bezoek weer mee");
+            c("pitvisit_rewind/fresh", Pass("sim-sub78-s0", 0)?.Accepted == true && learner.Visits == 3,
+                "andere SubSessionID begint met eigen klok");
+            c("pitvisit_rewind/return", Pass(original, 110) == null && learner.Visits == 3,
+                "ook na een ander bezoek blijft de bijgewerkte klokgrens geldig");
+            c("pitvisit_rewind/independent", Pass("sim-sub78-s0", 10)?.Accepted == true && learner.Visits == 4,
+                "de jongere sessie hoeft de oudere klok niet in te halen");
         });
 
         Try(c, "pitvisit_first", () =>
