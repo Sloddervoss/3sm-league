@@ -1589,7 +1589,7 @@ namespace ThreeSM.EnduranceConnector
                 _pitVisits.ObserveTick(_sessionId, ReadPitIdentity(manager, snapshot, player?.Id, player?.Name), session, raw,
                     GetNullableDouble(manager, Settings.SpeedProperty, false), player == null ? null : PaceBool(player, "LapValid"),
                     _pitRaceFlags, NonNegativeOrNull(GetNullableInt(manager, Settings.IncidentsProperty)),
-                    GetNullableSeconds(manager, Settings.LastLapTimeProperty));
+                    GetNullableSeconds(manager, Settings.LastLapTimeProperty), player?.Name);
             }
             catch { _pitVisits.Interrupt(); }
         }
