@@ -184,6 +184,10 @@ namespace ThreeSM.EnduranceConnector
     /// </summary>
     public sealed class WearReading
     {
+        // Local evidence only. A minimum over fewer zones is not comparable.
+        internal int IncompleteCorners { get; set; }
+        internal object CaptureEpoch { get; set; }
+
         public WearReading(double frontLeft, double frontRight, double rearLeft, double rearRight)
         {
             FrontLeft = frontLeft;

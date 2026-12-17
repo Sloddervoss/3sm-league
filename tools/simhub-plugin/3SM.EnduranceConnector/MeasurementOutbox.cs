@@ -288,6 +288,10 @@ namespace ThreeSM.EnduranceConnector
 
         // -------------------------------------------------------------- uitlezen
 
+        // Both send paths select here, including after a restart. Defer wear rows
+        // while sharing is off; never edit a persisted row, retry count or ACK.
+        internal Func<bool> WearSharingEnabled { get; set; }
+
         /// <summary>
         /// De rijen die nu aangeboden mogen worden: nog niet aan de beurt zijn ze niet,
         /// en de volgorde is die van binnenkomst (oudste eerst).
@@ -297,19 +301,22 @@ namespace ThreeSM.EnduranceConnector
             var batch = new OutboxBatch();
             lock (_gate)
             {
-                Collect(_events, nowUtc, maxEvents, batch.Events);
+                Collect(_events, nowUtc, maxEvents, batch.Events, WearSharingEnabled != null && !WearSharingEnabled());
                 Collect(_laps, nowUtc, maxLaps, batch.Laps);
             }
             return batch;
         }
 
-        private static void Collect(List<OutboxEntry> source, DateTime nowUtc, int max, List<OutboxEntry> target)
+        private static void Collect(List<OutboxEntry> source, DateTime nowUtc, int max, List<OutboxEntry> target, bool deferWear = false)
         {
             if (max <= 0) return;
             foreach (var entry in source)
             {
                 if (target.Count >= max) return;
-                if (entry.Due(nowUtc)) target.Add(entry);
+                if (!entry.Due(nowUtc)) continue;
+                if (deferWear && (MeasurementJson.FrameDeclaresMember(entry.RowJson, "wearAfter")
+                    || MeasurementJson.FrameDeclaresMember(entry.RowJson, "wearBefore"))) continue;
+                target.Add(entry);
             }
         }
 

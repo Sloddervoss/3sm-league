@@ -17,6 +17,15 @@ namespace ThreeSM.EnduranceConnector
     {
         public const int DefaultIntervalMilliseconds = 30000;
 
+        internal static void RemoveWear(TelemetryEnvelopeV3 frame)
+        {
+            frame.Tyres = null;
+            var vehicle = frame.Vehicle;
+            if (vehicle == null) return;
+            foreach (var corner in new[] { vehicle.FrontLeft, vehicle.FrontRight, vehicle.RearLeft, vehicle.RearRight })
+                if (corner != null) corner.WearPercent = null;
+        }
+
         private string _signature;
         private long _publishedAtMs;
         private bool _published;
@@ -66,9 +75,13 @@ namespace ThreeSM.EnduranceConnector
         {
             if (tyres == null) return null;
             var sb = new StringBuilder(192);
-            Text(sb, tyres.ObservedAt);
-            DoubleValue(sb, tyres.SessionTimeSeconds);
-            IntValue(sb, tyres.Lap);
+            // Without a zone snapshot these are frame timestamps, not refresh evidence.
+            if (tyres.WearPercent != null || tyres.CarcassTempC != null)
+            {
+                Text(sb, tyres.ObservedAt);
+                DoubleValue(sb, tyres.SessionTimeSeconds);
+                IntValue(sb, tyres.Lap);
+            }
             Text(sb, tyres.Trigger);
             IntValue(sb, tyres.CompoundId);
             Zones(sb, tyres.WearPercent);
