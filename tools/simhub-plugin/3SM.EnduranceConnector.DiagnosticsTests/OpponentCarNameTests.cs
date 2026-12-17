@@ -268,6 +268,64 @@ internal static class OpponentCarNameTests
                 + "; rijen=" + rows.GetArrayLength() + "; player en core-telemeterie behouden");
         }
 
+        // A core that fits by itself but not with the empty mixed-series wrapper.
+        var edge = BudgetFrame(0);
+        edge.SchemaRevision = MeasurementContract.SchemaRevision;
+        edge.Capabilities = V3Capabilities.From(ConnectorCapabilities.Implemented());
+        foreach (var row in edge.Opponents) row.CarName = null;
+        edge.Opponents[0].TeamName += new string('x', 23999 - Encoding.UTF8.GetByteCount(Serialize(edge)));
+        var safe = V3PayloadBudget.Trim(edge, Serialize, 24000);
+        Check("mixed-overhead", safe.OriginalBytes == 23999 && ObservationSendPlanner.Plan(null, null, null,
+            ConnectorCapabilities.Implemented().ToJson(), safe.Body, safe.FinalBytes,
+            new MeasurementLimits { MaxFrameBodyBytes = 24000 }, DateTime.UtcNow).ErrorCode == null,
+            "mixed planner accepts core plus empty series: " + safe.FinalBytes);
+
+        foreach (var scenario in new[] { "long", "burst", "combined", "partial", "extreme" })
+        {
+            var frame = BudgetFrame(0);
+            frame.SchemaRevision = MeasurementContract.SchemaRevision;
+            frame.Capabilities = V3Capabilities.From(ConnectorCapabilities.Implemented());
+            frame.PitVisits = new List<V3PitVisit> { new V3PitVisit {
+                EntryPct = .95, ExitPct = .07, LaneSeconds = 49.25, StandingSeconds = 21.5, StretchSeconds = 12.25 } };
+            frame.Opponents = frame.Opponents.Take(40).Reverse().ToArray(); // player last
+            foreach (var row in frame.Opponents)
+            {
+                row.IRating = 2500; row.SafetyRating = 3.45; row.LicenseClass = "A";
+                if (scenario != "burst")
+                {
+                    row.TeamName = new string('T', 80);
+                    row.DriverName = row.DriverName.PadRight(80, scenario == "long" ? 'D' : '界');
+                }
+                if (scenario == "extreme" && !row.IsPlayer) row.Id += new string('界', 100);
+                if (scenario == "partial") row.Id += new string('a', 40);
+            }
+            if (scenario != "long") frame.LapTimes = frame.Opponents.Select(row => new LapTimeDto {
+                CarId = row.Id, SessionKey = "simhub-00000000000000000000000000000001:2:12345678",
+                Lap = 12, Seconds = 103.259, Source = "sdk" }).ToList();
+            var before = Serialize(frame);
+            var trimmed = V3PayloadBudget.Trim(frame, Serialize, 24000);
+            var mixed = ObservationSendPlanner.Plan(null, null, null, ConnectorCapabilities.Implemented().ToJson(),
+                trimmed.Body, trimmed.FinalBytes, new MeasurementLimits { MaxFrameBodyBytes = 24000 }, DateTime.UtcNow);
+            using (var doc = JsonDocument.Parse(trimmed.Body))
+            {
+                var root = doc.RootElement;
+                var rows = root.GetProperty("opponents").EnumerateArray().ToArray();
+                Check("oversize-" + scenario, trimmed.OriginalBytes > 24000 && trimmed.FinalBytes <= 24000
+                    && trimmed.FinalBytes == Encoding.UTF8.GetByteCount(trimmed.Body) && mixed.ErrorCode == null
+                    && Serialize(frame) == before && root.GetProperty("pitVisits").GetRawText() == Serialize(frame.PitVisits)
+                    && root.GetProperty("identity").GetRawText() == Serialize(frame.Identity)
+                    && root.GetProperty("timing").GetRawText() == Serialize(frame.Timing)
+                    && rows.Last().GetProperty("isPlayer").GetBoolean()
+                    && rows.Last().GetProperty("driverName").GetString() == frame.Opponents.Last().DriverName
+                    && (scenario == "extreme" || rows.Select(row => row.GetProperty("id").GetString()).SequenceEqual(frame.Opponents.Select(row => row.Id)))
+                    && (scenario != "partial" || (root.TryGetProperty("lapTimes", out var part)
+                        && part.GetArrayLength() > 0 && part.GetArrayLength() < frame.LapTimes.Count
+                        && part.GetRawText() == Serialize(frame.LapTimes.Take(part.GetArrayLength()).ToList())))
+                    && ((scenario != "burst" && scenario != "combined") || root.GetProperty("lapTimes").GetRawText() == Serialize(frame.LapTimes)),
+                    trimmed.OriginalBytes + " -> " + trimmed.FinalBytes + " B; " + string.Join("+", trimmed.Stages));
+            }
+        }
+
         // Zelfs wanneer het frame mét modellen nog onder 24000 past, mogen de
         // optionele namen de vaste 4096 B pace-ruimte niet opeten. Dit frame is
         // 23,5 kB met namen; zonder namen blijft er ruimte voor de pace-root.
@@ -302,6 +360,15 @@ internal static class OpponentCarNameTests
                 () => ConnectorCapabilities.Implemented().ToJson(),
                 new MeasurementLimits { MaxFrameBodyBytes = 24000 });
             var now = new DateTime(2026, 11, 10, 22, 0, 0, DateTimeKind.Utc);
+            var due = outbox.Due(now, 20, 3);
+            MeasurementBatchPlan tightPlan;
+            var tightBody = sender.BuildBody(safe.Body, safe.FinalBytes, now, out tightPlan);
+            var tightMixed = ObservationSendPlanner.Plan(due, null, null, ConnectorCapabilities.Implemented().ToJson(),
+                safe.Body, safe.FinalBytes, new MeasurementLimits { MaxFrameBodyBytes = 24000 }, now);
+            Check("tight-outbox", due.Events.Count == 1 && tightBody == null && tightPlan.DeferredEvents == 1
+                && tightMixed.ErrorCode == null && tightMixed.Body == null && tightMixed.LegacyPlan.DeferredEvents == 1
+                && outbox.Due(now, 20, 3).Events.Single().Uid == due.Events.Single().Uid,
+                "legacy and mixed defer the same event without acknowledging it");
             MeasurementBatchPlan beforePlan;
             sender.BuildBody(unTrimmedCore, Encoding.UTF8.GetByteCount(unTrimmedCore), now, out beforePlan);
             MeasurementBatchPlan afterPlan;
