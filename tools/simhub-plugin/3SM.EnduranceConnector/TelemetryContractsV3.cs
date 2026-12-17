@@ -12,6 +12,8 @@ namespace ThreeSM.EnduranceConnector
     [DataContract]
     public sealed class TelemetryEnvelopeV3
     {
+        internal TelemetryEnvelopeV3 ShallowCopy() => (TelemetryEnvelopeV3)MemberwiseClone();
+
         // This extension may only use bytes left after measurements and pace.
         [IgnoreDataMember] public V3StopEvidence StopEvidence { get; set; }
         [DataMember(Name = "paceCapture", Order = 19, EmitDefaultValue = false)] public PaceCaptureFrame PaceCapture { get; set; }
@@ -147,6 +149,8 @@ namespace ThreeSM.EnduranceConnector
     [DataContract]
     public sealed class V3Tyres
     {
+        internal V3Tyres ShallowCopy() => (V3Tyres)MemberwiseClone();
+
         // Moment waarop de connector de wear/karkaswaarde voor het eerst zag (niet het
         // verzendmoment; dat is envelope.capturedAt). De leeftijd is capturedAt - observedAt.
         [DataMember(Name = "observedAt", Order = 1)] public string ObservedAt { get; set; }
@@ -201,6 +205,8 @@ namespace ThreeSM.EnduranceConnector
     [DataContract]
     public sealed class V3TyrePitEntry
     {
+        internal V3TyrePitEntry ShallowCopy() => (V3TyrePitEntry)MemberwiseClone();
+
         [DataMember(Name = "observedAt", Order = 1)] public string ObservedAt { get; set; }
         [DataMember(Name = "sessionTimeSeconds", Order = 2, EmitDefaultValue = false)] public double? SessionTimeSeconds { get; set; }
         [DataMember(Name = "lap", Order = 3, EmitDefaultValue = false)] public int? Lap { get; set; }
@@ -269,6 +275,8 @@ namespace ThreeSM.EnduranceConnector
     [DataContract]
     public sealed class V3Opponent
     {
+        internal V3Opponent ShallowCopy() => (V3Opponent)MemberwiseClone();
+
         [DataMember(Name = "id", Order = 1)] public string Id { get; set; }
         [DataMember(Name = "carNumber", Order = 2)] public string CarNumber { get; set; }
         [DataMember(Name = "driverName", Order = 3)] public string DriverName { get; set; }

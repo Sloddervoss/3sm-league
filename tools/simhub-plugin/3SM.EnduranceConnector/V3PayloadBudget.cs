@@ -18,9 +18,9 @@ namespace ThreeSM.EnduranceConnector
     /// precies dezelfde volgorde bewijzen als de net48-plugin gebruikt.
     ///
     /// Volgorde is bewust: eerst de optionele automodellen (additief, cosmetisch),
-    /// daarna pas karkastemperaturen en het pitEntry-anker. De opponentstabel, de
-    /// player-rij, de core/telemeterie en de meet-/ACK-batch worden nooit verwijderd of
-    /// ingekort. Het budget zelf wordt niet verhoogd; de aanroeper levert de grens.
+    /// daarna karkastemperaturen en het pitEntry-anker. Pas bij verdere overschrijding
+    /// vervallen metadata, losse rondetijden en als laatste niet-player-rijen. Nooit
+    /// de kern, pitVisits of de meet-/ACK-batch (die wordt pas hierna samengesteld).
     /// </summary>
     public static class V3PayloadBudget
     {
@@ -30,6 +30,10 @@ namespace ThreeSM.EnduranceConnector
         /// optionele automodellen mogen die ruimte niet opeten.
         /// </summary>
         public const int PaceReserveBytes = 4096;
+
+        // Mixed planning checks even the empty series. Injection replaces the two
+        // braces of Batch with one separator; production already declares both headers.
+        private static readonly int SeriesBytes = MeasurementJson.Bytes(MeasurementJson.Batch(null, null)) - 1;
 
         public static V3PayloadBudgetResult Trim(
             TelemetryEnvelopeV3 envelope,
@@ -64,7 +68,20 @@ namespace ThreeSM.EnduranceConnector
                 }
             }
             var carNameLimit = maxBytes > PaceReserveBytes ? maxBytes - PaceReserveBytes : 0;
+            if (envelope.SchemaRevision != 0 && envelope.Capabilities != null)
+                maxBytes -= SeriesBytes;
             if (original <= maxBytes && (!hasCarNames || original <= carNameLimit)) return result;
+
+            // Only detach paths we write. The same snapshot may still be needed by
+            // the legacy fallback; tyre anchors can survive into subsequent ticks.
+            envelope = envelope.ShallowCopy();
+            if (envelope.Opponents != null)
+                envelope.Opponents = Array.ConvertAll(envelope.Opponents, row => row?.ShallowCopy());
+            if (envelope.Tyres != null)
+            {
+                envelope.Tyres = envelope.Tyres.ShallowCopy();
+                envelope.Tyres.PitEntry = envelope.Tyres.PitEntry?.ShallowCopy();
+            }
 
             if (hasCarNames)
             {
@@ -90,14 +107,83 @@ namespace ThreeSM.EnduranceConnector
                     return Finish(result, body);
             }
 
-            // 3. Het pitEntry-anker als laatste redmiddel.
+            // 3. Het pitEntry-anker.
             if (envelope.Tyres != null && envelope.Tyres.PitEntry != null)
             {
                 envelope.Tyres.PitEntry = null;
                 body = serialize(envelope);
                 result.Stages.Add("pitEntry");
+                if (Encoding.UTF8.GetByteCount(body) <= maxBytes) return Finish(result, body);
+            }
+
+            var rows = envelope.Opponents;
+            if (rows != null)
+            {
+                // Preserve stable IDs, numbers, classes, timing and the player's labels.
+                if (Array.Exists(rows, r => r != null && (r.IRating != null || r.SafetyRating != null || r.LicenseClass != null)))
+                {
+                    foreach (var row in rows)
+                    {
+                        if (row == null) continue;
+                        row.IRating = null;
+                        row.SafetyRating = null;
+                        row.LicenseClass = null;
+                    }
+                    result.Stages.Add("ratings");
+                    body = serialize(envelope);
+                    if (Encoding.UTF8.GetByteCount(body) <= maxBytes) return Finish(result, body);
+                }
+                foreach (var row in rows)
+                {
+                    if (row == null || row.IsPlayer) continue;
+                    row.TeamName = null;
+                    row.DriverName = null;
+                }
+                result.Stages.Add("opponentLabels");
+                body = serialize(envelope);
+                if (Encoding.UTF8.GetByteCount(body) <= maxBytes) return Finish(result, body);
+            }
+
+            // lapTimes is best-effort, NOT the durable lapSummaries outbox. Keep
+            // whole records only, in capture order. Never shorten an identifier.
+            var laps = envelope.LapTimes;
+            if (laps != null)
+            {
+                result.Stages.Add("lapTimes");
+                body = FitPrefix(laps.Count, maxBytes, count =>
+                {
+                    envelope.LapTimes = count == 0 ? null : laps.GetRange(0, count);
+                    return serialize(envelope);
+                });
+                if (Encoding.UTF8.GetByteCount(body) <= maxBytes) return Finish(result, body);
+            }
+            if (rows != null && rows.Length > 0)
+            {
+                result.Stages.Add("opponents");
+                body = FitPrefix(rows.Length, maxBytes, count =>
+                {
+                    envelope.Opponents = Array.FindAll(rows, row => row != null && (row.IsPlayer || count-- > 0));
+                    return serialize(envelope);
+                });
             }
             return Finish(result, body);
+        }
+
+        // Each additional complete record increases UTF-8 length. If even the
+        // minimum is too large, leave the sender's hard rejection guard in charge.
+        private static string FitPrefix(int length, int limit, Func<int, string> render)
+        {
+            var best = render(0);
+            if (Encoding.UTF8.GetByteCount(best) > limit) return best;
+            var low = 0;
+            while (low + 1 < length)
+            {
+                var mid = low + (length - low) / 2;
+                var candidate = render(mid);
+                if (Encoding.UTF8.GetByteCount(candidate) > limit) length = mid;
+                else { best = candidate; low = mid; }
+            }
+            return best;
         }
 
         private static V3PayloadBudgetResult Finish(V3PayloadBudgetResult result, string body)
