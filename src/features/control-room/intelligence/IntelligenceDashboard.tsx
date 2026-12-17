@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { ApiReliability } from "./ApiReliability";
 import { useLanguage } from "@/i18n/useLanguage";
 import { supabase } from "@/integrations/supabase/client";
 import { kinds, reasons, snapshot, type Snapshot } from "./snapshot";
@@ -23,6 +24,7 @@ export default function IntelligenceDashboard() {
   const query = useQuery({ queryKey: ["control-room", "intelligence", mount], queryFn: loadReport,
     gcTime: 0, retry: false, refetchOnWindowFocus: true });
   return <section data-no-translate lang={language} className="space-y-5 text-sm text-gray-300 [overflow-wrap:anywhere]">
+    <ApiReliability />
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h2 className="font-heading text-xl font-black text-white">{nl ? "Bandenslijtage en pitstops" : "Tyre wear and pit stops"}</h2>
       <button type="button" className="rounded-lg border border-white/20 px-4 py-2 font-semibold text-white hover:bg-white/10 disabled:opacity-60"
