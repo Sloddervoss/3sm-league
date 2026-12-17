@@ -1,0 +1,17 @@
+[Unit]
+Description=3SM secondary Cloudflare connector
+After=network-online.target docker.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+[Service]
+DynamicUser=yes
+NoNewPrivileges=yes
+LoadCredential=tunnel.json:/etc/3sm-replica/tunnel.json
+LoadCredential=origin.crt:/etc/3sm-replica/origin.crt
+LoadCredential=config.yml:/etc/3sm-replica/config.yml
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --config %d/config.yml --metrics 127.0.0.1:20242 run
+Restart=always
+RestartSec=5
+TimeoutStopSec=45
+[Install]
+WantedBy=multi-user.target

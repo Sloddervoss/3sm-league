@@ -13,6 +13,8 @@
     <NoWarn>$(NoWarn);CA1416</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\3SM.EnduranceConnector\OverlayClient.cs" Link="OverlayClient.cs" />
+    <Compile Include="..\3SM.EnduranceConnector\OverlayContracts.cs" Link="OverlayContracts.cs" />
     <Compile Include="..\3SM.EnduranceConnector\PaceCapture.cs" Link="PaceCapture.cs" />
     <Compile Include="..\3SM.EnduranceConnector\PitVisitLearner.cs" Link="PitVisitLearner.cs" />
     <Compile Include="..\3SM.EnduranceConnector\SectorProgressMonitor.cs" Link="SectorProgressMonitor.cs" />
@@ -31,6 +33,7 @@
     <!-- Automodel per tegenstander uit DriverInfo (objectboom of YAML). Puur. -->
     <Compile Include="..\3SM.EnduranceConnector\OpponentCarName.cs" Link="OpponentCarName.cs" />
     <Compile Include="..\3SM.EnduranceConnector\V3PayloadBudget.cs" Link="V3PayloadBudget.cs" />
+    <Compile Include="..\3SM.EnduranceConnector\IngestRejectionGate.cs" Link="IngestRejectionGate.cs" />
     <!-- 0.7.3.1: bronkeuze voor de pace-opname. Puur, dus hier te bewijzen. -->
     <Compile Include="..\3SM.EnduranceConnector\PaceSourceSelection.cs" Link="PaceSourceSelection.cs" />
     <Compile Include="..\3SM.EnduranceConnector\LapAttribution.cs" Link="LapAttribution.cs" />

@@ -72,6 +72,7 @@ namespace ThreeSM.EnduranceConnector
         private long _sequence = -1;
         private long _lastQueuedMilliseconds;
         private int _sendBusy;
+        private readonly IngestRejectionGate _rejections = new IngestRejectionGate();
         private int _ending;
         private Task _activeSend = Task.FromResult(0);
         private Task<bool> _activePairing = Task.FromResult(false);
@@ -791,7 +792,9 @@ namespace ThreeSM.EnduranceConnector
                     }
                     var interval = Math.Max(500, Settings.SendIntervalMilliseconds);
                     var now = _sendClock.ElapsedMilliseconds;
-                    if (now - _lastQueuedMilliseconds < interval || Interlocked.CompareExchange(ref _sendBusy, 1, 0) != 0) return;
+                    if (now - _lastQueuedMilliseconds < interval) return;
+                    if (central && _rejections.Defer(_sessionId, now)) return;
+                    if (Interlocked.CompareExchange(ref _sendBusy, 1, 0) != 0) return;
                     _lastQueuedMilliseconds = now;
                     if (central)
                     {
@@ -2441,6 +2444,7 @@ namespace ThreeSM.EnduranceConnector
                     () => SendLegacyV3Async(envelope, endpoint, token, identity, cancellationToken), cancellationToken).ConfigureAwait(false);
                 if (result != null)
                 {
+                    _rejections.Record(envelope.TransportSessionId, result.HttpStatus, _sendClock.ElapsedMilliseconds);
                     DiagnosticsClient diagnostics;
                     lock (_diagnosticsGate) diagnostics = _diagnostics;
                     if (diagnostics != null)
@@ -2497,6 +2501,7 @@ namespace ThreeSM.EnduranceConnector
                     request.Content = new StringContent(body, Encoding.UTF8, "application/json");
                     using (var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false))
                     {
+                        _rejections.Record(envelope.TransportSessionId, (int)response.StatusCode, _sendClock.ElapsedMilliseconds);
                         if (diagnosticsAtAttempt != null) diagnosticsAtAttempt.RecordIngestResult(attemptUtc, (int)response.StatusCode, response.IsSuccessStatusCode);
                         ingestResultRecorded = true;
                         if (!response.IsSuccessStatusCode) throw new HttpRequestException("relay HTTP " + (int)response.StatusCode);
@@ -2531,10 +2536,7 @@ namespace ThreeSM.EnduranceConnector
                 MarkMeasurementAttempt(measurementPlan);
                 if (Volatile.Read(ref _ending) == 0) Status = "Relayfout · " + error.Message;
             }
-            finally
-            {
-                Volatile.Write(ref _sendBusy, 0);
-            }
+            // SendV3Async owns the single-flight slot, including the legacy callback.
         }
 
         // S2E1: narrow response observer for the feature-off legacy 202. Memory-only;

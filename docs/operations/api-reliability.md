@@ -1,0 +1,14 @@
+# 3SM — API reliability, 17 December 2026
+
+Release gate: original site e6aceed8, frontend and SQL f0091829, monitor 2fd50511. Do not deploy the site from /opt/3sm. No bot files, Edge Functions, public DLL or manifest changed by this package.
+
+## Checks
+
+- External: scheduled-only three-sm-reliability Worker (every minute), D1 checks table. No public route. Reader only on management host, ~/.hermes/rel2-d1.json 0600. Validate two successive timestamps and payloads, not just cron config. This is Cloudflare's own network, not an independent provider. No external DNS/TLS breakdown.
+- Management host: systemctl --user status 3sm-reliability.timer; journalctl --user -u 3sm-reliability.service -n 10. Code ~/.local/lib/3sm-reliability, SQLite ~/.local/state/3sm-reliability/reliability.sqlite. Linger required. Every 30s via SSH; no bot credentials stored on management host. Missing web probe leaves a gap; dashboard goes stale after 120s. Failed ticks need journal review. Discord outage or total WAN loss can delay delivery; alerts are not an independent pager. Actual public/LAN failures and recovery debounce at 3 bad / 2 good; no coverage before measurement. D1 catches up in batches. External feed becomes stale after 15 min. Kong errors aggregate by endpoint/status over completed minutes, not users or incidents.
+- SQL 20261217110000_api_reliability.sql: forward ef818f4bbf6af48def6b648c8ac7189678336accbd2a280b29ccca14bccde8a4; rollback b02e08c76cfe43a8cbaf99f3e91c19a51a3fc5eadccb1f56361a9e789c20b674. Only latest aggregate on self-hosted DB. Verify observed_at advances, actual super-admin read and ordinary user denial. Backup on 3sm-docker /root/3sm-release-backups/rel2-639a5342. No access via direct client table grants.
+- Replica: 3sm-web cloudflared localhost:20241, 3sm-docker 3sm-replica localhost:20242. Check /ready and cloudflared_tunnel_ha_connections (4 each). API forwarded to loopback Kong, site via TLS to .19:9444 with .23 allowlist and replica-origin.internal trust, rotate before 2029-03-21. Keep both hostname rules in sync. Shared WAN, gateway, web origin and DB remain failure points. Failover PASS 10:20:57 UTC, 4 paired GETs with primary stopped; both restored. Do not run failover.py during active use.
+
+## Rollback
+
+Stop and disable the user timer and stop the service. Restore /opt/3sm-release-e6aceed8 dist under site lock, assets first without deletion, protect downloads, pin SEO to that release with Node 24 and verify public entry. Only then run the paired rollback via docker exec -i supabase-db psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d postgres and reload PostgREST schema. Preserve SQLite and backups. To remove redundancy independently first verify primary /ready and 4 connections, disable --now 3sm-replica on Docker, then remove only the replica nginx snippet on web, nginx -t and reload. Disable the dedicated Worker schedule separately and verify; never remove a shared tunnel or account subdomain.

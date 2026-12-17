@@ -1,0 +1,9 @@
+[Unit]
+Description=3SM API health and incident reporting
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/state/3sm-reliability
+ExecStart=/usr/bin/python3 -B %h/.local/lib/3sm-reliability/monitor.py
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=29
