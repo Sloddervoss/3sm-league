@@ -11,7 +11,7 @@ const snapshot = {
   at, lan:check, public:{ ...check, ok:false, status:null, error:'timeout' }, tunnel:4, replica:null, external:null,
   windows:[{ days:7, source:'public', samples:5, ok:0, p95Ms:null }],
   incidents:[{ start:at, end:null, source:'public', cause:'timeout' }],
-  simhub:[{ endpoint:'simhub-ingest-v3', status:422, count:2 }], simhubSince:at,
+  simhub:[{ endpoint:'simhub-ingest-v3', status:422, count:2 }, { endpoint:'simhub-diagnostic', status:429, count:8 }], simhubSince:at,
 };
 
 test('API reliability: disposable database', async t => {

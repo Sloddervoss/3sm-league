@@ -81,7 +81,7 @@ BEGIN
   END LOOP;
   FOR item IN SELECT value FROM jsonb_array_elements(p_snapshot->'simhub') LOOP
     IF jsonb_typeof(item) <> 'object' OR NOT (item ?& counts) OR item - counts <> '{}'
-      OR (item->>'endpoint' IN ('simhub-control','simhub-ingest','simhub-ingest-v3','simhub-overlay','simhub-pair','simhub-practice','simhub-version')) IS NOT TRUE
+      OR (item->>'endpoint' IN ('simhub-control','simhub-diagnostic','simhub-ingest','simhub-ingest-v3','simhub-overlay','simhub-pair','simhub-practice','simhub-version')) IS NOT TRUE
       OR (item->'status')::text !~ '^[1-5][0-9]{2}$' OR (item->'count')::text !~ '^[0-9]{1,9}$'
     THEN RAISE invalid_parameter_value; END IF;
   END LOOP;
