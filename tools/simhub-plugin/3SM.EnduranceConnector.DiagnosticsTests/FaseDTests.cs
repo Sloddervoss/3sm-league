@@ -382,6 +382,12 @@ internal static class FaseDTests
                     return 1;
                 }
             }
+            if (args[0] == "--only-rejections")
+            {
+                Group("RejectionTests", () => RejectionTests.Run(Check));
+                Console.WriteLine("SUMMARY PASS=" + passed + " FAIL=" + failed);
+                return failed == 0 && passed > 0 ? 0 : 1;
+            }
             if (string.Equals(args[0], "--only-driver-ratings", StringComparison.Ordinal))
             {
                 Group("DriverRatingTests", () => DriverRatingTests.Run(Check));
@@ -531,6 +537,7 @@ internal static class FaseDTests
             irSdkChecks = IrSdkReaderTests.Run(Check);
             // Elke groep in zijn eigen try: een fout in de ene groep mag de andere groepen
             // niet verbergen (een fixture die niet meer klopt gooide eerder de hele run om).
+            baselineChecks += Group("RejectionTests", () => RejectionTests.Run(Check));
             baselineChecks += Group("FlagMappingTests", () => FlagMappingTests.Run(Check));
             baselineChecks += Group("DriverRatingTests", () => DriverRatingTests.Run(Check));
             baselineChecks += Group("OpponentCarNameTests", () => OpponentCarNameTests.Run(Check));
