@@ -495,6 +495,8 @@ namespace ThreeSM.EnduranceConnector
             {
                 if (response == null)
                     _readiness.Fail(request, ObservationReadinessReasons.TransportFailure);
+                else if (response.Status == ObservationTransportStatus.PermissionChanged)
+                    return response; // No HTTP; keep readiness for the replacement plan.
                 else if (response.Status == ObservationTransportStatus.BindingChanged)
                     _readiness.Fail(request, ObservationReadinessReasons.RequestNotSent);
                 else

@@ -53,6 +53,7 @@ internal static class MeasurementObservationHostTests
         LazyLease(counted).GetAwaiter().GetResult();
         LazyFailures(counted).GetAwaiter().GetResult();
         DefaultOff(counted).GetAwaiter().GetResult();
+        WearAtLaunch(counted).GetAwaiter().GetResult();
         Vertical(counted).GetAwaiter().GetResult();
         LongLap(counted).GetAwaiter().GetResult();
         Lifecycle(counted).GetAwaiter().GetResult();
@@ -122,6 +123,74 @@ internal static class MeasurementObservationHostTests
                 + "],\"duplicates\":[],\"superseded\":[],\"rejected\":[],\"stored\":true}";
         };
         return "{\"measurements\":{\"events\":" + series("measurementEvents") + ",\"laps\":" + series("lapSummaries") + "}}";
+    }
+
+    private static async Task WearAtLaunch(Action<string, bool, string> check)
+    {
+        var dir = DirectoryFor("wear-launch");
+        var box = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+        var settings = new ConnectorSettings { TyreTelemetryEnabled = true };
+        box.WearLaunch = new WearLaunchGate();
+        box.WearSharingEnabled = () => settings.TyreTelemetryEnabled;
+        var ids = new MeasurementIdFactory();
+        var now = T0.AddMinutes(2);
+        foreach (var wear in new[] { true, false })
+        {
+            var row = new MeasurementEventRecord {
+                EventUid = ids.NewEventUid(), EventId = ids.NextEventLabel(), Kind = wear ? "wear" : "pit_entry",
+                SegmentId = "seg-a", ObservedSessionId = "session-a", ObservedAtUtc = T0, RecordRevision = 1,
+                WearBefore = wear ? new WearReading(80, 80, 80, 80) : null,
+                WearAfter = wear ? new WearReading(70, 70, 70, 70) : null,
+                Evidence = new TyreEvidence("wear_channels", new[] { "wear_percent" }, "test"), Confidence = 0.4
+            };
+            if (!box.Enqueue(row, out var reason)) throw new Exception(reason);
+        }
+        var original = box.Due(now, 2, 0).Events[0];
+        var saved = original.RowJson;
+        var handler = new Handler { Reply = AckAll };
+        using (var http = new HttpClient(handler))
+        using (var host = new ObservationProducerHost(box, ids, Identity(), () => true, () => true,
+            fence => new ObservationLedgerStore(Path.Combine(dir, "obs.json"), fence),
+            new HttpObservationSendTransport(http, 16384), () => "{}", null, () => now))
+        {
+            Func<string> core = () => settings.TyreTelemetryEnabled ? "{\"fuel\":42,\"tyres\":{}}" : "{\"fuel\":42}";
+            var finalizedWithWear = false;
+            Func<string, string> revoke = body => {
+                finalizedWithWear |= body.Contains("tyres") && body.Contains("wearBefore") && body.Contains("wearAfter");
+                if (!Task.Run(() => box.WearLaunch.Update(settings, s => s.TyreTelemetryEnabled = false)).Wait(5000))
+                    throw new TimeoutException("settings blocked by finalizer");
+                return body;
+            };
+            using (var request = new HttpRequestMessage(HttpMethod.Post, Endpoint))
+            {
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "synthetic");
+                var sender = new MeasurementSender(box, http, () => "{}", null);
+                using (await MeasurementSender.LaunchLegacyV3(http, request, box.WearLaunch, sender, core, revoke,
+                    24576, now, CancellationToken.None, out var plan))
+                {
+                    check("wear-legacy", finalizedWithWear && handler.Calls == 1 && handler.Body.Contains("pit_entry")
+                        && handler.Body.Contains("\"fuel\":42") && !handler.Body.Contains("tyres") && !handler.Body.Contains("wearBefore")
+                        && !handler.Body.Contains("wearAfter") && plan.Batch.Events.Count == 1
+                        && handler.Body.Contains(plan.Batch.Events[0].RowJson), "legacy ACK set matches only the posted non-wear row");
+                }
+            }
+            box.WearLaunch.Update(settings, s => s.TyreTelemetryEnabled = true);
+            finalizedWithWear = false;
+            handler.Calls = 0;
+            await host.SendAsync(core, Endpoint, host.Snapshot(), now, revoke,
+                () => throw new Exception("unexpected fallback"), CancellationToken.None);
+            check("wear-finalization", finalizedWithWear && handler.Calls == 1 && handler.Body.Contains("pit_entry")
+                && handler.Body.Contains("\"fuel\":42") && !handler.Body.Contains("tyres") && !handler.Body.Contains("wearBefore")
+                && !handler.Body.Contains("wearAfter"), "late opt-out replans the single HTTP body");
+            box.WearLaunch.Update(settings, s => s.TyreTelemetryEnabled = true);
+            var remaining = box.Due(now, 2, 0).Events;
+            check("wear-ack", remaining.Count == 1 && remaining[0] == original && original.RowJson == saved
+                && original.Attempts == 0, "only the posted pit row is ACKed");
+            await host.SendAsync(core, Endpoint, host.Snapshot(), now, null,
+                () => throw new Exception("unexpected fallback"), CancellationToken.None);
+            check("wear-reenabled", handler.Calls == 2 && handler.Body.Contains(saved) && handler.Body.Contains("tyres")
+                && box.EventCount == 0, "same wear row is sent and ACKed after opt-in");
+        }
     }
 
     private static async Task DefaultOff(Action<string, bool, string> check)

@@ -291,6 +291,7 @@ namespace ThreeSM.EnduranceConnector
         // Both send paths select here, including after a restart. Defer wear rows
         // while sharing is off; never edit a persisted row, retry count or ACK.
         internal Func<bool> WearSharingEnabled { get; set; }
+        internal WearLaunchGate WearLaunch { get; set; }
 
         /// <summary>
         /// De rijen die nu aangeboden mogen worden: nog niet aan de beurt zijn ze niet,

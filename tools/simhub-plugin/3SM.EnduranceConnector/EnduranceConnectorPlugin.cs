@@ -44,6 +44,7 @@ namespace ThreeSM.EnduranceConnector
         private readonly CancellationTokenSource _shutdown = new CancellationTokenSource();
         private readonly object _sendGate = new object();
         private readonly object _settingsGate = new object();
+        private readonly WearLaunchGate _wearLaunch = new WearLaunchGate();
         private readonly Stopwatch _sendClock = Stopwatch.StartNew();
         private readonly Stopwatch _stintClock = new Stopwatch();
         private readonly PaceCaptureBuffer _paceCapture = new PaceCaptureBuffer();
@@ -924,6 +925,7 @@ namespace ThreeSM.EnduranceConnector
                 var dataDirectory = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "3SM Endurance Connector");
                 _measurementOutbox = new MeasurementOutbox(Path.Combine(dataDirectory, "measurement-outbox.json"));
+                _measurementOutbox.WearLaunch = _wearLaunch;
                 _measurementOutbox.WearSharingEnabled = () => Settings != null && Settings.TyreTelemetryEnabled;
                 _measurementOutbox.Load();                       // herstel na een herstart
                 _observationReadiness = new ObservationReadinessCache(() => _readinessClock.ElapsedMilliseconds);
@@ -1198,7 +1200,7 @@ namespace ThreeSM.EnduranceConnector
         internal void UpdateSettings(Action<ConnectorSettings> update)
         {
             if (update == null) return;
-            lock (_settingsGate) update(Settings);
+            lock (_settingsGate) _wearLaunch.Update(Settings, update);
         }
 
         internal void ApplyDiagnosticsSettings()
@@ -2489,27 +2491,18 @@ namespace ThreeSM.EnduranceConnector
             MeasurementBatchPlan measurementPlan = null;
             try
             {
-                var paceCapture=envelope.PaceCapture;
-                envelope.PaceCapture=null; // core + measurement ACK/outbox always have priority
-                var coreBody = SerializePermittedTelemetry(envelope);
-                var coreBytes = Encoding.UTF8.GetByteCount(coreBody);
-                var body = coreBody;
-                if (_measurementSender != null)
-                {
-                    // De meetserie gaat MEE in ditzelfde frame: één POST, één rate-limit. Wat
-                    // niet in de batch past blijft in de outbox staan voor het volgende frame.
-                    var withMeasurements = _measurementSender.BuildBody(coreBody, coreBytes, attemptUtc, out measurementPlan);
-                    if (withMeasurements != null) body = withMeasurements;
-                }
-                body=PaceCaptureBuffer.AppendWithinBudget(body,paceCapture);
-                body = PitwallWire.AppendWithinBudget(body, envelope.StopEvidence, MaxPayloadBytes);
-                if(Encoding.UTF8.GetByteCount(body)>MaxPayloadBytes) throw new InvalidOperationException("payload_too_large");
                 string responseBody = null;
                 using (var request = new HttpRequestMessage(HttpMethod.Post, endpoint))
                 {
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-                    request.Content = new StringContent(body, Encoding.UTF8, "application/json");
-                    using (var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false))
+                    var pace = envelope.PaceCapture;
+                    envelope.PaceCapture = null; // core and outbox have priority
+                    var pending = MeasurementSender.LaunchLegacyV3(_http, request, _wearLaunch, _measurementSender,
+                        () => SerializePermittedTelemetry(envelope),
+                        body => PitwallWire.AppendWithinBudget(PaceCaptureBuffer.AppendWithinBudget(body, pace),
+                            envelope.StopEvidence, MaxPayloadBytes),
+                        MaxPayloadBytes, attemptUtc, cancellationToken, out measurementPlan);
+                    using (var response = await pending.ConfigureAwait(false))
                     {
                         _rejections.Record(envelope.TransportSessionId, (int)response.StatusCode, _sendClock.ElapsedMilliseconds);
                         if (diagnosticsAtAttempt != null) diagnosticsAtAttempt.RecordIngestResult(attemptUtc, (int)response.StatusCode, response.IsSuccessStatusCode);

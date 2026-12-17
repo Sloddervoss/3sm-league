@@ -33,7 +33,8 @@ namespace ThreeSM.EnduranceConnector
         PartiallyDelivered = 9,
         Deferred = 10,
         NotDelivered = 11,
-        Uncertain = 12
+        Uncertain = 12,
+        PermissionChanged = 13
     }
 
     /// <summary>
@@ -165,7 +166,7 @@ namespace ThreeSM.EnduranceConnector
 
         internal static SendEnvelope Create(string token, Uri endpoint,
             ObservationPairingBinding binding, ObservationOfferedBatch batch, string body,
-            long attemptId)
+            long attemptId, WearLaunchGate.Permit permit = null)
         {
             if (string.IsNullOrEmpty(token)) throw new ArgumentException("token", "token");
             if (endpoint == null) throw new ArgumentNullException("endpoint");
@@ -174,7 +175,7 @@ namespace ThreeSM.EnduranceConnector
             if (batch == null) throw new ArgumentNullException("batch");
             if (string.IsNullOrEmpty(body)) throw new ArgumentException("body", "body");
             var bytes = Encoding.UTF8.GetByteCount(body);
-            return new SendEnvelope(token, endpoint, binding, batch, body, bytes, attemptId);
+            return new SendEnvelope(token, endpoint, binding, batch, body, bytes, attemptId) { WearPermit = permit };
         }
 
         public Uri Endpoint { get; private set; }
@@ -188,6 +189,7 @@ namespace ThreeSM.EnduranceConnector
         public string AuthorizationScheme { get { return "Bearer"; } }
         public IList<ObservationOfferedRow> Rows { get { return _rows; } }
 
+        internal WearLaunchGate.Permit WearPermit { get; private set; }
         internal string Token { get { return _token; } }
 
         public override string ToString()
@@ -203,7 +205,8 @@ namespace ThreeSM.EnduranceConnector
     public enum ObservationTransportStatus
     {
         Response = 0,
-        BindingChanged = 1
+        BindingChanged = 1,
+        PermissionChanged = 2
     }
 
     /// <summary>One transport result. A non-2xx response carries no body by design.</summary>
@@ -235,6 +238,12 @@ namespace ThreeSM.EnduranceConnector
         {
             return new ObservationTransportResponse(ObservationTransportStatus.Response,
                 status, null, true, "response_too_large");
+        }
+
+        internal static ObservationTransportResponse PermissionChanged()
+        {
+            return new ObservationTransportResponse(ObservationTransportStatus.PermissionChanged,
+                0, null, false, "wear_permission_changed");
         }
 
         internal static ObservationTransportResponse BindingChanged()
@@ -286,9 +295,11 @@ namespace ThreeSM.EnduranceConnector
                 request.Content = new StringContent(envelope.Body, Encoding.UTF8,
                     "application/json");
 
-                using (var response = await _http.SendAsync(request,
-                        HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-                    .ConfigureAwait(false))
+                Func<Task<HttpResponseMessage>> launch = () => _http.SendAsync(request,
+                    HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                var pending = envelope.WearPermit == null ? launch() : envelope.WearPermit.TryStart(launch);
+                if (pending == null) return ObservationTransportResponse.PermissionChanged();
+                using (var response = await pending.ConfigureAwait(false))
                 {
                     var status = (int)response.StatusCode;
                     if (!response.IsSuccessStatusCode)
@@ -1120,9 +1131,16 @@ namespace ThreeSM.EnduranceConnector
         // Runtime eligibility is checked under the lease BEFORE lazy storage and
         // again before transport. Finalize only appends optional pace within budget,
         // after the base measurement plan and before immutable envelope creation.
-        public async Task<ObservationSendAttemptResult> SendOnceAsync(string coreBodyJson,
+        public Task<ObservationSendAttemptResult> SendOnceAsync(string coreBodyJson,
             Uri endpoint, DateTime nowUtc, CancellationToken cancellationToken,
             Func<bool> eligible, Func<string, string> finalizeBody)
+        {
+            return SendOnceAsync(coreBodyJson, endpoint, nowUtc, cancellationToken, eligible, finalizeBody, null);
+        }
+
+        internal async Task<ObservationSendAttemptResult> SendOnceAsync(string coreBodyJson,
+            Uri endpoint, DateTime nowUtc, CancellationToken cancellationToken,
+            Func<bool> eligible, Func<string, string> finalizeBody, WearLaunchGate.Permit permit)
         {
             if (!TryBeginOperation())
                 throw new ObjectDisposedException("ObservationSendCoordinator");
@@ -1195,8 +1213,9 @@ namespace ThreeSM.EnduranceConnector
                     try
                     {
                         var result = await SendUnderLeaseAsync(coreBodyJson, coreBytes, endpoint, nowUtc,
-                            attemptId, cancellationToken, eligible, finalizeBody).ConfigureAwait(false);
-                        result.SafeToBypass = Interlocked.Read(ref _transportInvocationAttempt) != attemptId;
+                            attemptId, cancellationToken, eligible, finalizeBody, permit).ConfigureAwait(false);
+                        result.SafeToBypass = result.Status == ObservationSendStatus.PermissionChanged
+                            || Interlocked.Read(ref _transportInvocationAttempt) != attemptId;
                         return result;
                     }
                     catch (Exception error)
@@ -1225,7 +1244,7 @@ namespace ThreeSM.EnduranceConnector
         private async Task<ObservationSendAttemptResult> SendUnderLeaseAsync(
             string coreBodyJson, int coreBodyBytes, Uri endpoint, DateTime nowUtc,
             long attemptId, CancellationToken cancellationToken, Func<bool> eligible,
-            Func<string, string> finalizeBody)
+            Func<string, string> finalizeBody, WearLaunchGate.Permit permit)
         {
             if (eligible != null && !eligible())
                 return new ObservationSendAttemptResult(ObservationSendStatus.Disabled, attemptId, "host_not_eligible");
@@ -1324,7 +1343,7 @@ namespace ThreeSM.EnduranceConnector
                 if (Encoding.UTF8.GetByteCount(finalBody) > _limits.MaxFrameBodyBytes)
                     throw new InvalidOperationException("final_body_too_large");
                 envelope = SendEnvelope.Create(token, endpoint, current, plan.Offered, finalBody,
-                    attemptId);
+                    attemptId, permit);
             }
             catch (Exception error)
             {
@@ -1398,6 +1417,9 @@ namespace ThreeSM.EnduranceConnector
             }
 
             var response = outcome.Response;
+            if (response.Status == ObservationTransportStatus.PermissionChanged)
+                return new ObservationSendAttemptResult(ObservationSendStatus.PermissionChanged,
+                    attemptId, response.Diagnostic);
             if (response.Status == ObservationTransportStatus.BindingChanged)
             {
                 var rows = ObservationRows(envelope);

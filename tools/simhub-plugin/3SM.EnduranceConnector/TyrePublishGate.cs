@@ -4,6 +4,41 @@ using System.Text;
 
 namespace ThreeSM.EnduranceConnector
 {
+    // Leaf lock shared only by settings writes and synchronous HTTP launch.
+    // Never hold it while planning, taking host/outbox locks or awaiting I/O.
+    internal sealed class WearLaunchGate
+    {
+        private readonly object _gate = new object();
+        private Permit _current;
+
+        internal void Update(ConnectorSettings settings, Action<ConnectorSettings> update)
+        {
+            lock (_gate)
+            {
+                var before = settings.TyreTelemetryEnabled;
+                try { update(settings); }
+                finally { if (before != settings.TyreTelemetryEnabled) _current = null; }
+            }
+        }
+
+        internal Permit Snapshot()
+        {
+            lock (_gate) return _current ?? (_current = new Permit(this));
+        }
+
+        internal sealed class Permit
+        {
+            private readonly WearLaunchGate _owner;
+            internal Permit(WearLaunchGate owner) { _owner = owner; }
+
+            // Null means discard the entire plan, including its ACK set.
+            internal T TryStart<T>(Func<T> launch) where T : class
+            {
+                lock (_owner._gate) return _owner._current == this ? launch() : null;
+            }
+        }
+    }
+
     /// <summary>
     /// Bepaalt of het optionele `tyres`-blok in dit frame meegaat. Een bandenmeting
     /// verandert in de praktijk alleen bij een pitstop of een nieuwe set; elk frame
