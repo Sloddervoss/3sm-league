@@ -210,6 +210,22 @@ internal static class MeasurementPipelineTests
             && x.TrackTempCMean == null && x.MaxAbsLatAccelG == null && x.FuelStartLitres == 43),
             "één tick blijft onvolledig in de outbox zonder statistiek waarvoor dekking ontbreekt");
 
+        pipeline = Pipeline(out var transitions, null);
+        pipeline.Observe(new TelemetrySample { ObservedAtUtc = T0, LapNumber = 1, FuelLitres = 42,
+            Wear = new WearReading(70, 70, 70, 70), TyreSetsUsed = 1 });
+        var unknown = pipeline.SegmentId;
+        Emit(pipeline, 1, 1, 41, false, wearFl: 90, setsUsed: 2);
+        var known = pipeline.SegmentId;
+        Check("L28", known != unknown && pipeline.ObservedSessionId == "sessie-1"
+            && transitions.Due(T0.AddSeconds(5), 10, 10).Laps.Select(Summary)
+                .Any(x => x.ObservedSessionId == null && x.FuelStartLitres == 42),
+            "late ID opens a segment without relabelling fuel from the unknown session");
+        pipeline.End("session_end");
+        Emit(pipeline, 2, 1, 40, false, wearFl: 99, setsUsed: 3);
+        var starts = transitions.Due(T0.AddSeconds(5), 10, 10).Events;
+        Check("L29", pipeline.SegmentId != known && starts.Count == 3
+            && starts.All(e => e.RowJson.Contains("session_start")),
+            "same ID after restart starts fresh; queued anchors survive without cross-session confirmation");
         return count;
     }
 }
