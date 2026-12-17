@@ -17,6 +17,15 @@ namespace ThreeSM.EnduranceConnector
     {
         public const int DefaultIntervalMilliseconds = 30000;
 
+        internal static void RemoveWear(TelemetryEnvelopeV3 frame)
+        {
+            frame.Tyres = null;
+            var vehicle = frame.Vehicle;
+            if (vehicle == null) return;
+            foreach (var corner in new[] { vehicle.FrontLeft, vehicle.FrontRight, vehicle.RearLeft, vehicle.RearRight })
+                if (corner != null) corner.WearPercent = null;
+        }
+
         private string _signature;
         private long _publishedAtMs;
         private bool _published;

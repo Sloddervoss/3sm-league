@@ -916,6 +916,7 @@ namespace ThreeSM.EnduranceConnector
                 var dataDirectory = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "3SM Endurance Connector");
                 _measurementOutbox = new MeasurementOutbox(Path.Combine(dataDirectory, "measurement-outbox.json"));
+                _measurementOutbox.WearSharingEnabled = () => Settings != null && Settings.TyreTelemetryEnabled;
                 _measurementOutbox.Load();                       // herstel na een herstart
                 _observationReadiness = new ObservationReadinessCache(() => _readinessClock.ElapsedMilliseconds);
                 _observationHost = new ObservationProducerHost(_measurementOutbox, new MeasurementIdFactory(),
@@ -1835,6 +1836,13 @@ namespace ThreeSM.EnduranceConnector
             return _tyreGate.ShouldPublish(TyreSignature.Of(fresh), now, intervalMilliseconds, inPitLane) ? fresh : null;
         }
 
+        private string SerializePermittedTelemetry(TelemetryEnvelopeV3 envelope)
+        {
+            // Permission may have changed since capture, before the queued send.
+            if (Settings == null || !Settings.TyreTelemetryEnabled) TyrePublishGate.RemoveWear(envelope);
+            return SerializeWithinBudget(envelope);
+        }
+
         private V3Tyre CaptureTyre(PluginManager manager, string corner)
         {
             var pressure = VehicleNumber(manager, "TyrePressure" + corner, 2000, true);
@@ -2430,7 +2438,7 @@ namespace ThreeSM.EnduranceConnector
                 var result = await _observationHost.SendAsync(() =>
                 {
                     envelope.PaceCapture = null;
-                    try { return SerializeWithinBudget(envelope); }
+                    try { return SerializePermittedTelemetry(envelope); }
                     finally { envelope.PaceCapture = pace; }
                 }, endpoint, identity, attemptUtc,
                     body => PitwallWire.AppendWithinBudget(PaceCaptureBuffer.AppendWithinBudget(body, pace),
@@ -2475,7 +2483,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 var paceCapture=envelope.PaceCapture;
                 envelope.PaceCapture=null; // core + measurement ACK/outbox always have priority
-                var coreBody = SerializeWithinBudget(envelope);
+                var coreBody = SerializePermittedTelemetry(envelope);
                 var coreBytes = Encoding.UTF8.GetByteCount(coreBody);
                 var body = coreBody;
                 if (_measurementSender != null)

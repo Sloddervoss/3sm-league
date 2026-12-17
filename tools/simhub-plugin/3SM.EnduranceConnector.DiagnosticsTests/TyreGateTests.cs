@@ -76,6 +76,12 @@ internal static class TyreGateTests
         check("G20", tracker.Update(fresh, 12, 0, 1, false, t.AddSeconds(276), "race")
             && tracker.Last.SessionTimeSeconds == 12 && tracker.Last.Trigger == "session_start" && tracker.PitEntry == null,
             "same values and forward clock still restart on session change");
+        var frame = new TelemetryEnvelopeV3 { Tyres = onlySets, Vehicle = new V3Vehicle {
+            FrontLeft = new V3Tyre { WearPercent = 80, Pressure = 32 }, RearRight = new V3Tyre { WearPercent = 70, Temperature = 60 } } };
+        TyrePublishGate.RemoveWear(frame);
+        check("G21", frame.Tyres == null && frame.Vehicle.FrontLeft.WearPercent == null && frame.Vehicle.RearRight.WearPercent == null
+            && frame.Vehicle.FrontLeft.Pressure == 32 && frame.Vehicle.RearRight.Temperature == 60,
+            "disabling wear after capture preserves independent vehicle readings");
     }
 
     private static V3Tyres Sample(string observedAt, double frontLeftWear, double airTempC)

@@ -122,6 +122,17 @@ internal static class MeasurementPipelineTests
         pipeline.End("test");
 
         var pitLaps = pitOutbox.Due(T0.AddSeconds(20), 20, 5).Laps.Select(Summary).ToList();
+        var saved = pitOutbox.Due(T0.AddSeconds(20), 20, 5).Events.ToArray();
+        var enabled = false;
+        pitOutbox.WearSharingEnabled = () => enabled;
+        var sender = new MeasurementSender(pitOutbox, null, null, null);
+        var body = sender.BuildBody("{}", 2, T0.AddSeconds(20), out var filtered);
+        Check("L30", body != null && !body.Contains("wearAfter") && !body.Contains("wearBefore")
+            && filtered.Batch.Events.Count > 0 && filtered.Batch.Laps.Count == 2 && body.Contains("fuelAddedLitresObserved")
+            && pitOutbox.EventCount == saved.Length, "opt-out defers queued wear only, not pit events or fuel summaries");
+        enabled = true;
+        Check("L31", saved.Any(e => e.RowJson.Contains("wearAfter")) && saved.SequenceEqual(pitOutbox.Due(T0.AddSeconds(20), 20, 5).Events)
+            && saved.All(e => e.Attempts == 0), "restoring permission restores the same untouched queue");
         var lapFive = pitLaps.FirstOrDefault(lap => lap.LapNumber == 5);
         var lapSix = pitLaps.FirstOrDefault(lap => lap.LapNumber == 6);
         Check("L10", lapFive != null && lapSix != null, "beide rondes zijn afgerond en bewaard");
