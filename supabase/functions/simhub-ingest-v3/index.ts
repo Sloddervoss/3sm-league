@@ -2,6 +2,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.110.7";
 import { assertAllowedOrigin, consumeEdgeRateLimit, jsonResponse, readBoundedJson, sha256Hex } from "../_shared/simhub.ts";
 import { tyreLayouts } from "./tyreLayouts.generated.ts";
 import { resolveTelemetryContext } from "./context.ts";
+import { heldDevices, needsUpdate } from "./updateHold.ts";
 import type { TelemetryContextClient } from "./context.ts";
 import { tyreObservationTiming } from "../_shared/tyreObservation.ts";
 import {
@@ -175,6 +176,18 @@ Deno.serve(async (request) => {
       if (context.result === "invalid_payload") return jsonResponse(request, { error: "invalid_payload" }, 422);
       if (context.result === "not_bound") return jsonResponse(request, { error: context.result }, 403);
       if (context.result === "not_authority") return jsonResponse(request, { error: context.result }, 403);
+
+      // Older builds omit source: consult only that device's diagnostic version.
+      if (context.deviceId && heldDevices.length && heldDevices.includes(await sha256Hex(context.deviceId))) {
+        let installed = context.normalized?.source?.connectorVersion;
+        if (!installed) {
+          const health = await service.from("simhub_device_health").select("connector_version")
+            .eq("device_id", context.deviceId).maybeSingle();
+          if (health.error) return jsonResponse(request, { error: "version_check_unavailable" }, 503);
+          installed = health.data?.connector_version;
+        }
+        if (needsUpdate(installed)) return jsonResponse(request, { error: "connector_update_required" }, 403);
+      }
 
       // Transactionality, write-time authority, source baselines and all event
       // writes live in the service-role-only database RPC; Edge makes one call.
