@@ -154,7 +154,7 @@ namespace ThreeSM.EnduranceConnector
                                 _identity = upgraded;
                                 _legacy.Bind(ActiveBinding);
                                 PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
-                                _readiness.Publish(_readiness.BeginRequest(upgraded), status, body);
+                                _readiness.RepublishAfterUpgrade(upgraded, status, body);
                                 return Task.FromResult(ObservationPairCommit.CommittedWith(upgraded.Binding));
                             }
                             finally { _transitioning = false; }
