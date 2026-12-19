@@ -86,7 +86,8 @@ namespace ThreeSM.EnduranceConnector
         // Immutable snapshot; callers holding settings must not invert host -> settings.
         public ObservationProducerIdentity Snapshot() { return _identity; }
 
-        // Invoked under the outbox lock too: never take the host/settings gate here.
+        // Lock order: host -> outbox -> fence. This authority also runs under
+        // the outbox alone: never take the host/settings gate here or in _central.
         private string ActiveBinding()
         {
             var id = _identity;
