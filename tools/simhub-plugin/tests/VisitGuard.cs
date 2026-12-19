@@ -29,16 +29,20 @@ class EnduranceConnectorPlugin
     bool UpdateRequired = false;
     string _deviceToken = Token;
     ObservationProducerHost _observationHost;
+    void DisposeDiagnostics() { }
+    void EndMeasurementSession(string reason) => throw new InvalidOperationException();
     readonly ConnectorSettings Settings = new() { UseCentralRelay = true, DeviceId = Device,
         BoundOwnerUserId = Owner, ObservationPairingGeneration = 1, ObservationPairingGenerationKnown = true };
     readonly string dir = Directory.CreateDirectory(Guid.NewGuid().ToString("N")).FullName;
     readonly Relay relay = new();
     readonly DateTime now = new(2026, 10, 31, 10, 0, 0, DateTimeKind.Utc);
     PitVisitDelivery Open() => new(dir, relay, () => 0, () => now);
-    bool cleanBeforeSave;
+    bool cleanBeforeSave, fencedBeforeSave;
     void SaveCommonSettings(string file, ConnectorSettings settings)
     {
-        cleanBeforeSave = _visitDelivery.Pending == 0 && !File.Exists(Path.Combine(dir, "pit-visits-v1.bin"));
+        var path = Path.Combine(dir, "pit-visits-v1.bin");
+        cleanBeforeSave = _visitDelivery.Pending == 0 && !File.Exists(path);
+        fencedBeforeSave = File.Exists(path + ".revoke") && new FileInfo(path + ".revoke").Length == 1;
         File.WriteAllText(Path.Combine(dir, file), MeasurementJson.Serialize(settings));
     }
     static int failures;
@@ -54,6 +58,8 @@ class EnduranceConnectorPlugin
                 new EnduranceConnectorPlugin().Post(mixed, edit);
         foreach (string mode in new[] { "restart", "stop-race", "off", "upgrade", "edit-off" })
             new EnduranceConnectorPlugin().Journal(mode);
+        foreach (var scenario in new[] { "lease-off", "lease-reset", "end-off", "end-before", "end-edit", "late", "io", "retry" })
+            new EnduranceConnectorPlugin().Revocation(scenario);
         return failures;
     }
     MeasurementOutbox box;
@@ -104,6 +110,87 @@ class EnduranceConnectorPlugin
             && sent.Contains("sim-sub12345-s2") && sent.Contains("\"pitVisits\":[") == (edit == "none" || edit == "fresh")
             && !sent.Contains("VisitConsent") && (legacy || sent.Contains("pit_entry"))
             && ((edit != "at-launch" && edit != "late-off") || late));
+    }
+
+    void Revocation(string scenario)
+    {
+        var path = Path.Combine(dir, "pit-visits-v1.bin");
+        using (var seed = Open()) {
+            seed.UpdateAuthority(Key, true, Url, Token);
+            seed.ObserveResponse(Key, Grant);
+            if (!seed.Enqueue(Key, Body())) throw new Exception("seed");
+        }
+        using var holder = scenario.StartsWith("end-") ? null : Open();
+        holder?.UpdateAuthority(Key, true, Url, Token);
+        holder?.ObserveResponse(Key, Grant);
+        var late = new TaskCompletionSource<HttpResponseMessage>();
+        if (scenario == "late") {
+            relay.Reply = () => late.Task;
+            holder.Pump();
+            if (!SpinWait.SpinUntil(() => relay.Bodies.Count == 1, 2000)) throw new TimeoutException();
+        }
+        if (scenario == "lease-reset" || scenario == "io") {
+            Settings.ObservationPairingGeneration = null;
+            Settings.ObservationPairingGenerationKnown = false;
+        }
+        var cache = new ObservationReadinessCache(() => 0);
+        using var http = new HttpClient(relay, false);
+        using var host = Host(http, false, cache);
+        var id = host.Snapshot();
+        using var current = _visitDelivery = Open();
+        RefreshVisitAuthority(id);
+        ObserveVisitResponse(BeginVisitRequest(id.Binding), 202, Grant);
+        if (!Settings.ObservationPairingGeneration.HasValue) {
+            if (scenario == "io") {
+                File.Delete(path + ".revoke");
+                Directory.CreateDirectory(path + ".revoke");
+            }
+            host.ObserveIngestAsync(id, cache.BeginRequest(id), 202, Grant, CommitProspectiveObservation, CancellationToken.None).Wait();
+            if (scenario == "io") {
+                Check("failed fence blocks generation", !Settings.ObservationPairingGeneration.HasValue && !File.Exists(Path.Combine(dir, "ConnectorSettings")));
+                Directory.Delete(path + ".revoke");
+                UpdateSettings(s => s.ObservationPreference = false);
+            } else Check("durable before generation save", Settings.ObservationPairingGeneration == 1 && fencedBeforeSave);
+        } else if (scenario == "retry") {
+            File.Delete(path + ".revoke");
+            Directory.CreateDirectory(path + ".revoke");
+            UpdateSettings(s => s.ObservationPreference = false);
+            UpdateSettings(s => s.ObservationPreference = true);
+            Check("failed fence excludes opt-in", !Settings.ObservationOptIn);
+            Directory.Delete(path + ".revoke");
+            UpdateSettings(s => s.ObservationPreference = true);
+            Check("opt-in after durable retry", Settings.ObservationOptIn);
+        } else {
+            void Stop() { if (!Task.Run(End).Wait(3000)) throw new TimeoutException(); }
+            UpdateSettings(s => {
+                if (scenario == "end-before") Stop();
+                if (scenario != "end-edit") s.ObservationPreference = false;
+                if (scenario == "end-off" || scenario == "end-edit") Stop();
+            });
+            if (scenario.StartsWith("end-")) Check(scenario + " settled", host.Settlement.Wait(3000));
+            UpdateSettings(s => s.ObservationPreference = true);
+        }
+        if (scenario == "late") {
+            late.SetResult(new HttpResponseMessage(HttpStatusCode.Conflict));
+            holder.Work.Wait();
+        }
+        if (holder != null && scenario != "lease-reset") {
+            holder.Pump(); holder.Work.Wait();
+            Check(scenario + " holder fenced", !holder.Enqueue(Key, Body(Device)) && relay.Bodies.Count == (scenario == "late" ? 1 : 0));
+        }
+        holder?.Dispose(); current.Dispose(); host.Dispose();
+        var restart = new EnduranceConnectorPlugin();
+        using var nextHttp = new HttpClient(restart.relay, false);
+        using var nextHost = restart.Host(nextHttp, false);
+        using var next = restart._visitDelivery = new PitVisitDelivery(dir, restart.relay, () => 0, () => now);
+        var fresh = nextHost.Snapshot();
+        restart.RefreshVisitAuthority(fresh);
+        restart.ObserveVisitResponse(restart.BeginVisitRequest(fresh.Binding), 202, Grant);
+        restart.relay.Respond(200, Ack()); restart.PumpVisits(); next.Work.Wait();
+        Check(scenario + " replay", restart.relay.Bodies.Count == (scenario == "end-edit" ? 1 : 0));
+        Check(scenario + " new enqueue", next.Enqueue(Key, Body(Device)));
+        restart.relay.Respond(200, Ack(Device)); restart.PumpVisits(); next.Work.Wait();
+        Check(scenario + " new receipt", next.Pending == 0 && Encoding.UTF8.GetString(restart.relay.Bodies.Last()) == Body(Device));
     }
 
     void Journal(string mode)

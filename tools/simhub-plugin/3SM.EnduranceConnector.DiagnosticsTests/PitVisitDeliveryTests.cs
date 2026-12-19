@@ -64,6 +64,26 @@ internal static class PitVisitDeliveryTests
                 d.Pump(); d.Work.Wait(); Test("backoff", relay.Bodies.Count == 1);
             }
             Test("no_secret", Directory.GetFiles(dir,"*",SearchOption.AllDirectories).All(f => !Encoding.UTF8.GetString(File.ReadAllBytes(f)).Contains(Token)));
+            var shared = Path.Combine(dir, "shared");
+            PitVisitDelivery Shared() => new PitVisitDelivery(shared, relay, () => ms, () => now);
+            using (var owner = Shared())
+            using (var other = Shared())
+            {
+                Ready(owner);
+                Test("other_seed", owner.Enqueue(Key, Body()));
+                long oldGrant = owner.GrantGeneration;
+                Test("other_durable", other.PurgeRevoked());
+                Test("other_duplicate_fenced", !owner.Enqueue(Key, Body()));
+                owner.ObserveResponse(Key, Grant, oldGrant);
+                Test("other_late_grant", owner.PolicyVersion == 0 && owner.Pending == 0);
+                Ready(owner);
+                Test("other_new", owner.Enqueue(Key, Body(Device)));
+                using (var busy = new FileStream(Path.Combine(shared, "pit-visits-v1.bin.revoke"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    Test("busy_not_success", !other.PurgeRevoked());
+                other.Dispose();
+                Test("closed_not_success", !other.PurgeRevoked());
+            }
+            using (var fresh = Shared()) Test("busy_restart", fresh.Pending == 0 && fresh.PolicyVersion == 0);
             using (var d = Open())
             {
                 d.UpdateAuthority(Key,true,Url,Token); d.Pump(); d.Work.Wait(); Test("renegotiate",relay.Bodies.Count == 1 && d.Pending == 1);
