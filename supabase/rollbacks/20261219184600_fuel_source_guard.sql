@@ -10,7 +10,7 @@ DECLARE
   body text;
   old_field text := $a$'observation', n.observation$a$;
   new_field text := $b$'fuel_delivery', pitwall_learning.fuel_delivery_witness(
-            n.device_id,n.delivered_session_id,n.observed_session_id,n.ended_at,true),
+            n.device_id,n.delivered_session_id,n.observed_session_id,n.ended_at,true,n.current_driver_name),
           'observation', n.observation$b$;
 BEGIN
   FOREACH target IN ARRAY ARRAY[
@@ -346,5 +346,9 @@ END
 $fn$;
 
 DROP FUNCTION pitwall_learning.fuel_bound_route(pitwall_learning.source_revisions);
-DROP FUNCTION pitwall_learning.fuel_delivery_witness(text,text,text,timestamptz,boolean);
+DROP FUNCTION pitwall_learning.fuel_delivery_witness(text,text,text,timestamptz,boolean,text);
+DROP TRIGGER fuel_keep_line ON public.simhub_lap_summaries;
+DROP FUNCTION pitwall_learning.fuel_keep_line();
+DROP FUNCTION pitwall_learning.fuel_has_line(text,uuid,uuid);
+DROP INDEX pitwall_learning.fuel_pending_line_idx;
 COMMIT;

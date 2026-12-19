@@ -4,11 +4,60 @@ BEGIN;
 SET LOCAL ROLE supabase_admin;
 SET LOCAL lock_timeout = '2s';
 
+-- Keep a growing worker backlog out of the per-lap sequential read path.
+CREATE INDEX fuel_pending_line_idx ON pitwall_learning.capture_batches
+ USING gin (payload jsonb_path_ops)
+ WHERE materialized_at IS NULL AND source_kind='lap_summary'
+   AND payload @> '[{"payload":{"observation":{"lineV1":{}}}}]'::jsonb;
+
+-- The public row may be replaced before the worker materializes its batch.
+-- Check both sides of that atomic hand-off, including explicit replacements
+-- with a different lap/segment. UNION terminates even for cyclic links.
+CREATE FUNCTION pitwall_learning.fuel_has_line(device text, uid uuid, predecessor uuid)
+RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
+ WITH RECURSIVE lineage(id) AS (
+   SELECT unnest(array_remove(ARRAY[uid,predecessor],NULL))
+   UNION
+   SELECT l.supersedes_summary_uid FROM lineage a
+   JOIN public.simhub_lap_summaries l ON l.device_id=device AND l.summary_uid=a.id
+   WHERE l.supersedes_summary_uid IS NOT NULL
+ )
+ SELECT EXISTS (SELECT FROM lineage a JOIN public.simhub_lap_summaries l
+   ON l.device_id=device AND l.summary_uid=a.id WHERE l.observation ? 'lineV1')
+ OR EXISTS (SELECT FROM lineage a JOIN pitwall_learning.source_revisions x
+   ON x.source_kind='lap_summary' AND x.device_id=device AND x.source_uid=a.id
+   WHERE x.payload->'observation' ? 'lineV1')
+ OR EXISTS (SELECT FROM pitwall_learning.capture_batches b CROSS JOIN lineage a
+   WHERE b.materialized_at IS NULL AND b.source_kind='lap_summary'
+   AND b.payload @> '[{"payload":{"observation":{"lineV1":{}}}}]'::jsonb
+   AND b.payload @> jsonb_build_array(jsonb_build_object('device_id',device,'source_uid',a.id,
+     'payload','{"observation":{"lineV1":{}}}'::jsonb)))
+$fn$;
+REVOKE ALL ON FUNCTION pitwall_learning.fuel_has_line(text,uuid,uuid)
+ FROM PUBLIC, anon, authenticated, service_role, pitwall_learning_worker;
+
+-- Cover set-based and single-row ingestion. Raise rather than silently skip
+-- an INSERT: the fallback must reject this row, never ACK a phantom success.
+CREATE FUNCTION pitwall_learning.fuel_keep_line() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+ IF (TG_OP='UPDATE' AND OLD.observation ? 'lineV1') OR
+    pitwall_learning.fuel_has_line(NEW.device_id,NEW.summary_uid,NEW.supersedes_summary_uid) THEN
+   RAISE EXCEPTION 'line evidence downgrade' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END $fn$;
+REVOKE ALL ON FUNCTION pitwall_learning.fuel_keep_line()
+ FROM PUBLIC, anon, authenticated, service_role, pitwall_learning_worker;
+CREATE TRIGGER fuel_keep_line BEFORE INSERT OR UPDATE ON public.simhub_lap_summaries
+ FOR EACH ROW WHEN ((NEW.observation ? 'lineV1') IS NOT TRUE)
+ EXECUTE FUNCTION pitwall_learning.fuel_keep_line();
+
 -- latest is mutable. Witness the delivering frame inside the existing capture
 -- transaction; never infer legacy eligibility retrospectively from a newer
 -- frame. No frame, account or driver name is copied into the revision.
 CREATE FUNCTION pitwall_learning.fuel_delivery_witness(
-  device text, transport text, observed text, ended timestamptz, at_delivery boolean
+  device text, transport text, observed text, ended timestamptz, at_delivery boolean, lap_name text
 ) RETURNS text LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
   SELECT md5(jsonb_build_array(t.owner_user_id, t.connector_version,
     t.v3_normalized->'observationPolicyRequested', transport, observed,
@@ -24,10 +73,13 @@ CREATE FUNCTION pitwall_learning.fuel_delivery_witness(
     AND t.v3_normalized#>>'{session,observedSessionId}'=observed
     AND observed ~ '^sim-(sub|event|uid)[1-9][0-9]{0,18}-s[0-9]{1,4}$'
     AND t.v3_normalized#>>'{session,sessionType}'='Race'
+    -- Names are optional for v2. Compare in place, never hash or copy them.
+    AND (lap_name IS NULL OR t.v3_normalized#>>'{identity,currentDriverName}' IS NULL
+      OR lap_name=t.v3_normalized#>>'{identity,currentDriverName}')
     AND pitwall_learning.connector_supports_fuel_learning(t.connector_version)
     AND t.v3_normalized#>>'{source,connectorVersion}'=t.connector_version
 $fn$;
-REVOKE ALL ON FUNCTION pitwall_learning.fuel_delivery_witness(text,text,text,timestamptz,boolean)
+REVOKE ALL ON FUNCTION pitwall_learning.fuel_delivery_witness(text,text,text,timestamptz,boolean,text)
   FROM PUBLIC, anon, authenticated, service_role, pitwall_learning_worker;
 
 -- Keep both transition-table projections intact except for the delivery witness.
@@ -37,7 +89,7 @@ DECLARE
   body text;
   old_field text := $a$'observation', n.observation$a$;
   new_field text := $b$'fuel_delivery', pitwall_learning.fuel_delivery_witness(
-            n.device_id,n.delivered_session_id,n.observed_session_id,n.ended_at,true),
+            n.device_id,n.delivered_session_id,n.observed_session_id,n.ended_at,true,n.current_driver_name),
           'observation', n.observation$b$;
 BEGIN
   FOREACH target IN ARRAY ARRAY[
@@ -102,7 +154,8 @@ RETURNS text LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
    AND l.fuel_start_litres-l.fuel_end_litres BETWEEN 0.2 AND 15
    AND nullif(l.segment_id,'') IS NOT NULL AND l.transport_session_id=l.delivered_session_id
    AND r.payload->>'fuel_delivery'=pitwall_learning.fuel_delivery_witness(
-     l.device_id,l.delivered_session_id,l.observed_session_id,l.ended_at,false)
+     l.device_id,l.delivered_session_id,l.observed_session_id,l.ended_at,false,l.current_driver_name)
+   AND NOT pitwall_learning.fuel_has_line(l.device_id,l.summary_uid,l.supersedes_summary_uid)
    AND (r.payload - 'fuel_delivery') = jsonb_strip_nulls(to_jsonb(l) - ARRAY[
      'id','device_id','summary_uid','summary_id','current_driver_name','current_driver_id','transport_session_id',
      'received_at','record_revision','content_hash','supersedes_summary_uid','pit_visit_ids','wear_observation_ids'])
