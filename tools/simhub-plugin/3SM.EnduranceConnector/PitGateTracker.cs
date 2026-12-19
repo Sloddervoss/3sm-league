@@ -81,10 +81,13 @@ namespace ThreeSM.EnduranceConnector
         private Guid uid;
         private PitGateService service;
         internal bool Open => open;
+        // A new baseline after a veto cannot prove the start of its lap.
+        internal bool Continuous { get; private set; }
 
         public void Reset()
         {
             previous = default(PitGateTick);
+            Continuous = false;
             open = exiting = frozen = false;
             pendingTicks = run = edges = 0;
             recent.Clear();
@@ -151,6 +154,7 @@ namespace ThreeSM.EnduranceConnector
                 Reset();
                 return null;
             }
+            Continuous = true;
             bool edge = previous.OnPitRoad != t.OnPitRoad;
             if (edge) edges++;
             if (edge || !previous.Clean || !t.Clean || (!t.OnPitRoad && next == position)) run++;
