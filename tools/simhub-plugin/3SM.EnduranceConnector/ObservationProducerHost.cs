@@ -392,7 +392,7 @@ namespace ThreeSM.EnduranceConnector
         /// relative to the first pairing callback side effect.</summary>
         public async Task<ObservationSendAttemptResult> SendAsync(Func<string> buildCore, Uri endpoint,
             ObservationProducerIdentity expected, DateTime nowUtc, Func<string, string> finalizeBody,
-            Func<Task> legacySend, CancellationToken cancel)
+            Func<Task> legacySend, CancellationToken cancel, Func<bool> wearValid = null)
         {
             lock (_gate) { if (_ended) return null; _operations++; }
             try
@@ -410,7 +410,7 @@ namespace ThreeSM.EnduranceConnector
                     // rows together once; on continued churn use the guarded legacy path.
                     for (var attempt = 0; attempt < 2; attempt++)
                     {
-                        var permit = _wearLaunch?.Snapshot();
+                        var permit = _wearLaunch?.Snapshot(wearValid);
                         ObservationWireLevel level;
                         lock (_gate) level = WireLevel();
                         result = await Coordinator.SendOnceAsync(buildCore(), endpoint, nowUtc, cancel,

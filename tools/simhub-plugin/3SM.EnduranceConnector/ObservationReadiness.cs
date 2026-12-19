@@ -232,6 +232,8 @@ namespace ThreeSM.EnduranceConnector
         internal long Sequence { get; private set; }
         internal ObservationPairingBinding Binding { get; private set; }
         internal bool Authorized { get; private set; }
+        internal object WearConsent;
+        internal long WearStarted;
 
         internal bool Trusted
         {
@@ -261,6 +263,10 @@ namespace ThreeSM.EnduranceConnector
         public string ReasonCode { get; private set; }
         public long AcquiredAtMilliseconds { get; private set; }
         internal ObservationPairingBinding Binding { get; private set; }
+        internal object WearGrant;
+        internal object WearConsent;
+        internal long WearStarted;
+        internal long WearPolicy;
     }
 
     /// <summary>
@@ -286,6 +292,28 @@ namespace ThreeSM.EnduranceConnector
         private ObservationReadinessState _published;
         private ObservationPairingBinding _current;
         private bool _currentAuthorized;
+        // Optional, local-only consent generation. Never read a settings/host lock here.
+        internal Func<object> WearConsent;
+
+        private object CurrentWearConsent()
+        {
+            try { return WearConsent?.Invoke(); }
+            catch (Exception) { return null; }
+        }
+
+        internal object WearGrantFor(ObservationPairingBinding binding)
+        {
+            lock (_gate)
+            {
+                long now;
+                var state = _published;
+                if (state.WearGrant == null || !ObservationBindingFence.SameBinding(binding, state.Binding)) return null;
+                if (!TryNow(out now) || now < state.AcquiredAtMilliseconds
+                    || now - state.WearStarted >= TtlMilliseconds || state.WearConsent != CurrentWearConsent())
+                    state.WearGrant = null; // a clock regression must not restore expired consent
+                return state.WearGrant;
+            }
+        }
 
         public ObservationReadinessCache(Func<long> clock)
         {
@@ -335,7 +363,10 @@ namespace ThreeSM.EnduranceConnector
             {
                 var sequence = ++_sequence;
                 _latestRequest = sequence;
-                return new ObservationReadinessRequest(_epoch, sequence, binding, authorized);
+                var request = new ObservationReadinessRequest(_epoch, sequence, binding, authorized);
+                var consent = CurrentWearConsent();
+                if (consent != null && TryNow(out request.WearStarted)) request.WearConsent = consent;
+                return request;
             }
         }
 
@@ -440,8 +471,21 @@ namespace ThreeSM.EnduranceConnector
                 && root.TryGetValue("lineV1", out grant)
                 && grant is bool && (bool)grant
                 && ObservationReadinessReader.Matches(root, request.Binding);
-            return new ObservationReadinessState(true, ObservationReadinessReasons.Ready, now, request.Binding,
+            var state = new ObservationReadinessState(true, ObservationReadinessReasons.Ready, now, request.Binding,
                 schemaV2, lineV1);
+            if (httpStatus == 202 && request.Binding.IsComplete && request.WearConsent != null
+                && request.WearConsent == CurrentWearConsent() && now >= request.WearStarted
+                && now - request.WearStarted < TtlMilliseconds && root.TryGetValue("wearEvidenceV1", out grant)
+                && grant is bool && (bool)grant && ObservationReadinessReader.Matches(root, request.Binding))
+            {
+                state.WearStarted = request.WearStarted;
+                state.WearConsent = request.WearConsent;
+                state.WearPolicy = policyVersion;
+                state.WearGrant = _published.WearPolicy == policyVersion && _published.WearConsent == state.WearConsent
+                    && now >= _published.AcquiredAtMilliseconds && now - _published.WearStarted < TtlMilliseconds
+                    ? _published.WearGrant ?? new object() : new object();
+            }
+            return state;
         }
 
         private bool TryNow(out long now)

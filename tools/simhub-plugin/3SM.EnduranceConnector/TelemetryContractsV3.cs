@@ -167,6 +167,22 @@ namespace ThreeSM.EnduranceConnector
         [DataMember(Name = "environment", Order = 9, EmitDefaultValue = false)] public V3TyreEnvironment Environment { get; set; }
         // De stand van vóór de pit-refresh: het stint-anker. Sticky, 120 s na pit-entry.
         [DataMember(Name = "pitEntry", Order = 10, EmitDefaultValue = false)] public V3TyrePitEntry PitEntry { get; set; }
+        [DataMember(Name = "wearEvidenceV1", Order = 11, EmitDefaultValue = false)] public V3WearEvidence WearEvidenceV1 { get; set; }
+    }
+
+    [DataContract]
+    public sealed class V3WearEvidence
+    {
+        [DataMember(Name = "epoch", Order = 1)] public string Epoch { get; set; }
+        [DataMember(Name = "zoneMs", Order = 2)] public long?[] ZoneMs { get; set; }
+        [DataMember(Name = "counterMs", Order = 3)] public long?[] CounterMs { get; set; }
+        internal object Grant;
+        internal long TickUtcMs;
+        internal string Transport;
+        internal string SessionKey, Driver, DriverName, Car, Layout;
+        internal int? Track;
+        internal double Seconds;
+        internal int Lap;
     }
 
     // Vier hoeken, elk drie zones in de volgorde [left, middle, right]. De zonenaam staat

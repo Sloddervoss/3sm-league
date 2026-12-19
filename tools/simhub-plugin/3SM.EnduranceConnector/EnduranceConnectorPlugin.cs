@@ -1037,6 +1037,8 @@ namespace ThreeSM.EnduranceConnector
                 _measurementOutbox.WearSharingEnabled = () => Settings != null && Settings.TyreTelemetryEnabled;
                 _measurementOutbox.Load();                       // herstel na een herstart
                 _observationReadiness = new ObservationReadinessCache(() => _readinessClock.ElapsedMilliseconds);
+                _observationReadiness.WearConsent = () => Settings != null && Settings.ObservationOptIn
+                    && Settings.TyreTelemetryEnabled && Settings.UseCentralRelay ? _wearLaunch.ConsentEpoch : null;
                 _observationHost = new ObservationProducerHost(_measurementOutbox, new MeasurementIdFactory(),
                     new ObservationProducerIdentity(_deviceToken, Settings.ObservationBinding()),
                     () => Settings.ObservationOptIn,
@@ -1087,14 +1089,19 @@ namespace ThreeSM.EnduranceConnector
         private void ObserveMeasurements(PluginManager manager, GameData data, bool running, bool isInCar)
         {
             // Observe once per tick, independent of the outbox and the send gates.
+            V3TyreSets tyreSets = null;
+            int? compound = null;
+            var consent = _wearLaunch.ConsentEpoch;
             if (running && isInCar && data.NewData != null && Settings.TyreTelemetryEnabled)
             {
                 try
                 {
                     var raw = new RawChannelReader(data.NewData, property => GetRaw(manager, property));
                     var pit = CaptureValueRules.OnPitRoad(raw.ReadBool("OnPitRoad"), GetNullableBool(manager, Settings.PitLaneProperty));
+                    tyreSets = TyreSnapshotTracker.ReadSets(raw);
+                    compound = raw.ReadInt("PlayerTireCompound", 0, 255);
                     if (_tyreTracker.Update(TyreZoneReader.Read(raw), _sessionTime.Read(data.NewData),
-                        Math.Max(0, GetInt(manager, Settings.CompletedLapsProperty, 0)), raw.ReadInt("TireSetsUsed", 0, 255),
+                        Math.Max(0, GetInt(manager, Settings.CompletedLapsProperty, 0)), tyreSets.Used,
                         pit, DateTime.UtcNow, BuildObservedSessionId(raw) + "|" + ReadSessionType(data.NewData.SessionTypeName, raw)))
                         _tyreGate.Reset();
                 }
@@ -1119,6 +1126,13 @@ namespace ThreeSM.EnduranceConnector
             {
                 TelemetrySample observed = null;
                 if (_observationHost != null) _observationHost.Observe(() => observed = BuildMeasurementSample(manager, data));
+                try
+                {
+                    var grant = _observationReadiness?.WearGrantFor(observed?.ObservationPairingBinding);
+                    _tyreTracker.BindEvidence(observed, _sessionId, tyreSets, compound,
+                        consent == _wearLaunch.ConsentEpoch ? grant : null);
+                }
+                catch (Exception) { _tyreTracker.InterruptEvidence(); }
                 // End retains the last segment for diagnostics. Require this tick's assignment.
                 if (observed != null && observed.SegmentId == _measurementPipeline.SegmentId)
                 {
@@ -1131,6 +1145,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 // Eén onleesbaar kanaal mag de tick niet kosten: dit monster valt weg, de
                 // rest van de plugin merkt er niets van.
+                _tyreTracker.InterruptEvidence();
                 _measurementPipeline.Observe(null);
                 SimHub.Logging.Current.Warn("3SM meetlaag: monster overgeslagen: " + error.Message);
             }
@@ -2332,12 +2347,19 @@ namespace ThreeSM.EnduranceConnector
             return _tyreGate.ShouldPublish(TyreSignature.Of(fresh), now, intervalMilliseconds, inPitLane) ? fresh : null;
         }
 
-        private string SerializePermittedTelemetry(TelemetryEnvelopeV3 envelope)
+        private bool WearEvidenceValid(TelemetryEnvelopeV3 envelope, ObservationProducerIdentity identity)
+        {
+            return envelope.Tyres?.WearEvidenceV1 == null || _tyreTracker.Permitted(envelope,
+                _observationReadiness?.WearGrantFor(identity?.Binding), DateTime.UtcNow);
+        }
+
+        private string SerializePermittedTelemetry(TelemetryEnvelopeV3 envelope, ObservationProducerIdentity identity)
         {
             // Permission may have changed since capture, before the queued send.
             if (Settings == null || !Settings.ObservationOptIn || !Settings.UseCentralRelay
                 || envelope.VisitConsent != _wearLaunch.VisitConsent) envelope.PitVisits = null;
             if (Settings == null || !Settings.TyreTelemetryEnabled) TyrePublishGate.RemoveWear(envelope);
+            else if (!WearEvidenceValid(envelope, identity)) envelope.Tyres.WearEvidenceV1 = null;
             return SerializeWithinBudget(envelope);
         }
 
@@ -2450,25 +2472,6 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         private V3Tyres CaptureTyres(RawChannelReader channels, double? sessionTimeSeconds, int? lap)
         {
-            var setsUsed = channels.ReadInt("TireSetsUsed", 0, 255);
-
-            var last = _tyreTracker.Last;
-            var wear = ToTyreZones(last == null ? null : last.WearPercent, 2);
-            var carcass = ToTyreZones(last == null ? null : last.CarcassTempC, 1);
-
-            var sets = new V3TyreSets
-            {
-                Used = setsUsed,
-                // 255 = onbeperkt volgens de SDK; de plugin interpreteert dat niet.
-                Available = channels.ReadInt("TireSetsAvailable", 0, 255),
-                FrontLeft = channels.ReadInt("LFTiresUsed", 0, 255),
-                FrontRight = channels.ReadInt("RFTiresUsed", 0, 255),
-                RearLeft = channels.ReadInt("LRTiresUsed", 0, 255),
-                RearRight = channels.ReadInt("RRTiresUsed", 0, 255),
-            };
-            if (!sets.Used.HasValue && !sets.Available.HasValue && !sets.FrontLeft.HasValue
-                && !sets.FrontRight.HasValue && !sets.RearLeft.HasValue && !sets.RearRight.HasValue) sets = null;
-
             // TrackTempCrew is de bron; TrackTemp is de gedeprecieerde naam met dezelfde waarde.
             var trackTemp = RoundTyreValue(channels.ReadNumber("TrackTempCrew", MinAmbientTempC, MaxAmbientTempC), 1);
             if (!trackTemp.HasValue) trackTemp = RoundTyreValue(channels.ReadNumber("TrackTemp", MinAmbientTempC, MaxAmbientTempC), 1);
@@ -2478,23 +2481,7 @@ namespace ThreeSM.EnduranceConnector
             if (trackTemp.HasValue || airTemp.HasValue || rubberState != null)
                 environment = new V3TyreEnvironment { TrackTempC = trackTemp, AirTempC = airTemp, RubberState = rubberState };
 
-            var compoundId = channels.ReadInt("PlayerTireCompound", 0, 255);
-            var pitEntry = BuildTyrePitEntry(_tyreTracker.PitEntry);
-
-            if (wear == null && carcass == null && sets == null && environment == null && compoundId == null && pitEntry == null) return null;
-            return new V3Tyres
-            {
-                ObservedAt = last != null ? last.ObservedAt : TyreSnapshotTracker.UtcText(DateTime.UtcNow),
-                SessionTimeSeconds = last != null ? last.SessionTimeSeconds : sessionTimeSeconds,
-                Lap = last != null ? last.Lap : lap,
-                Trigger = last != null ? last.Trigger : "session_start",
-                WearPercent = wear,
-                CarcassTempC = carcass,
-                Sets = sets,
-                CompoundId = compoundId,
-                Environment = environment,
-                PitEntry = pitEntry,
-            };
+            return _tyreTracker.Capture(channels, sessionTimeSeconds, lap, environment);
         }
 
         /// <summary>
@@ -2527,52 +2514,6 @@ namespace ThreeSM.EnduranceConnector
             return text;
         }
 
-        private static V3TyrePitEntry BuildTyrePitEntry(TyreSnapshot snapshot)
-        {
-            if (snapshot == null) return null;
-            var wear = ToTyreZones(snapshot.WearPercent, 2);
-            var carcass = ToTyreZones(snapshot.CarcassTempC, 1);
-            if (wear == null && carcass == null) return null;
-            return new V3TyrePitEntry
-            {
-                ObservedAt = snapshot.ObservedAt,
-                SessionTimeSeconds = snapshot.SessionTimeSeconds,
-                Lap = snapshot.Lap,
-                SetsUsed = snapshot.SetsUsed,
-                WearPercent = wear,
-                CarcassTempC = carcass,
-            };
-        }
-
-        /// <summary>
-        /// Vier hoeken naar de draadvorm. Een hoek zonder enkele waarde vervalt (EmitDefaultValue),
-        /// een zone zonder waarde blijft null; de array is altijd lengte 3.
-        /// </summary>
-        private static V3TyreZones ToTyreZones(double?[][] zones, int decimals)
-        {
-            if (zones == null) return null;
-            var frontLeft = RoundTyreZone(zones, 0, decimals);
-            var frontRight = RoundTyreZone(zones, 1, decimals);
-            var rearLeft = RoundTyreZone(zones, 2, decimals);
-            var rearRight = RoundTyreZone(zones, 3, decimals);
-            if (frontLeft == null && frontRight == null && rearLeft == null && rearRight == null) return null;
-            return new V3TyreZones { FrontLeft = frontLeft, FrontRight = frontRight, RearLeft = rearLeft, RearRight = rearRight };
-        }
-
-        private static double?[] RoundTyreZone(double?[][] zones, int corner, int decimals)
-        {
-            if (zones == null || corner >= zones.Length || zones[corner] == null) return null;
-            var source = zones[corner];
-            var result = new double?[3];
-            var any = false;
-            for (var zone = 0; zone < 3; zone++)
-            {
-                if (zone >= source.Length || !source[zone].HasValue) continue;
-                result[zone] = RoundTyreValue(source[zone], decimals);
-                any = any || result[zone].HasValue;
-            }
-            return any ? result : null;
-        }
 
         /// <summary>
         /// Afronden op decimalen, maar via decimal: Math.Round(double, 2) levert doubles die
@@ -2582,10 +2523,7 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         private static double? RoundTyreValue(double? value, int decimals)
         {
-            if (!value.HasValue) return null;
-            if (double.IsNaN(value.Value) || double.IsInfinity(value.Value)) return null;
-            try { return (double?)Math.Round((decimal)value.Value, decimals); }
-            catch (OverflowException) { return null; }
+            return TyreSnapshotTracker.RoundTyreValue(value, decimals);
         }
 
         /// <summary>
@@ -2954,12 +2892,13 @@ namespace ThreeSM.EnduranceConnector
                 var result = await _observationHost.SendAsync(() =>
                 {
                     envelope.PaceCapture = null;
-                    try { return SerializePermittedTelemetry(envelope); }
+                    try { return SerializePermittedTelemetry(envelope, identity); }
                     finally { envelope.PaceCapture = pace; }
                 }, endpoint, identity, attemptUtc,
                     body => PitwallWire.AppendWithinBudget(PaceCaptureBuffer.AppendWithinBudget(body, pace),
                         envelope.StopEvidence, MaxPayloadBytes),
-                    () => SendLegacyV3Async(envelope, endpoint, token, identity, cancellationToken), cancellationToken).ConfigureAwait(false);
+                    () => SendLegacyV3Async(envelope, endpoint, token, identity, cancellationToken), cancellationToken,
+                    () => WearEvidenceValid(envelope, identity)).ConfigureAwait(false);
                 if (result != null)
                 {
                     var wasRequired = UpdateRequired;
@@ -3007,10 +2946,11 @@ namespace ThreeSM.EnduranceConnector
                     var pace = envelope.PaceCapture;
                     envelope.PaceCapture = null; // core and outbox have priority
                     var pending = MeasurementSender.LaunchLegacyV3(_http, request, _wearLaunch, _measurementSender,
-                        () => SerializePermittedTelemetry(envelope),
+                        () => SerializePermittedTelemetry(envelope, identity),
                         body => PitwallWire.AppendWithinBudget(PaceCaptureBuffer.AppendWithinBudget(body, pace),
                             envelope.StopEvidence, MaxPayloadBytes),
-                        MaxPayloadBytes, attemptUtc, cancellationToken, out measurementPlan);
+                        MaxPayloadBytes, attemptUtc, cancellationToken, out measurementPlan,
+                        () => WearEvidenceValid(envelope, identity));
                     using (var response = await pending.ConfigureAwait(false))
                     {
                         var required = await HttpObservationSendTransport.RequiresUpdateAsync(response, cancellationToken).ConfigureAwait(false);
