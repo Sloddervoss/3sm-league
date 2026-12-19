@@ -25,9 +25,7 @@ namespace ThreeSM.EnduranceConnector
 
         internal static Payload FromSupplement(PitVisitSupplement sample, DateTime since, double simSince, string connector)
         {
-            var body = MeasurementJson.Deserialize<PitVisitBody>(sample.ParentJson);
-            if (body.visitUid != sample.VisitUid || body.connectorVersion != connector || since.Kind != DateTimeKind.Utc
-                || since >= Wire.Stamp(body.entry.capturedAt) || !(simSince >= 0 && simSince < body.entry.sessionTimeSeconds)) return null;
+            if (!sample.MatchesOrigin(since, simSince, connector)) return null;
             var result = sample.Result;
             if (result == null) return new Stop(Round(sample.WaitingSeconds), Round(sample.StallStandingSeconds),
                 Round(sample.UnknownStandingSeconds), Optional(sample.FuelBeforeLitres), Optional(sample.FuelAfterLitres));
@@ -141,25 +139,23 @@ namespace ThreeSM.EnduranceConnector
 
         internal static Wire.Visit Encode(string parent, Payload payload, string scope, string secret, DateTime now)
         {
-            Map obj;
-            var v = Wire.Parse(parent, scope, secret, out obj);
-            if (payload is Stop) return Project(v, obj, (Stop)payload, secret, now);
-            return Project(v, obj, (Gate)payload, secret, now);
+            var v = Wire.ForFact(parent, secret);
+            if (payload is Stop) return Project(v, scope, (Stop)payload, secret, now);
+            return Project(v, scope, (Gate)payload, secret, now);
         }
-        private static Wire.Visit Project<T>(Wire.Visit v, Map obj, T data, string secret, DateTime now) where T : Payload
+        private static Wire.Visit Project<T>(Wire.FactParent v, string scope, T data, string secret, DateTime now) where T : Payload
         {
             var body = new Body<T> {
                 visitUid = v.Uid, revision = 1, kind = data is Stop ? "stop" : "gate", facts = data,
-                connectorVersion = (string)obj["connectorVersion"], policyVersion = v.Version, policyUpdatedAt = v.Epoch,
-                transportSessionId = (string)obj["transportSessionId"], observedSessionId = (string)obj["observedSessionId"],
-                segmentId = (string)obj["segmentId"], entryAt = (string)((Map)obj["entry"])["capturedAt"],
-                exitAt = (string)((Map)obj["exit"])["capturedAt"]
+                connectorVersion = v.Connector, policyVersion = v.Version, policyUpdatedAt = v.Epoch,
+                transportSessionId = v.Transport, observedSessionId = v.Session,
+                segmentId = v.Segment, entryAt = v.EntryAt, exitAt = v.ExitAt
             };
             // We know the kind at admission. Still round-trip the frozen bytes
             // through the same strict typed validator used during recovery.
             var json = MeasurementJson.Serialize(body);
             CheckEnvelope(json, secret);
-            return Validate<T>(json, v.Scope, now, obj);
+            return Validate<T>(json, scope, now, v);
         }
 
         private static void CheckEnvelope(string json, string secret)
@@ -167,14 +163,14 @@ namespace ThreeSM.EnduranceConnector
             Require(json.Length <= 4096 && Wire.Utf8.GetByteCount(json) <= 4096 && (secret == null || !json.Contains(secret)));
         }
 
-        internal static Wire.Visit Parse(string json, string scope, string secret, DateTime now, Map parent = null)
+        internal static Wire.Visit Parse(string json, string scope, string secret, DateTime now, Wire.FactParent parent = null)
         {
             CheckEnvelope(json, secret);
             var kind = (string)MeasurementJson.DeserializeDictionary(json)["kind"];
             Require(kind == "stop" || kind == "gate");
             return kind == "stop" ? Validate<Stop>(json, scope, now, parent) : Validate<Gate>(json, scope, now, parent);
         }
-        private static Wire.Visit Validate<T>(string json, string scope, DateTime now, Map parent) where T : Payload
+        private static Wire.Visit Validate<T>(string json, string scope, DateTime now, Wire.FactParent parent) where T : Payload
         {
             // Recovery accepts only our own exact serializer shape (no coercion,
             // missing/extra members or ambiguous names). Retry the original bytes.
@@ -194,7 +190,7 @@ namespace ThreeSM.EnduranceConnector
                 if (s.fuelBeforeLitres.HasValue) Number(s.fuelBeforeLitres.Value,250);
                 if (s.fuelAfterLitres.HasValue) Number(s.fuelAfterLitres.Value,250);
                 decimal total = s.waitingSeconds + s.stallStandingSeconds + s.unknownStandingSeconds;
-                Require(total <= 180.002m && (parent == null || Math.Abs(total - (decimal)ParentNumber(parent["standingSeconds"])) <= .002m));
+                Require(total <= 180.002m && (parent == null || Math.Abs(total - (decimal)parent.Standing) <= .002m));
             }
             else
             {
@@ -204,8 +200,8 @@ namespace ThreeSM.EnduranceConnector
                 var a = Crossing(g.a,g.aPct,out aTicks); var b = Crossing(g.b,g.bPct,out bTicks);
                 Require(Wire.Stamp(g.a.lo.capturedAt) >= epoch && Wire.Stamp(g.b.hi.capturedAt) <= now.AddSeconds(60)
                     && aTicks < entry.Ticks && bTicks > exit.Ticks && a < b);
-                if (parent != null) Require((double)a < ParentNumber(((Map)parent["entry"])["sessionTimeSeconds"])
-                    && (double)b > ParentNumber(((Map)parent["exit"])["sessionTimeSeconds"]));
+                if (parent != null) Require((double)a < parent.Start
+                    && (double)b > parent.End);
                 Number(g.pitSegmentSeconds,600);
                 Require(g.pitSegmentSeconds > 0 && Math.Abs(b - a - g.pitSegmentSeconds) <= .003m);
                 Require(g.referenceCount >= 0 && g.referenceCount <= 12 && g.normalSegmentSeconds.HasValue == (g.referenceCount >= 3));
@@ -215,8 +211,5 @@ namespace ThreeSM.EnduranceConnector
             return new Wire.Visit { Uid = body.visitUid + "/" + body.kind, Epoch = body.policyUpdatedAt, Version = body.policyVersion,
                 Entry = entry, Connector = new Version(body.connectorVersion), Scope = scope, Json = json };
         }
-
-        // The strict visit reader preserves JSON integers as Int32.
-        private static double ParentNumber(object value) => value is int ? (int)value : (double)value;
     }
 }

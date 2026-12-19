@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using Map = System.Collections.Generic.Dictionary<string, object>;
@@ -113,16 +114,57 @@ namespace ThreeSM.EnduranceConnector
             pct = Number(edge["lapDistancePct"], 1, 5) % 1;
             return Stamp((string)edge["capturedAt"]);
         }
+        // A stop and its later gate reference the exact same immutable JSON as
+        // visit admission. Weak keys use object identity, not UID. Keep only the
+        // verified scalars, never mutable queue state, a token or a grant.
+        private static readonly ConditionalWeakTable<string, FactParent> Parents = new ConditionalWeakTable<string, FactParent>();
+
+        internal sealed class FactParent
+        {
+            internal readonly string Uid, Epoch, Connector, Transport, Session, Segment, EntryAt, ExitAt;
+            internal readonly int Version;
+            internal readonly double Start, End, Standing;
+            private readonly string driver, car, config;
+
+            internal FactParent(Visit v, Map obj, double start, double end, double standing)
+            {
+                Uid = v.Uid; Epoch = v.Epoch; Version = v.Version;
+                Connector = (string)obj["connectorVersion"]; Transport = (string)obj["transportSessionId"];
+                Session = (string)obj["observedSessionId"]; Segment = (string)obj["segmentId"];
+                EntryAt = (string)((Map)obj["entry"])["capturedAt"]; ExitAt = (string)((Map)obj["exit"])["capturedAt"];
+                Start = start; End = end; Standing = standing;
+                driver = (string)obj["currentDriverId"]; car = (string)obj["carId"]; config = (string)obj["trackConfig"];
+            }
+
+            internal void CheckSecret(string secret)
+            {
+                Text(driver, secret); Text(car, secret);
+                if (config != null) Text(config, secret);
+            }
+        }
+
+        internal static FactParent ForFact(string json, string secret)
+        {
+            FactParent parent;
+            if (!Parents.TryGetValue(json, out parent)) Parse(json, null, secret, out parent);
+            else if (secret != null)
+            {
+                Require(!json.Contains(secret));
+                parent.CheckSecret(secret); // escaped text may hide the current token
+            }
+            return parent;
+        }
+
         internal static Visit Parse(string json, string scope, string secret)
         {
-            Map ignored;
+            FactParent ignored;
             return Parse(json, scope, secret, out ignored);
         }
 
-        internal static Visit Parse(string json, string scope, string secret, out Map obj)
+        private static Visit Parse(string json, string scope, string secret, out FactParent parent)
         {
             Require(json.Length <= 4096 && Utf8.GetByteCount(json) <= 4096 && (secret == null || !json.Contains(secret)));
-            obj = new Reader(json).Root();
+            var obj = new Reader(json).Root();
             Shape(obj, VisitFields);
             var v = new Visit { Json = json, Scope = scope, Uid = (string)obj["visitUid"], Epoch = (string)obj["policyUpdatedAt"], Version = Integer(obj["policyVersion"], 1, 2) };
             Require(Regex.IsMatch(v.Uid, @"\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z") && Equals(obj["revision"], 1));
@@ -142,12 +184,15 @@ namespace ThreeSM.EnduranceConnector
             var exit = Edge((Map)obj["exit"], false, out end, out b);
             Require(Stamp(v.Epoch) <= v.Entry && v.Entry < exit && a != b);
             var lane = Number(obj["laneSeconds"], 300, 3);
-            Require(lane >= 3 && Math.Abs(end - start - lane) <= .000501 && Number(obj["standingSeconds"], 180, 3) < lane);
+            Require(lane >= 3 && Math.Abs(end - start - lane) <= .000501);
+            var standing = Number(obj["standingSeconds"], 180, 3);
+            Require(standing < lane);
             if (obj["stretchSeconds"] != null)
             {
                 var stretch = Number(obj["stretchSeconds"], lane, 3);
                 Require(stretch > 0 && stretch < lane);
             }
+            parent = Parents.GetValue(json, _ => new FactParent(v, obj, start, end, standing));
             return v;
         }
 

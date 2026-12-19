@@ -78,6 +78,27 @@ internal static class PitFactTests
             var allocated = GC.GetAllocatedBytesForCurrentThread() - startBytes;
             Test("encode_gate_bytes_" + allocated, allocated < 72000 && encoded.Json == again.Json
                 && Fact.Parse(again.Json,Key,Token,now).Json == encoded.Json);
+            // The visit and both facts receive the same immutable parent bytes.
+            // Never reuse mutable delivery state or the previous secret decision.
+            var frozen = new string(Parent.ToCharArray());
+            var row = PitVisitDeliveryWire.Parse(frozen, Key, Token);
+            row.Uid = "changed"; row.Epoch = null; row.Version = 2; row.Blocked = true;
+            startBytes = GC.GetAllocatedBytesForCurrentThread();
+            var reused = Fact.Encode(frozen, sample, "other", Token, now);
+            allocated = GC.GetAllocatedBytesForCurrentThread() - startBytes;
+            Test("admitted_parent_bytes_" + allocated, allocated < 39500 && reused.Json == encoded.Json
+                && reused.Scope == "other" && !reused.Blocked && reused.Uid == Uid + "/gate");
+            var hidden = Parent.Replace("car-gt3", "car-\\u0067t3");
+            PitVisitDeliveryWire.Parse(hidden, Key, Token);
+            bool Reject(string json, string secret, DateTime at)
+            {
+                try { Fact.Encode(json, sample, Key, secret, at); return false; }
+                catch (Exception ex) when (ex is FormatException || ex is ArgumentException) { return true; }
+            }
+            Test("new_secret", Reject(hidden, "car-gt3", now) && Reject(frozen, "Full Course", now));
+            Test("new_time", Reject(frozen, Token, now.AddHours(-1)));
+            Test("same_uid_bad_parent", Reject(frozen.Replace("\"revision\":1", "\"revision\":1,\"revision\":1"), Token, now)
+                && Reject(frozen.Replace("\"laneSeconds\":50", "\"laneSeconds\":49"), Token, now));
             var escaped = Parent.Replace("sim-sub12345-s2", "sim-s\\u0075b12345-\\u00732")
                 .Replace(":591}", ":591.0}").Replace(":641}", ":641.0}");
             Test("encode_escapes", Fact.Encode(escaped,sample,Key,Token,now).Json == encoded.Json);
