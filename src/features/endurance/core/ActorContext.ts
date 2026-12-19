@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
-import { ENDURANCE_TEST_ACTORS } from "./testActors";
+import { createContext, useContext } from "react";
+import type { ENDURANCE_TEST_ACTORS } from "./testActors";
 
 /**
  * ActorContext — oorspronkelijk "test-als" voor de canary.
@@ -27,37 +27,7 @@ interface EnduranceActorContextValue {
   testActors: typeof ENDURANCE_TEST_ACTORS;
 }
 
-const EnduranceActorContext = createContext<EnduranceActorContextValue | null>(null);
-
-export function EnduranceActorProvider({
-  selfId,
-  names,
-  children,
-}: {
-  selfId: string;
-  /** Echte profielnamen per user-id (iRacing-naam primair) voor naamresolutie. */
-  names: ReadonlyMap<string, string>;
-  children: ReactNode;
-}) {
-  const [actorId, setActorId] = useState<string>(selfId);
-
-  const displayName = useCallback(
-    (id: string) => {
-      if (id === selfId) return "Ik (jij)";
-      const profile = names.get(id);
-      if (profile) return profile;
-      return ENDURANCE_TEST_ACTORS.find((actor) => actor.id === id)?.label ?? id.slice(0, 8);
-    },
-    [selfId, names]
-  );
-
-  const value = useMemo(
-    () => ({ actorId, setActorId, displayName, testActors: ENDURANCE_TEST_ACTORS }),
-    [actorId, displayName]
-  );
-
-  return <EnduranceActorContext.Provider value={value}>{children}</EnduranceActorContext.Provider>;
-}
+export const EnduranceActorContext = createContext<EnduranceActorContextValue | null>(null);
 
 export function useEnduranceActor(): EnduranceActorContextValue {
   const context = useContext(EnduranceActorContext);
