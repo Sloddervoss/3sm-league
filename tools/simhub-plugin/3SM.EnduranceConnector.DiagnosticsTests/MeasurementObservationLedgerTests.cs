@@ -340,6 +340,18 @@ internal static class MeasurementObservationLedgerTests
             "multibyte '+' 1 byte groeit over de exacte grens (entryBudget " + multiBudget
             + " vs " + asciiBudget + "); geen truncatie");
 
+        long Budget(int revision) => ObservationLedgerBudget.EntryWorstBytes(multiCandidate.Uid,
+            revision, multiCandidate.RowJson, multiCandidate.Binding, T0);
+        var worst = Budget(1) + ObservationLedgerBudget.RootWorstBytes();
+        var startBytes = GC.GetAllocatedBytesForCurrentThread();
+        long sum = 0;
+        for (int i = 0; i < 32; i++) sum += Budget(1) + ObservationLedgerBudget.RootWorstBytes();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - startBytes;
+        Check("OL12/repeat", allocated < 4096 && sum == worst * 32,
+            "same frozen row, repeated quota checks allocated " + allocated);
+        Check("OL12/width", Budget(123) == multiBudget + 2 && Budget(1) == multiBudget,
+            "different revision width on identical row reference");
+
         // ------------------------------------------------- deferred/quarantine
         var stateDir = NewDirectory();
         var stateStore = Store(stateDir);
