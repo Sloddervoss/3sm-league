@@ -24,7 +24,7 @@ async function setup() {
     '20261125093000_pitwall_pit_loss_read','20261125101500_pitwall_circuit_prior',
     '20261125113000_pitwall_learning_race_only','20261216143500_personal_pit_loss_v2',
     '20261216150000_admin_intelligence_v1','20261219022000_personal_pit_loss_source',
-    '20261219030000_simhub_update_policy','20261219163000_pit_visit_v1','20261219213000_pit_facts_v1',
+    '20261219030000_simhub_update_policy','20261219163000_pit_visit_v1',
   ]) await db.exec(await Deno.readTextFile(new URL(`../../migrations/${migration}.sql`,import.meta.url)));
   await db.exec(`set request.jwt.claim.sub='${owner}';
     insert into auth.users(id) values ('${owner}');
@@ -33,6 +33,9 @@ async function setup() {
     insert into pitwall_learning.runtime_settings(id,capture_enabled,observation_enabled) values (1,true,true);
     insert into pitwall_learning.account_policy(owner_user_id,capture_enabled,personal_fit_enabled,serving_enabled,pooling_enabled,updated_at)
       values ('${owner}',true,true,true,false,date_trunc('second',now())-interval '1 day'+interval '123456 microseconds');`);
+  // Replay starts two minutes ago. Model an already paired, authorized account,
+  // not a new account whose admission cutoff correctly rejects that history.
+  await db.exec(await Deno.readTextFile(new URL('../../migrations/20261219213000_pit_facts_v1.sql',import.meta.url)));
 }
 async function query(role,sql,args) {
   await db.exec(`set role ${role}; set request.jwt.claim.role='${role}'`);
