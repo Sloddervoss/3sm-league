@@ -207,7 +207,28 @@ internal static class MeasurementPipelineTests
                 if (mode == "gap" && i == 30 || mode == "missingInside" && i == 39 || mode == "missingOutside" && i == 19) s.SessionTimeSeconds = null;
                 if (mode == "gap" && i > 30 || mode == "gapEntry" && i >= 20) s.SessionTimeSeconds += 20;
                 if (mode == "clockExit" && i == 40 || mode == "clockEntry" && i == 20) s.SessionTimeSeconds = 100 + (i - 1) * .05;
+                if (mode == "delayDupLate" && i == 41) s.LapNumber = 5;
+                if (mode == "delayDupExpired" && i >= 41) s.ObservedAtUtc = s.ObservedAtUtc.AddMilliseconds(210);
                 meter.Observe(s);
+                if (i != 40 || !mode.StartsWith("delayDup")) continue;
+                int repeats = mode == "delayDupLimit" ? 16 : mode == "delayDupOverflow" ? 17 : 1;
+                for (int j = 0; j < repeats; j++)
+                {
+                    var copy = s.At(s.ObservedAtUtc.AddMilliseconds(10 + j));
+                    if (mode == "delayDupConflict") copy.FuelLitres = 0;
+                    if (mode == "delayDupSwap") copy.CurrentDriverId = "b";
+                    if (mode == "delayDupClock") copy.ResetSourceTime += .001;
+                    if (mode == "delayDupRollback") copy.ObservedAtUtc = s.ObservedAtUtc.AddMilliseconds(60);
+                    if (mode == "delayDupPosition") copy.Line = new LineSignals { Distance = .01 };
+                    if (mode == "delayDupOptOut")
+                    {
+                        var binding = box.ActiveBinding;
+                        box.Bind(() => null);
+                        meter.Observe(copy);
+                        box.Bind(() => binding);
+                    }
+                    else meter.Observe(copy);
+                }
             }
             meter.End("test");
             return box.Due(T0.AddSeconds(20), 20, 5).Laps.Select(Summary).OrderBy(x => x.LapNumber).ToArray();
@@ -237,6 +258,24 @@ internal static class MeasurementPipelineTests
             Check("PM-" + mode, pair.Length == 2 && pair[0].PitLap == true && (pair[1].PitLap == true) == sdk
                 && pair[0].FuelAddedLitresObserved == (mode == "delay" ? 5 : (double?)null)
                 && pair[1].FuelAddedLitresObserved == (sdk ? 5 : (double?)null), "correctie alleen met verse SDK-stap én tellerbevestiging");
+        }
+
+        foreach (var mode in new[] { "delayDup", "delayDupLimit" })
+        {
+            var pair = Replay(mode);
+            Check("PM-" + mode, pair.Length == 2 && pair[0].LapNumber == 5 && pair[1].LapNumber == 6
+                && pair.All(x => x.PitLap == true && x.PitVisitIds?.Length == 1)
+                && pair[0].PitVisitIds[0] == pair[1].PitVisitIds[0]
+                && pair[0].FuelAddedLitresObserved == null && pair[1].FuelAddedLitresObserved == 5,
+                "herhaalde uitrittick: hetzelfde bezoek, alleen vertrekronde +5");
+        }
+        foreach (var mode in new[] { "delayDupConflict", "delayDupSwap", "delayDupClock", "delayDupLate",
+            "delayDupExpired", "delayDupOverflow", "delayDupOptOut", "delayDupRollback", "delayDupPosition" })
+        {
+            var rejected = Replay(mode);
+            Check("PM-" + mode, rejected.All(x => x.FuelAddedLitresObserved == null)
+                && rejected.Any(x => x.LapNumber == 6 && x.PitLap != true && x.PitVisitIds == null),
+                "geen overgedragen uitrit bij conflict, verlopen bevestiging of intrekking");
         }
 
         // A complete, measured crossing followed by a pit entry 20 ms later.
