@@ -456,6 +456,7 @@ internal static class FaseDTests
                 Console.WriteLine("EXPORTED " + args[1]);
                 return 0;
             }
+            if (args[0] == "--pit-visit-bridge") return PitVisitBridge.Run(args[1], args[2]);
             if (string.Equals(args[0], "--only-pit-visits", StringComparison.Ordinal))
             {
                 Group("PitVisitLearnerTests", () => PitVisitLearnerTests.Run(Check));
