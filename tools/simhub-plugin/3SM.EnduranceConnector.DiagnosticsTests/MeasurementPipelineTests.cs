@@ -430,6 +430,54 @@ internal static class MeasurementPipelineTests
                 && next.SegmentId == pipe.SegmentId, "hard boundary during loss: " + change);
         }
 
+        // At 20 Hz the 21st fallback tick restarts the trackers. Returning to
+        // the original identity must not grant the remaining tail a fresh lap.
+        foreach (var pair in new[] { (strong, "sim-event99-s1"), (strong, "sim-uid42-s1"),
+            ("sim-event99-s1", "sim-uid42-s1"), (strong, "sim-s1") })
+        foreach (var span in new[] { 21, 30 })
+        {
+            var pipe = Pipeline(out var queue, pair.Item1);
+            for (int i = 0; i <= 160; i++)
+            {
+                var id = i >= 10 && i < 10 + span ? pair.Item2 : pair.Item1;
+                pipe.Observe(Tick(i, id, i < 80 ? 1 : i < 160 ? 2 : 3));
+            }
+            var laps = queue.Due(T0.AddMinutes(1), 20, 10).Laps.Select(Summary).ToList();
+            check($"L48-{pair.Item1}-{pair.Item2}-{span}", laps.Count == 1 && laps[0].LapNumber == 2
+                && laps[0].Complete == true && laps[0].ObservedSessionId == pair.Item1
+                && laps[0].FuelStartLitres == 52 && queue.DroppedLaps == 0,
+                $"only the intact next lap after {span} ticks; queued={laps.Count}");
+        }
+
+        foreach (var mode in new[] { "missing", "repeat", "nested", "line", "switch", "event", "rollback" })
+        {
+            var pipe = Pipeline(out _, strong);
+            pipe.Observe(Tick(0, strong));
+            for (int i = 1; i <= 50; i++)
+            {
+                var id = "sim-event99-s1";
+                if (mode == "repeat" && i > 21 && i < 25) id = strong;
+                if (mode == "nested" && i > 21) id = "sim-uid42-s1";
+                var s = Tick(i, id);
+                if (mode == "missing" || mode == "line") s.LapNumber = null;
+                pipe.Observe(s);
+            }
+            var key = mode == "switch" ? "sim-sub22-s1" : mode == "event" ? "sim-event100-s1" : strong;
+            var recovery = Tick(51, key, mode == "line" ? 2 : 1);
+            if (mode == "missing") recovery.LapNumber = null;
+            if (mode == "rollback") recovery.SessionTimeSeconds = 1;
+            pipe.Observe(recovery);
+            bool fresh = mode == "line" || mode == "switch" || mode == "event" || mode == "rollback";
+            check("L49-" + mode, (pipe.Sampler.Current != null) == fresh && recovery.SegmentId != null,
+                "only a hard change or lap boundary admits a new lap: " + mode);
+            if (!fresh)
+            {
+                pipe.Observe(Tick(52, strong, 2));
+                check("L50-" + mode, pipe.Sampler.Current?.LapNumber == 2,
+                    "first indexed crossing releases the veto: " + mode);
+            }
+        }
+
         var stopped = Pipeline(out var stoppedQueue, strong);
         stopped.Observe(Tick(0, strong));
         var before = stopped.SegmentId;
