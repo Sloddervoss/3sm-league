@@ -316,6 +316,7 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
     const calls: string[] = [];
     let persistedLayout: unknown;
     let tyreRaw: Record<string, unknown> | undefined;
+    let tyreVersion: unknown;
     let policy: unknown = { captureAllowed: true, policyVersion: 2 };
     let owner: string | null = "owner";
     let result = "accepted";
@@ -349,7 +350,9 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
         }
         if (name === "simhub_observation_policy_v1") return reply({ captureAllowed: true, policyVersion: 2 });
         if (name === "simhub_record_tyre_observations") {
-          tyreRaw = JSON.parse(String(init?.body)).p_rows[0].raw;
+          const row = JSON.parse(String(init?.body)).p_rows[0];
+          tyreRaw = row.raw;
+          tyreVersion = row.connectorVersion;
           return reply(null);
         }
         throw new Error("unexpected URL " + url.pathname);
@@ -390,7 +393,10 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
       };
       const practice = await send("Practice");
       assert(calls.includes("simhub_observation_v1_available") === (on || setting === "unavailable"), "mode probe mismatch");
+      await send("Race", {}, {}, {}, { connectorVersion: "1.2.3.4", simHubVersion: "9.0" });
+      assert(tyreVersion === "1.2.3.4", "missing same-frame connector version");
       const race = await send("Race");
+      assert(tyreVersion === null, "version carried across frames");
       assert(JSON.stringify(race.shadowRaceV1) === JSON.stringify(expected) && !("shadowSessionV2" in race), "race changed");
       assert(!("shadowRaceV1" in await send("Race", { observedSessionId: null })), "unproven race");
       const nord = { trackId: 249, trackName: "Nürburgring Nordschleife", trackConfig: null };

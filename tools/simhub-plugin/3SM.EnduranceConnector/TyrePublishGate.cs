@@ -64,6 +64,7 @@ namespace ThreeSM.EnduranceConnector
         private string _signature;
         private long _publishedAtMs;
         private bool _published;
+        private bool _inPit;
 
         /// <summary>Laatst uitgezonden signatuur (null = er is nog niets uitgezonden).</summary>
         public string LastSignature { get { return _signature; } }
@@ -78,7 +79,11 @@ namespace ThreeSM.EnduranceConnector
         {
             if (string.IsNullOrEmpty(signature)) return false;
             var interval = intervalMilliseconds > 0 ? intervalMilliseconds : DefaultIntervalMilliseconds;
-            if (force || !_published || !string.Equals(signature, _signature, StringComparison.Ordinal))
+            // The first road frame closes the visit even when the sim still
+            // carries the last pit reading. Do not retimestamp that reading.
+            var leavingPit = _inPit && !force;
+            _inPit = force;
+            if (force || leavingPit || !_published || !string.Equals(signature, _signature, StringComparison.Ordinal))
             {
                 _signature = signature;
                 _publishedAtMs = nowMs;
@@ -96,6 +101,7 @@ namespace ThreeSM.EnduranceConnector
             _signature = null;
             _publishedAtMs = 0;
             _published = false;
+            _inPit = false;
         }
     }
 
