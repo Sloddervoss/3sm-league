@@ -10,6 +10,13 @@ FLAGS = ['--consent-local', '--closed', '--replay']
 
 
 class CliTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'linux', 'closed POSIX descriptor')
+    def test_closed_stdin(self):
+        for args in ([], FLAGS):
+            p = subprocess.run(['sh', '-c', 'exec "$@" <&-', 'sh', *RUN, *args],
+                               capture_output=True, timeout=5)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (2, b'', b'replay refused\n'))
+
     def test_denial_does_not_read_or_echo_input(self):
         # Keep the writer open with no bytes. Even a one-byte read would block.
         for args in [*itertools.combinations(FLAGS, 2), (),
@@ -54,6 +61,16 @@ class CliTest(unittest.TestCase):
         self.assertAlmostEqual(summary['durationSeconds'], 1)
         self.assertAlmostEqual(summary['wheels']['LF']['pressureKPa'], 160)
         self.assertEqual(summary['wheels']['RR']['peakC'], [59, 60, 61])
+        original = raw[:]
+        for frozen in (False, True):
+            for i in range(10, 31):
+                struct.pack_into('<f', raw, start + stride * i + 24, .49 + (i - 10) * .0004)
+            if frozen:
+                for i in (9, 10, 11):
+                    struct.pack_into('<d', raw, start + stride * i + 12, 1.25 + 10 / 60)
+            p = run()
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (2, b'', b'replay refused\n'))
+        raw[:] = original
         anchors[1][2] += 1
         p = run()
         self.assertEqual((p.returncode, p.stdout, p.stderr), (2, b'', b'replay refused\n'))

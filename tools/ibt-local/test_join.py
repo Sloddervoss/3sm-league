@@ -5,18 +5,20 @@ from ibt_join import summarize
 
 
 def records():
-    for i, pct in enumerate((.99, .01, .25, .50, .75, .99, .01, .02)):
-        lap = -1 if i == 0 else int(i >= 6)
+    for i in range(103):
+        lap, distance = divmod(i - 1, 100)
+        pct = distance / 100
         # A repeated clock and a double step with uninterrupted ticks.
         time = 30 + (2 if i == 3 else i) / 60
-        lf = (100 + 10*i, -i, 80 if i == 2 else i, i)
+        # 330 for one step, 100 on a zero-duration step, then 130.
+        lf = ({1: 330, 2: 100}.get(i, 130), -i, 80 if i == 2 else 1, min(i, 5))
         rf = None if i == 4 else lf
-        rr = (150, 1, 2, 3) if 1 <= i < 6 else None
+        rr = (150, 1, 2, 3) if 1 <= i < 101 else None
         yield (42, 0, i, time, lap, pct, 0, (lf, rf, None, rr))
 
 
-def anchors(rows):
-    return [list(rows[i][:7]) for i in (1, 3, 6)]
+def anchors(rows, middle=51):
+    return [list(rows[i][:7]) for i in (1, middle, 101)]
 
 
 def replace(row, field, value):
@@ -35,8 +37,8 @@ class JoinTest(unittest.TestCase):
     def test_left_weighted_pressure_and_half_open_peaks(self):
         result = summarize(records(), self.keys)
         self.assertEqual(set(result), {'samples', 'durationSeconds', 'wheels'})
-        self.assertEqual(result['samples'], 5)
-        self.assertAlmostEqual(result['durationSeconds'], 5/60)
+        self.assertEqual(result['samples'], 100)
+        self.assertAlmostEqual(result['durationSeconds'], 100/60)
         self.assertEqual(set(result['wheels']), {'LF', 'RR'})
         for name, pressure, peaks in [('LF', 132, [-1, 80, 5]), ('RR', 150, [1, 2, 3])]:
             wheel = result['wheels'][name]
@@ -58,20 +60,28 @@ class JoinTest(unittest.TestCase):
             for sign in (-1, 1):
                 keys = anchors(self.rows)
                 keys[1][field] += sign * delta
-                self.assertEqual(summarize(records(), keys)['samples'], 5)
+                self.assertEqual(summarize(records(), keys)['samples'], 100)
                 keys[1][field] += sign * 1e-10
                 with self.assertRaises(ValueError):
                     summarize(records(), keys)
 
     def test_middle_range(self):
-        for pct in (.4, .6, .399, .601):
+        for index, pct in ((41, .4), (61, .6), (41, .399), (61, .601)):
             rows = self.rows.copy()
-            rows[3] = replace(rows[3], 5, pct)
+            rows[index] = replace(rows[index], 5, pct)
             if .4 <= pct <= .6:
-                self.assertEqual(summarize(rows, anchors(rows))['samples'], 5)
+                self.assertEqual(summarize(rows, anchors(rows, index))['samples'], 100)
             else:
                 with self.assertRaises(ValueError):
-                    summarize(rows, anchors(rows))
+                    summarize(rows, anchors(rows, index))
+
+    def test_distance_limit_including_wraps(self):
+        for i, value, excess in ((0, .98, -.00001), (20, .20, .00001), (100, .98, -.00001)):
+            rows = self.rows.copy()
+            rows[i] = replace(rows[i], 5, value)
+            self.assertEqual(summarize(rows, self.keys)['samples'], 100)
+            rows[i] = replace(rows[i], 5, value + excess)
+            self.reject(rows)
 
     def test_invalid_or_unordered_anchors(self):
         a, b, c = self.keys
@@ -100,7 +110,7 @@ class JoinTest(unittest.TestCase):
 
     def test_unanchored_discontinuities(self):
         for i, field, value in [(2,0,43), (2,1,1), (2,2,7), (2,4,1), (2,6,1),
-                                (0,5,.80), (0,4,0), (5,5,.89), (5,4,1), (4,5,.49),
+                                (0,5,.80), (0,4,0), (100,5,.89), (5,4,1), (4,5,.019),
                                 (2,3,31), (2,3,30.04), (4,3,30.03), (2,5,float('nan'))]:
             with self.subTest(i=i, field=field):
                 rows = self.rows.copy()

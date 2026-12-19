@@ -4,6 +4,8 @@ from math import isfinite
 
 _CORNERS = ('LF', 'RF', 'LR', 'RR')
 _PERIOD = 1 / 60
+# Replay quality ceiling, not a physical speed estimate. Allow float32 rounding.
+_MAX_STEP = .02 + 1e-7
 _CLOCK_EPS = 1e-8  # floating-point noise in elapsed seconds
 
 
@@ -103,6 +105,8 @@ def summarize(rows, anchors):
         if tick == first or tick == last:
             if previous is None or not (previous[5] > .9 and pct < .1 and lap == previous[4] + 1):
                 raise ValueError
+            if 1 - previous[5] + pct > _MAX_STEP:
+                raise ValueError
             if tick == first:
                 start_time = time
             else:
@@ -110,7 +114,7 @@ def summarize(rows, anchors):
         if first < tick <= last:
             if previous is None or start_time is None:
                 raise ValueError
-            if tick < last and (lap != previous[4] or pct < previous[5]):
+            if tick < last and (lap != previous[4] or not 0 <= pct - previous[5] <= _MAX_STEP):
                 raise ValueError
             # A repeated clock or a double step must not mask sustained drift.
             if abs(time - start_time - (tick - first) * _PERIOD) > _PERIOD + _CLOCK_EPS:

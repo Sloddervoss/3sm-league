@@ -28,8 +28,11 @@ def read_anchors(stream):
     return anchors
 
 
-def replay(args, stream):
-    if len(args) != len(FLAGS) or set(args) != FLAGS or stream.isatty():
+def replay(args):
+    if len(args) != len(FLAGS) or set(args) != FLAGS:
+        raise ValueError
+    stream = getattr(sys.stdin, 'buffer', None)
+    if stream is None or stream.isatty():
         raise ValueError
     anchors = read_anchors(stream)
     data = stream.read(MAX_BYTES + 1)
@@ -44,7 +47,7 @@ def replay(args, stream):
 
 if __name__ == '__main__':
     try:
-        print(replay(sys.argv[1:], sys.stdin.buffer))
+        print(replay(sys.argv[1:]))
     except (ValueError, RecursionError, OverflowError, OSError, KeyboardInterrupt):
         sys.stderr.buffer.write(b'replay refused\n')
         sys.exit(2)
