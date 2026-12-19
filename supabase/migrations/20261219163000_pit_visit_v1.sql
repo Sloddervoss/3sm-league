@@ -187,6 +187,7 @@ DECLARE
   saved pitwall_learning.pit_loss_v2%ROWTYPE;
   uid uuid; ended timestamptz; pilot text; vehicle text; layout integer;
   result text := 'duplicate';
+  minimum_version text;
 BEGIN
   IF auth.role() IS DISTINCT FROM 'service_role' THEN RAISE insufficient_privilege; END IF;
   SELECT * INTO d FROM public.simhub_devices WHERE token_hash=p_token_hash
@@ -203,8 +204,23 @@ BEGIN
   IF g.policy_version IS DISTINCT FROM (p_visit->'policyVersion')::integer
     OR g.updated_at IS DISTINCT FROM (p_visit->>'policyUpdatedAt')::timestamptz
     OR g.updated_at>clock_timestamp()
-    OR (p_visit#>>'{entry,capturedAt}')::timestamptz<clock_timestamp()-make_interval(days=>g.retention_source_days)
   THEN RETURN '{"error":"policy_denied"}'; END IF;
+
+  -- Require 20261219030000. A row lock cannot exclude the first hold INSERT.
+  -- Lock only the two rarely written policy tables, not the entire lookup
+  -- view. Concurrent stores and .11 reads remain compatible. The separate
+  -- SELECT needs a fresh snapshot after locking, not a transaction snapshot.
+  IF current_setting('transaction_isolation') NOT IN ('read committed','read uncommitted') THEN
+    RETURN '{"error":"unavailable"}';
+  END IF;
+  LOCK TABLE simhub_updates.policy, simhub_updates.holds IN SHARE MODE NOWAIT;
+  SELECT minimum INTO minimum_version FROM public.simhub_ingest_devices WHERE id=d.id;
+  IF NOT FOUND THEN RETURN '{"error":"unavailable"}'; END IF;
+  IF simhub_updates.parts(p_visit->>'connectorVersion') < simhub_updates.parts(minimum_version) THEN
+    RETURN '{"error":"connector_update_required"}';
+  END IF;
+  IF (p_visit#>>'{entry,capturedAt}')::timestamptz<clock_timestamp()-make_interval(days=>g.retention_source_days)
+  THEN RETURN '{"error":"visit_out_of_window"}'; END IF;
   IF NOT pg_try_advisory_xact_lock(143500,hashtext(d.owner_user_id::text)) THEN RETURN '{"error":"unavailable"}'; END IF;
 
   uid := (p_visit->>'visitUid')::uuid;
@@ -220,7 +236,7 @@ BEGIN
       OR EXISTS (SELECT FROM pitwall_learning.pit_loss_v2
         WHERE owner_user_id=d.owner_user_id AND driver=pilot AND car=vehicle AND track_id=layout
         AND coalesce(visit_exit_at,received_at)>ended OFFSET 49)
-    THEN RETURN '{"error":"policy_denied"}'; END IF;
+    THEN RETURN '{"error":"visit_out_of_window"}'; END IF;
     INSERT INTO pitwall_learning.pit_loss_v2(owner_user_id,device_id,policy_version,driver,car,track_id,race,
       received_at,entry_pct,exit_pct,lane_seconds,standing_seconds,stretch_seconds,visit_uid,visit_body,visit_exit_at,visit_epoch)
     VALUES (d.owner_user_id,d.id,g.policy_version,pilot,vehicle,layout,p_visit->>'observedSessionId',clock_timestamp(),
@@ -240,6 +256,7 @@ BEGIN
     OR saved.stretch_seconds IS DISTINCT FROM (p_visit->'stretchSeconds')::numeric OR d.expires_at<=clock_timestamp()
   THEN RAISE EXCEPTION 'Pit visit readback failed'; END IF;
   RETURN jsonb_build_object('stored',true,'visitUid',uid,'revision',1,'result',result);
+EXCEPTION WHEN lock_not_available THEN RETURN '{"error":"unavailable"}';
 END $$;
 
 REVOKE ALL ON FUNCTION public.simhub_pit_visit_grant_v1(text),public.simhub_store_pit_visit_v1(text,jsonb),

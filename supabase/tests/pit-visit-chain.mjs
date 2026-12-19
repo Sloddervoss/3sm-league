@@ -47,6 +47,7 @@ async function setup() {
 }
 
 const calls = [];
+let afterLookup;
 async function transport(input,init) {
   const req = new Request(input,init);
   const url = new URL(req.url);
@@ -55,8 +56,13 @@ async function transport(input,init) {
     assert.equal(url.searchParams.get('select'),'revoked_at,expires_at,minimum');
     const hash = url.searchParams.get('token_hash');
     assert.ok(hash === `eq.${sha(token)}`);
-    return Response.json(await asRole('service_role',
-      'select revoked_at,expires_at,minimum from public.simhub_ingest_devices where token_hash=$1',[hash.slice(3)]));
+    const lookup = await asRole('service_role',
+      'select revoked_at,expires_at,minimum from public.simhub_ingest_devices where token_hash=$1',[hash.slice(3)]);
+    if (afterLookup) {
+      await afterLookup(lookup);
+      afterLookup = undefined;
+    }
+    return Response.json(lookup);
   }
   assert.equal(req.method,'POST');
   assert.equal(url.pathname,'/rest/v1/rpc/simhub_store_pit_visit_v1');
@@ -146,6 +152,44 @@ async function run(dir,phase) {
   }
 }
 
+async function checkWindowAndHold() {
+  const original = saved.visit_body;
+  const fresh = {...original,visitUid:randomUUID()};
+  async function send(visit,status,error) {
+    const expected = error ? {error} : {stored:true,visitUid:visit.visitUid,revision:1,result:'inserted'};
+    const response = await handler(new Request('https://relay.invalid/functions/v1/simhub-pit-visits-v1',{
+      method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:JSON.stringify(visit),
+    }));
+    assert.equal(response.status,status);
+    assert.deepEqual(await response.json(),expected);
+    assert.deepEqual(calls.splice(0),[{visit,reply:expected}]);
+    console.log('Edge + SQL',status,error ?? 'inserted');
+  }
+  afterLookup = async lookup => {
+    assert.equal(lookup[0].minimum,null);
+    await db.query(`insert into simhub_updates.holds values ($1,'99.0.0.0')`,[device]);
+  };
+  await send(fresh,426,'connector_update_required');
+  assert.equal(afterLookup,undefined);
+  assert.deepEqual(await rows('select * from pitwall_learning.pit_loss_v2'),[saved]);
+  await db.exec('delete from simhub_updates.holds');
+  await db.exec('begin');
+  try {
+    for (let i=1;i<50;i++) {
+      const [{v}] = await asRole('service_role','select public.simhub_store_pit_visit_v1($1,$2) v',
+        [sha(token),JSON.stringify({...original,visitUid:randomUUID()})]);
+      assert.equal(v.result,'inserted');
+    }
+    const earlier = flank => ({...flank,capturedAt:new Date(Date.parse(flank.capturedAt)-600000).toISOString().replace('Z','000Z')});
+    const old = {...original,visitUid:randomUUID(),entry:earlier(original.entry),exit:earlier(original.exit)};
+    await send(old,422,'visit_out_of_window');
+    assert.equal((await grant()).policyUpdatedAt,original.policyUpdatedAt);
+    await send(fresh,200);
+    assert.deepEqual(await rows('select visit_uid from pitwall_learning.pit_loss_v2 where visit_uid in ($1,$2)',
+      [old.visitUid,fresh.visitUid]),[{visit_uid:fresh.visitUid}]);
+  } finally { await db.exec('rollback'); }
+}
+
 const dir = await Deno.makeTempDir();
 try {
   await setup();
@@ -155,7 +199,10 @@ try {
   globalThis.fetch = transport;
   Deno.serve = fn => { handler = fn; };
   await import('../functions/simhub-pit-visits-v1/index.ts');
-  for (const phase of ['lost','retry','deny']) await run(dir,phase);
+  for (const phase of ['lost','retry','deny']) {
+    await run(dir,phase);
+    if (phase === 'retry') await checkWindowAndHold();
+  }
 } finally {
   await db.close();
   await Deno.remove(dir,{recursive:true});

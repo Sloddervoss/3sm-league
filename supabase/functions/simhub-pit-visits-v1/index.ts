@@ -49,6 +49,7 @@ const failures = new Map<string, number>([
   ["policy_denied", 403],
   ["visit_conflict", 409],
   ["invalid_payload", 422],
+  ["visit_out_of_window", 422],
   ["connector_update_required", 426],
   ["rate_limited", 429],
 ]);
@@ -118,7 +119,7 @@ Deno.serve(async (request: Request) => {
       return fail(426, "connector_update_required");
     }
 
-    // The write RPC locks and rechecks authorization, epoch and retention.
+    // The write RPC locks and rechecks authorization, version, epoch and retention.
     // A separate grant read is not proof of consent at commit time.
     const stored = await service.rpc("simhub_store_pit_visit_v1", {
       p_token_hash: hash,

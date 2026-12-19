@@ -37,6 +37,7 @@ test('closed visit storage receipts', async t => {
   const admin = sql('migrations/20261216150000_admin_intelligence_v1');
   await exec('create role pitwall_learning_worker');
   await exec(admin);
+  await exec(sql('migrations/20261219030000_simhub_update_policy'));
   const now = Date.now();
   const policyUpdatedAt = stamp(now-3*86400000);
   const session = `set request.jwt.claim.role='service_role'; set request.jwt.claim.sub='${owner}';`;
@@ -116,6 +117,28 @@ test('closed visit storage receipts', async t => {
     await invalid({...first,entry:{...first.entry,lapDistancePct:1},exit:{...first.exit,lapDistancePct:0}});
     assert.equal((await rows()).length,1);
   });
+  await t.test('minimum changes after lookup gate both retries and new UIDs',async () => {
+    const lookup = () => role('service_role','select minimum v from public.simhub_ingest_devices where token_hash=$1',[token]);
+    const blocked = {error:'connector_update_required'};
+    const before = await rows();
+    await exec('begin');
+    try {
+      assert.equal(await lookup(),null);
+      await exec(`insert into simhub_updates.holds values ('${device}','0.8.0.1')`);
+      assert.equal(await lookup(),'0.8.0.1');
+      assert.deepEqual(await store(visit(7)),blocked);
+      assert.deepEqual(await store(first),blocked);
+      assert.deepEqual(await rows(),before);
+      const current = {...visit(8),connectorVersion:'0.8.0.10'};
+      await exec("update simhub_updates.policy set minimum='0.8.0.9'");
+      assert.deepEqual(await store({...visit(7),connectorVersion:'0.8.0.2'}),blocked);
+      assert.deepEqual(await store(current),ack(current));
+      await exec("update simhub_updates.policy set minimum='0.8.0.10'");
+      assert.deepEqual(await store(current),ack(current,'duplicate'));
+      await exec('delete from simhub_updates.policy');
+      assert.deepEqual(await store(current),{error:'unavailable'});
+    } finally { await exec('rollback'); }
+  });
   await t.test('grant revocation, stale epoch, delayed entry and read isolation',async () => {
     for (const update of ["public.simhub_devices set revoked_at=now(),device_status='revoked'",
       `public.simhub_devices set race_id='${owner}',team_id='${owner}',expires_at=now()-interval '1 second'`,
@@ -138,7 +161,8 @@ test('closed visit storage receipts', async t => {
     assert.deepEqual(await store(first),{error:'policy_denied'});
     assert.equal((await read()).source,'none');
     await exec('rollback; begin; update pitwall_learning.account_policy set retention_source_days=1');
-    assert.deepEqual(await store(visit(9,now-2*86400000)),{error:'policy_denied'});
+    assert.deepEqual(await store(visit(9,now-2*86400000)),{error:'visit_out_of_window'});
+    assert.deepEqual(await store(visit(10)),ack(visit(10)));
     await exec("rollback; set request.jwt.claim.sub='22222222-2222-4222-8222-222222222222'");
     assert.equal((await read()).source,'none');
     await exec(session);
@@ -217,8 +241,12 @@ test('closed visit storage receipts', async t => {
     assert.equal((await rows()).length,50);
     assert.equal((await rows()).some(r=>r.visit_uid===visit(3).visitUid),false);
     assert.deepEqual(await store(visit(50)),ack(visit(50)));
-    assert.deepEqual(await store(first),{error:'policy_denied'});
-    assert.deepEqual(await store(visit(51,now-600000)),{error:'policy_denied'});
+    const before = await rows();
+    assert.deepEqual(await store(first),{error:'visit_out_of_window'});
+    assert.deepEqual(await store(visit(51,now-600000)),{error:'visit_out_of_window'});
+    assert.deepEqual(await rows(),before);
+    assert.equal((await grant()).policyUpdatedAt,policyUpdatedAt);
+    assert.deepEqual(await store(visit(52)),ack(visit(52)));
     assert.equal((await rows()).length,50);
     assert.equal((await read()).samples,50);
   });
