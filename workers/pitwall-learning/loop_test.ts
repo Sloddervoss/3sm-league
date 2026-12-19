@@ -19,7 +19,7 @@ const client = { ...envelope, route: "v2", payload: { ...payload, observation } 
 async function check(source: unknown, expected: string[], server = facts) {
   const calls: string[] = [];
   const replies: Record<string, unknown> = {
-    claim_jobs: [{ kind: "source_validate" }], fuel_worker_source: source, fuel_worker_server_source: server,
+    claim_jobs: [{ kind: "source_validate" }], line_source: null, fuel_worker_source: source, fuel_worker_server_source: server,
     fuel_worker_record: true, fuel_worker_record_server: true,
     fuel_worker_window: { observations: [], forecasts: [], examples: [] }, finish_job: { ok: true },
   };
@@ -27,7 +27,7 @@ async function check(source: unknown, expected: string[], server = facts) {
     calls.push(key); return Promise.resolve(replies[key] as T);
   } });
   const recorded = expected.some(k => k.startsWith("fuel_worker_record"));
-  const wanted = ["claim_jobs", "fuel_worker_source", ...expected,
+  const wanted = ["claim_jobs", "line_source", "fuel_worker_source", ...expected,
     ...(recorded ? ["fuel_worker_window", "fuel_worker_window"] : []), "finish_job"];
   if (result.retries || result.observations !== Number(recorded) || String(wanted) !== String(calls)) {
     throw new Error(`unexpected calls: ${calls}`);
@@ -54,4 +54,12 @@ Deno.test("only an explicitly admitted .11 may use same-revision server facts", 
   }
   await check(legacy, ["fuel_worker_server_source", "fuel_worker_record_server"]);
   await check(client, ["fuel_worker_record"]);
+});
+Deno.test("line refusals terminate before old qualification", async () => {
+  const seen: string[] = [];
+  await runFuelCycle({ call<T>(key: string) {
+    seen.push(key);
+    return Promise.resolve((key === "claim_jobs" ? [{kind:"source_validate"}] : key === "line_source" ? {blocked:true} : {ok:true}) as T);
+  }});
+  if (seen.join() !== "claim_jobs,line_source,finish_job") throw new Error(seen.join());
 });

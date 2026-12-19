@@ -1,6 +1,6 @@
 import { runFuelCycle, type FuelDatabase } from "./loop.ts";
 
-const operations = new Set(["claim_jobs", "materialize_capture_batch", "fuel_worker_source", "fuel_worker_server_source", "fuel_worker_record", "fuel_worker_record_server",
+const operations = new Set(["line_source", "line_store", "line_maintain", "claim_jobs", "materialize_capture_batch", "fuel_worker_source", "fuel_worker_server_source", "fuel_worker_record", "fuel_worker_record_server",
   "fuel_worker_window", "fuel_worker_example", "fuel_worker_forecast", "fuel_worker_save_model", "fuel_worker_provision", "fuel_worker_retention", "finish_job"]);
 const psql = Deno.env.get("PSQL_BIN") ?? "/usr/lib/postgresql/15/bin/psql";
 if (Deno.env.get("PGUSER") !== "pitwall_learning_worker") throw new Error("Dedicated worker role required");
@@ -39,6 +39,7 @@ do {
       await database.call("fuel_worker_provision", [100]); provisionAfter = Date.now() + 60000;
     }
     const result = await runFuelCycle(database);
+    await database.call("line_maintain", []);
     failures = 0;
     if (result.jobs || once) console.log(JSON.stringify(result));
     if (!once) await new Promise(resolve => setTimeout(resolve, result.jobs ? 100 : 5000));
