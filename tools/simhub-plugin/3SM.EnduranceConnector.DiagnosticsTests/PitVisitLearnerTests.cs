@@ -251,15 +251,70 @@ internal static class PitVisitLearnerTests
             foreach (var problem in new[] { "name", "session", "transport", "config", "driver", "car", "track", "yellow", "interrupt", "frame", "expired" })
                 c("pitvisit_tick/held-" + problem, Replay("held-" + problem).PitVisits == null, "geen overdracht na wissel");
         });
+        Try(c, "pitvisit_delivery", () =>
+        {
+            var source = System.IO.File.ReadAllText(System.IO.Path.Combine(AppContext.BaseDirectory,
+                "../../../../3SM.EnduranceConnector/EnduranceConnectorPlugin.cs"));
+            c("pitvisit_delivery/wiring", source.Contains("new PitVisitDelivery(") && source.Contains(".Enqueue(bindingKey, body)")
+                && source.Contains("_measurementPipeline.SegmentId") && source.Contains(".ObserveResponse(")
+                && source.Contains("_visitDelivery.Pump()") && source.Contains("_visitDelivery.Dispose()"), "werkelijke pluginroute");
+            var pair = new ObservationPairingBinding("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", 3, true);
+            c("pitvisit_delivery/key", PitVisitTick.Key(pair) == "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/3"
+                && PitVisitTick.Key(new ObservationPairingBinding(pair.CaptureDeviceId, pair.CaptureOwnerUserId, 3, false)) == null, "alleen bekende generatie");
+            var bodies = new System.Collections.Generic.List<string>();
+            PitVisitEvidence stop = null;
+            var frame = Replay("", bodies.Add, e => stop = e);
+            c("pitvisit_delivery/route", bodies.Count == 1 && frame.PitVisits == null && stop?.LaneSeconds == 50,
+                "eenmaal op uitrit, stopbewijs blijft beschikbaar zonder legacykopie");
+            var json = bodies[0];
+            var body = MeasurementJson.Deserialize<PitVisitBody>(json);
+            c("pitvisit_delivery/edges", body.entry.capturedAt == "2026-10-31T09:14:10.123456Z" && body.exit.capturedAt == "2026-10-31T09:15:00.123456Z"
+                && body.entry.sessionTimeSeconds == 591 && body.exit.sessionTimeSeconds == 641 && body.entry.onPitRoad && !body.exit.onPitRoad
+                && body.entry.lapDistancePct == .905 && body.exit.lapDistancePct == .065 && body.stretchSeconds == 16 && body.standingSeconds == 10,
+                "oorspronkelijke UTC, simtijd, positie en gemeten duur");
+            c("pitvisit_delivery/schema", MeasurementJson.DeserializeDictionary(json).Count == 24 && json.Contains("\"skipped\":null")
+                && json.Contains("\"jumped\":false") && json.Contains("\"isStartSequence\":false") && json.Contains("\"onPitRoad\":false")
+                && !json.Contains("Name") && body.policyUpdatedAt == "2026-10-30T00:00:00.123456Z" && body.visitUid[14] == '4', "expliciete null en false");
+            System.IO.File.WriteAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "pit-visit-v1.json"), json);
+            foreach (var problem in new[] { "binding", "epoch", "segment", "lost-segment", "policy", "stale-policy", "deny", "start", "unknown-start",
+                "no-flags", "driver", "tow", "transport", "session", "idxchange", "interrupt", "jump", "counter", "gap", "lost-utc", "config" })
+            {
+                bodies.Clear();
+                var invalid = Replay("pit-" + problem, bodies.Add);
+                c("pitvisit_delivery/" + problem, bodies.Count == 0 && invalid.PitVisits == null, "contextbreuk, geen downgrade");
+            }
+            bodies.Clear();
+            c("pitvisit_delivery/legacy", Replay("old", bodies.Add).PitVisits?[0].LaneSeconds == 50 && bodies.Count == 0, ".11 zonder capability");
+            c("pitvisit_delivery/no-retro", Replay("upgrade", bodies.Add).PitVisits?[0].LaneSeconds == 50 && bodies.Count == 0, "geen conversie na inrit");
+            bodies.Clear();
+            Replay("consent", bodies.Add);
+            c("pitvisit_delivery/no-traces", bodies.Count == 1 && bodies[0].Contains("\"stretchSeconds\":null"), "geen materiaal van voor toestemming");
+            bodies.Clear();
+            Replay("held-driver", bodies.Add);
+            c("pitvisit_delivery/closed", bodies.Count == 1 && !bodies[0].Contains("another"), "na uitrit geen verrijking uit nieuw frame");
+            bodies.Clear();
+            stop = null;
+            var downgraded = Replay("held-deny", bodies.Add, e => stop = e);
+            c("pitvisit_delivery/closed-downgrade", bodies.Count == 1 && downgraded.PitVisits == null && stop?.Dedicated == true,
+                "capabilityverlies na uitrit maakt geen tweede route en wist het stopbewijs niet");
+            foreach (var problem in new[] { "future-grant", "bad-grant", "weak-session", "no-segment", "frozen-utc" })
+            {
+                bodies.Clear();
+                var invalid = Replay(problem, bodies.Add);
+                c("pitvisit_delivery/" + problem, bodies.Count == 0 && invalid.PitVisits == null, "geen aannames over ontbrekend bewijs");
+            }
+        });
         return passed;
     }
 
-    private static TelemetryEnvelopeV3 Replay(string fault = "")
+    private static TelemetryEnvelopeV3 Replay(string fault = "", Action<string> deliver = null, Action<PitVisitEvidence> observeStop = null)
     {
         var learner = new PitVisitLearner();
         var f = V3PayloadFixtureTests.BuildRepresentativeFrame();
+        if (deliver != null) f.TransportSessionId = "simhub-0123456789abcdef0123456789abcdef";
         f.Session.SessionType = fault == "practice" ? "Practice" : "Race";
         f.Session.ObservedSessionId = "sim-sub12345-s2";
+        if (fault == "weak-session") f.Session.ObservedSessionId = "sim-s2";
         f.Session.StartLights = null;
         f.Session.Flags = null;
         f.Tyres = null;
@@ -308,10 +363,28 @@ internal static class PitVisitLearnerTests
                 LapLastLapTime = fault == "fallback" || (fault == "switch" && lap == 2) ? null :
                     lap == 2 && fault == "invalid-time" ? -1 : lap == 2 && fault == "wrong-time" ? 99 : f.Timing.LastLapTimeSeconds,
                 PlayerCarTowTime = problem == "tow" ? 1 : 0 } } }, null);
-            learner.ObserveTick(f.TransportSessionId, f.Identity, f.Session, raw, problem == "stopped" ? 0 : speed,
+            PitVisitTick tick = null;
+            if (deliver != null)
+            {
+                bool old = fault == "old" || fault == "upgrade" && time < 610 || fault == "consent" && time < 580 || problem == "deny";
+                tick = new PitVisitTick {
+                    Binding = problem == "binding" ? "other" : "key", AuthorityEpoch = problem == "epoch" ? 2 : 1,
+                    Version = "0.8.0.0", Segment = problem == "segment" ? "seg-0123456789ac" : problem == "lost-segment" ? null : "seg-0123456789ab",
+                    StartSequence = problem == "unknown-start" ? (bool?)null : problem == "start",
+                    Utc = problem == "lost-utc" ? default : new DateTime(2026, 10, 31, 9, 14, 10, DateTimeKind.Utc).AddTicks(1234567).AddSeconds(time - 591),
+                    PolicyTime = old ? null : problem == "stale-policy" ? "2026-10-30T00:00:00.123455Z" : "2026-10-30T00:00:00.123456Z",
+                    PolicyVersion = old ? 0 : problem == "policy" ? 2 : 1
+                };
+                if (fault == "future-grant") tick.PolicyTime = "2026-10-31T09:14:11.123456Z";
+                if (fault == "bad-grant") tick.PolicyTime = "2026-10-30T00:00:00.123Z";
+                if (fault == "no-segment") tick.Segment = null;
+                if (fault == "frozen-utc") tick.Utc = new DateTime(2026, 10, 31, 10, 0, 0, DateTimeKind.Utc);
+            }
+            var body = learner.ObserveTick(f.TransportSessionId, f.Identity, f.Session, raw, problem == "stopped" ? 0 : speed,
                 problem == "unknown" ? (bool?)null : problem != "invalid",
                 problem == "no-flags" ? (uint?)null : problem == "yellow" ? 0x104u : problem == "caution" ? 0x4000u : 0x10000024u,
-                f.RaceState.Incidents, f.Timing.LastLapTimeSeconds, rowName);
+                f.RaceState.Incidents, f.Timing.LastLapTimeSeconds, rowName, tick);
+            if (body != null) deliver(body);
         }
         int laps = fault == "two" ? 3 : fault == "retention" ? 18 : fault == "cold-start" ? 5 : 4;
         int start = fault == "straight" || fault == "full-sentinel" ? 30 : 90;
@@ -358,7 +431,8 @@ internal static class PitVisitLearnerTests
                 Tick(6, .065 + .002 * i, 180, false, i == 1 && fault.StartsWith("held-") ? fault.Substring(5) : "");
             }
         if (fault == "held-frame") f.Identity.CurrentDriverName = "changed-on-send";
-        learner.AttachPending(f);
+        var stop = learner.AttachPending(f);
+        observeStop?.Invoke(stop);
         if (learner.AttachPending(f) != null) throw new Exception("dubbele overdracht");
         return f;
     }
