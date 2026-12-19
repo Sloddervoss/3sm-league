@@ -50,9 +50,15 @@ function transition(prev,f,old,next) {
     time = clock;
   }
   next.remaining = Math.min(...next.values);
-  if (time !== null && ((prev.lap !== f.lap && time < (f.capturedAt ?? f.at)-25) ||
-      old.remaining-next.remaining <= 0.050000001 ||
-      next.values.some((v,i)=>v===next.remaining && next.times[i]!==time))) return 'stale_wear';
+  if (time !== null) {
+    if (prev.lap !== f.lap && time < (f.capturedAt ?? f.at)-25) return 'stale_wear';
+    // A real drop above the frozen minimum advances only its own zone.
+    if (next.remaining === old.remaining && next.values.every((v,i)=>v>next.remaining || next.times[i]!==time)) {
+      return {step,nonMinimum:true};
+    }
+    if (old.remaining-next.remaining <= 0.050000001 ||
+        next.values.some((v,i)=>v===next.remaining && next.times[i]!==time)) return 'stale_wear';
+  }
   return {step,time};
 }
 
@@ -79,6 +85,12 @@ export function extract(frames, laps, {includeOpen = false} = {}) {
   }
   function observe(w, f) {
     const start = anchors[w];
+    // Road refreshes inherit the proof that reopened this wheel. A new
+    // reading (even after a short interval) cannot backdate that proof.
+    if (start?.confirmedAt != null) {
+      f.confirmedAt = Math.max(start.confirmedAt,f.confirmedAt ?? 0);
+      f.known = Math.max(f.known,f.confirmedAt);
+    }
     anchors[w] = f;
     if (!start) return;
     const distance = f.lap - start.lap;
@@ -130,6 +142,8 @@ export function extract(frames, laps, {includeOpen = false} = {}) {
     const endpoint = {...refresh,known:exit.known,received:exit.received,confirmedAt:exit.confirmedAt,exitAt:exit.at};
     counts.endLabels++;
     endLabels.push({wheel:w,at:endpoint.at,lap:endpoint.lap,remaining:endpoint.remaining,known:endpoint.known});
+    // A split update supports the complete incoming label alone.
+    if (visit.nonMinimum) return reject(w,'split_refresh');
     blocked[w] = false;
     observe(w,endpoint);
   }
@@ -160,26 +174,31 @@ export function extract(frames, laps, {includeOpen = false} = {}) {
       if (!prev) { frozen[w] = next; continue; }
       const event = transition(prev,f,old,next);
       const error = typeof event === 'string' ? event : null;
-      if (error || event.time || event.step) frozen[w] = next;
+      if (error || event.time || event.step || event.nonMinimum) frozen[w] = next;
       const refresh = event.time && {seq:f.seq,at:event.time,lap:f.lap,fuel:f.fuel,remaining:next.remaining,
         received:f.received,known:f.known,confirmedAt:f.confirmedAt};
       if (f.pit || prev.pit) {
         const visit = visits?.[w];
         if (!visit) { if (!f.pit) reject(w,'missing_entry'); continue; }
         visit.error ||= error;
+        if (event.nonMinimum) {
+          if (visit.refresh) visit.error ||= 'stale_wear';
+          visit.nonMinimum = true;
+        }
         visit.totalChanged ||= totalChanged;
         if (event.step) {
           if (visit.increment) visit.error ||= 'counter_conflict';
           visit.increment = next.changed;
         }
         if (refresh) {
-          if (entry || visit.refresh) visit.error ||= 'stale_wear';
+          if (entry || visit.refresh || (visit.nonMinimum && !next.times.every(t=>t===event.time))) visit.error ||= 'stale_wear';
           visit.refresh = refresh;
         }
         visit.refuel ||= f.fuel > prev.fuel;
         if (!f.pit) close(w,visit,f);
       } else if (error) reject(w,error);
       else if (event.step || totalChanged) reject(w,'counter_conflict');
+      else if (event.nonMinimum) reject(w,'split_refresh');
       else if (f.fuel > prev.fuel) reject(w,'fuel_increase');
       else if (refresh && !blocked[w]) observe(w,refresh);
     }
