@@ -383,8 +383,10 @@ describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () =>
       });
     };
     expect(await screen.findByText("33,0 s")).toBeVisible();
+    await waitForStop(view, "38.125");
     await setHealth(false);
     await waitFor(() => expect(result()).toBeNull());
+    expect(view.container.querySelector('[data-pit-duration]')).toBeNull();
     h.learned.mockResolvedValue({ source: "insufficient", samples: 0, lastLaneSeconds: 42 });
     await setHealth(true);
     await waitFor(() => expect(result()?.closest("figure")).toHaveTextContent(/^HistoriePitstraat42,0 s$/));

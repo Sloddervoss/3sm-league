@@ -372,8 +372,9 @@ export default function PersonalPitwallPage() {
   const canAdvise = live && freshness.canAdvise;
   const online = isHealthOnline(detail?.health?.received_at);
   // owner_device_detail_v2 verifies the owner but omits the column in its projection.
-  const lossScope = canAdvise && online && health?.game_connected === true && health.telemetry_available === true &&
-    !detail.device.revoked_at && detail.device.device_status !== "revoked" && tele && tele.device_id === deviceId
+  const pitReady = canAdvise && online && health?.game_connected === true && health.telemetry_available === true &&
+    !detail.device.revoked_at && detail.device.device_status !== "revoked" && tele != null && tele.device_id === deviceId;
+  const lossScope = pitReady
     ? pitLossScope(user?.id, tele.owner_user_id === undefined ? user?.id : tele.owner_user_id, v3, contextKey) : null;
 
   const eventId = ((detail?.endurance_event ?? {}) as Record<string, unknown>)["id"] as string | undefined;
@@ -690,7 +691,7 @@ export default function PersonalPitwallPage() {
                 lastSeen={relTime(detail.health?.received_at)}
                 tag="MIJN PITWALL"
                 pitDuration={<>
-                  <PitDurationPanel deviceId={deviceId} enabled={live} load={readPersonalPitVisits} contextKey={contextKey} />
+                  <PitDurationPanel deviceId={deviceId} enabled={pitReady} load={readPersonalPitVisits} contextKey={contextKey} />
                   <PersonalPitLoss scope={lossScope} />
                 </>}
               />
