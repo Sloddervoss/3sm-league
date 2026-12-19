@@ -120,6 +120,8 @@ namespace ThreeSM.EnduranceConnector
         private int? _setsUsed;
         private object _epoch = new object();
         private TyreZoneReading _current;
+        private TyreZoneReading _raw;
+        private int? _observedLap;
         private readonly double?[] _frozen = new double?[12];
         private DateTime _observed;
         private bool _timed;
@@ -196,7 +198,16 @@ namespace ThreeSM.EnduranceConnector
                 sample.CurrentDriverName, c.CarId, c.TrackId, c.TrackConfig, c.SessionNumber, c.SessionUniqueId, compound };
             if (state == null || state.Grant != grant || !context.Equals(state.Context)
                 || ms - state.Ms > 5000 || _time - state.Seconds > 5 || sample.LapNumber > state.Lap + 1)
+            {
+                // Update runs before the pipeline establishes continuity. Seed every
+                // slot (including missing ones) from this callback, not its filtered copy.
+                _current = _raw;
+                for (var i = 0; i < _frozen.Length; i++)
+                    _frozen[i] = _raw.WearPercent[i / 3][i % 3];
+                if (_last != null && ChangedBeyond(_raw.WearPercent, _last.WearPercent, 0))
+                    StoreSnapshot(_raw, _time, _observedLap, _setsUsed, _observed);
                 _clocks = state = new WearClocks { Grant = grant, Context = context };
+            }
             _activeEpoch = state.Epoch;
             state.Ms = ms;
             state.Seconds = _time.Value;
@@ -313,6 +324,7 @@ namespace ThreeSM.EnduranceConnector
             _time = null;
             _setsUsed = null;
             if (_current != null) _epoch = new object();
+            _raw = null;
             _current = null;
         }
 
@@ -330,6 +342,8 @@ namespace ThreeSM.EnduranceConnector
             _time = sessionTime ?? _time;
             _observed = utcNow;
             _timed = sessionTime.HasValue;
+            _raw = reading;
+            _observedLap = lap;
             _evidence = null;
             // Freeze independently, even when a different corner or temperature
             // refreshes the legacy composite snapshot. Do not mutate reader arrays.
@@ -357,20 +371,7 @@ namespace ThreeSM.EnduranceConnector
 
             if (reading == null || reading.IsEmpty) _last = null;
             else if (previous == null || Differs(reading, previous))
-            {
-                _last = new TyreSnapshot
-                {
-                    ObservedAt = UtcText(utcNow),
-                    SessionTimeSeconds = sessionTime,
-                    Lap = lap,
-                    SetsUsed = setsUsed,
-                    Trigger = _refreshSeen ? "sim_refresh" : "session_start",
-                    WearPercent = Clone(reading.WearPercent),
-                    CarcassTempC = Clone(reading.CarcassTempC),
-                    CapturedUtc = utcNow
-                };
-                _refreshSeen = true;
-            }
+                StoreSnapshot(reading, sessionTime, lap, setsUsed, utcNow);
 
             if (pitEntryFlank)
             {
@@ -396,6 +397,22 @@ namespace ThreeSM.EnduranceConnector
             _setsUsed = setsUsed;
             ExpirePitEntry(sessionTime, utcNow);
             return restart;
+        }
+
+        private void StoreSnapshot(TyreZoneReading reading, double? sessionTime, int? lap, int? setsUsed, DateTime utcNow)
+        {
+            _last = new TyreSnapshot
+            {
+                ObservedAt = UtcText(utcNow),
+                SessionTimeSeconds = sessionTime,
+                Lap = lap,
+                SetsUsed = setsUsed,
+                Trigger = _refreshSeen ? "sim_refresh" : "session_start",
+                WearPercent = Clone(reading.WearPercent),
+                CarcassTempC = Clone(reading.CarcassTempC),
+                CapturedUtc = utcNow
+            };
+            _refreshSeen = true;
         }
 
         private void ExpirePitEntry(double? sessionTimeSeconds, DateTime utcNow)

@@ -91,8 +91,9 @@ internal static class NormalObservationUpgradeTests
         ok("fresh-and-missing-fields-default", absent.ObservationOptIn && legacy.ObservationOptIn && !explicitOff.ObservationOptIn
             && !absent.ObservationPairingGeneration.HasValue && !legacy.ObservationPairingGeneration.HasValue);
         var settings = Settings();
-        var cache = new ObservationReadinessCache(() => 1000);
-        var handler = new Handler { Body = Response };
+        var consent = new object();
+        var cache = new ObservationReadinessCache(() => 1000) { WearConsent = () => consent };
+        var handler = new Handler { Body = Response.Insert(1, "\"wearEvidenceV1\":true,") };
         using (var http = new HttpClient(handler))
         {
             var staleQueue = new MeasurementOutbox(path + ".legacy");
@@ -112,6 +113,7 @@ internal static class NormalObservationUpgradeTests
                 ok("token-pairing-intact", host.Snapshot().Token == Token && settings.DeviceTokenProtected == "synthetic-protected" && settings.UseCentralRelay);
                 var sample = new TelemetrySample(); host.BindSample(sample, Context);
                 ok("v2-negotiated", sample.ObservationSchemaVersion == 2 && sample.ObservationPairingBinding != null);
+                ok("upgrade-not-wear-consent", cache.WearGrantFor(host.Snapshot().Binding) == null);
                 // Actual sampler -> capture -> durable ledger -> exact serializer bytes.
                 for (var i = 0; i < 4; i++) host.Observe(() =>
                 {
@@ -126,6 +128,7 @@ internal static class NormalObservationUpgradeTests
                 var before = settings.ObservationPairingGeneration;
                 await Ingest(host, cache, http, Response, _ => { throw new Exception("known epoch must not change"); });
                 ok("known-generation-unchanged", settings.ObservationPairingGeneration == before);
+                ok("fresh-bound-wear-consent", handler.Calls == 2 && cache.WearGrantFor(host.Snapshot().Binding) != null);
                 var stale = host.Snapshot(); var stamp = cache.BeginRequest(stale);
                 await host.TransitionAsync(_ => Task.FromResult(new ObservationProducerIdentity("rebound-token", new ObservationPairingBinding(Device, Owner, 3, true))), CancellationToken.None);
                 await host.ObserveIngestAsync(stale, stamp, 202, Response, _ => { saves++; return stale; }, CancellationToken.None);

@@ -176,6 +176,41 @@ internal static class WearClockTests
         Test(source.Cache.WearGrantFor(source.Binding) == null && source.Tick(17).Tyres.WearEvidenceV1 == null, "off/on cannot revive grant");
         TyrePublishGate.RemoveWear(renewed);
         Test(!Wire(renewed).Contains("wearEvidenceV1") && renewed.Tyres == null, "RemoveWear");
+        foreach (var reason in new[] { "gap", "consent", "driver", "interrupt" })
+        {
+            var s = new Source();
+            s.Reply();
+            var old = s.Tick(0).Tyres;
+            if (reason == "consent")
+            {
+                s.Launch.Update(settings, x => x.TyreTelemetryEnabled = false);
+                s.Launch.Update(settings, x => x.TyreTelemetryEnabled = true);
+                s.Reply();
+            }
+            if (reason == "driver") s.Driver = "next";
+            if (reason == "interrupt") s.Tracker.InterruptEvidence();
+            int t = reason == "gap" ? 6 : 1;
+            s.Raw["LFwearL"] = .9796;
+            var fresh = s.Tick(t).Tyres;
+            Test(fresh.WearEvidenceV1.Epoch != old.WearEvidenceV1.Epoch && fresh.WearEvidenceV1.ZoneMs[0] == Ms(t)
+                && fresh.WearPercent.FrontLeft[0] == 97.96 && old.WearPercent.FrontLeft[0] == 98, reason + " first raw");
+            s.Raw["LFwearL"] = .9793;
+            var noise = s.Tick(t + 1).Tyres;
+            Test(noise.WearPercent.FrontLeft[0] == 97.96 && noise.WearEvidenceV1.ZoneMs[0] == Ms(t), reason + " noise");
+            s.Raw["LFwearL"] = .979;
+            var drift = s.Tick(t + 2).Tyres;
+            Test(drift.WearPercent.FrontLeft[0] == 97.9 && drift.WearEvidenceV1.ZoneMs[0] == Ms(t + 2), reason + " drift");
+        }
+        var partial = new Source();
+        partial.Reply();
+        partial.Tick(0);
+        partial.Raw.Remove("LFwearL");
+        var absent = partial.Tick(6).Tyres;
+        partial.Raw["LFwearL"] = .9796;
+        var present = partial.Tick(7).Tyres;
+        Test(absent.WearEvidenceV1.ZoneMs[0] == null && present.WearEvidenceV1.ZoneMs[0] == Ms(7)
+            && present.WearPercent.FrontLeft[0] == 97.96 && present.WearEvidenceV1.ZoneMs[1] == Ms(6),
+            "masked at gap starts on first available raw");
         Mixed(Test);
         return n;
     }

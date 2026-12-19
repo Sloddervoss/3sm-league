@@ -370,6 +370,18 @@ namespace ThreeSM.EnduranceConnector
             }
         }
 
+        // Carry OBS readiness forward, but never mint a wear consent stamp or
+        // a new HTTP start time for a reply received under the old binding.
+        internal void RepublishAfterUpgrade(ObservationProducerIdentity upgraded, int status, string body)
+        {
+            lock (_gate)
+            {
+                _latestRequest = ++_sequence;
+                var replay = new ObservationReadinessRequest(_epoch, _latestRequest, upgraded.Binding, upgraded.HasAuthorization);
+                _published = Evaluate(replay, status, body);
+            }
+        }
+
         /// <summary>Verwerkt een antwoord; alleen de nieuwste aanvraag van deze lifetime telt.</summary>
         public void Publish(ObservationReadinessRequest request, int httpStatus, string body)
         {
