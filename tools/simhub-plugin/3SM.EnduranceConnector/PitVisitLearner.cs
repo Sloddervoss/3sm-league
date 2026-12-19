@@ -354,6 +354,13 @@ namespace ThreeSM.EnduranceConnector
                 evidence.Skipped = "jumped";
                 return evidence;
             }
+            // V2 vergelijkt de afgeronde draadwaarden circulair (1 = 0).
+            // Een onbruikbaar paar mag ook de lokale kalibratie niet sturen.
+            if (evidence.EntryPct % 1 == evidence.ExitPct % 1)
+            {
+                evidence.Skipped = "pit_lane_ends";
+                return evidence;
+            }
             if (_entry.HasValue && _exit.HasValue
                 && (DistancePct(visit.EntryPct, _entry.Value) > PitPointTolerance
                     || DistancePct(exitPct, _exit.Value) > PitPointTolerance))

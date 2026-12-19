@@ -114,11 +114,26 @@ internal static class PitVisitLearnerTests
             c("pitvisit_new_track_resets/3", learner.StretchSeconds == null, "stretch hoort bij het circuit");
         });
 
+        Try(c, "pitvisit_same_endpoint", () =>
+        {
+            var learner = new PitVisitLearner();
+            // Bij draadprecisie vallen deze punten samen, ook over start/finish.
+            foreach (var entry in new[] { .35, .999999 })
+            {
+                learner.Interrupt();
+                learner.Update(0, entry - .001, 50, false);
+                for (int i = 1; i <= 5; i++) learner.Update(i, entry, 0, true);
+                var visit = learner.Update(6, (entry + .000002) % 1, 50, false);
+                c("pitvisit_same_endpoint/" + entry, visit?.Skipped == "pit_lane_ends" && learner.Visits == 0,
+                    "geen kalibratie uit een door V2 afgekeurd bezoek");
+            }
+        });
+
         Try(c, "pitvisit_race_only", () =>
         {
             var learner = new PitVisitLearner();
             Func<string, string, double, bool, PitVisitEvidence> tick = (type, session, time, pit) =>
-                learner.ObserveRace(type, session, "imola|gp|car", time, .35, 50, pit);
+                learner.ObserveRace(type, session, "imola|gp|car", time, .35 + .001 * time, 50, pit);
             foreach (var type in new[] { "Practice", "Qualify", "Offline Testing", "Race-like", null })
             {
                 tick(type, "practice", 0, false);
@@ -326,6 +341,10 @@ internal static class PitVisitLearnerTests
         }
         for (int i = 0; i <= 50; i++)
         {
+            // Synthetische tankservice tijdens stilstand. De pitklok gebruikt
+            // alleen de gemeten flanken, niet de aanvraag of het aantal liters.
+            f.PitService.PitServiceFlagsRaw = i < 20 ? 16 : 0;
+            f.Fuel.FuelLitres = 20 + Math.Max(0, Math.Min(10, i - 10));
             var distance = start / 100d + .005 + (i - Math.Max(0, Math.Min(10, i - 10))) * .004;
             if (i == 50 && fault == "shift") distance -= .003;
             Tick(laps + (int)distance, distance % 1, i > 10 && i <= 20 ? 0 : 60, i < 50,
