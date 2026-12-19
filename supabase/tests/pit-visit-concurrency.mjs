@@ -40,11 +40,13 @@ try {
   await createRoles(sink);
   await loadProductionClone(sink,new URL('./fixtures/simhub-production-schema-20261121.sql.gz',import.meta.url));
   sql(ddl.join('\n'));
+  sql('create role pitwall_learning_worker');
   for (const migration of [
     '20261121121000_personal_pit_visits','20261121122000_persist_pace_identity_guard',
     '20261125090000_pitwall_learning_pit_visits','20261125093000_pitwall_pit_loss_learned_read',
     '20261125093000_pitwall_pit_loss_read','20261125101500_pitwall_circuit_prior',
-    '20261125113000_pitwall_learning_race_only','20261216143500_personal_pit_loss_v2','20261219163000_pit_visit_v1',
+    '20261125113000_pitwall_learning_race_only','20261216143500_personal_pit_loss_v2',
+    '20261219030000_simhub_update_policy','20261219163000_pit_visit_v1',
   ]) sql(readFileSync(new URL(`../migrations/${migration}.sql`,import.meta.url),'utf8'));
   sql(`insert into auth.users(id) values ('${owner}');
     insert into public.simhub_devices(id,owner_user_id,token_hash,connector_id,device_name,device_status)
@@ -61,10 +63,28 @@ try {
   for (const table of ['public.simhub_devices','pitwall_learning.account_policy','pitwall_learning.runtime_settings']) {
     sql(`do $$ begin perform from ${table} for update nowait; raise exception 'missing lock'; exception when lock_not_available then null; end $$;`);
   }
+  const hold = `insert into simhub_updates.holds select id,'0.8.0.1' from public.simhub_devices`;
+  const global = `update simhub_updates.policy set minimum='0.8.0.1'`;
+  assert.equal(sql('set role service_role; select minimum is null from public.simhub_ingest_devices'),'t');
+  for (const change of [hold,global]) {
+    sql(`set lock_timeout='100ms'; do $$ begin ${change}; raise exception 'missing version lock';
+      exception when lock_not_available then null; end $$;`);
+  }
+  const pending = once(lines,'line',{signal:AbortSignal.timeout(10000)});
+  holder.stdin.write(`commit; reset role; begin; ${hold}; select 'pending';\n`);
+  assert.equal((await pending)[0],'pending');
+  assert.deepEqual(JSON.parse(sql(store)),{error:'unavailable'});
   const done = once(holder,'exit');
-  holder.stdin.end('commit;\n');
+  holder.stdin.end('rollback;\n');
   assert.equal((await done)[0],0);
   assert.equal(JSON.parse(sql(store)).result,'duplicate');
+  assert.deepEqual(JSON.parse(sql(`begin isolation level repeatable read; ${store} rollback;`)),{error:'unavailable'});
+  assert.equal(sql('select minimum is null from public.simhub_ingest_devices'),'t');
+  sql(hold);
+  assert.deepEqual(JSON.parse(sql(store)),{error:'connector_update_required'});
+  sql(`delete from simhub_updates.holds; ${global}`);
+  assert.deepEqual(JSON.parse(sql(store)),{error:'connector_update_required'});
+  console.log('PASS first hold INSERT and global UPDATE excluded through commit, then enforced');
   assert.equal(sql('select count(*) from pitwall_learning.pit_loss_v2'),'1');
   console.log('PASS',sql('show server_version'),'two sessions: held insert, competing retry denied, all three authority locks, commit, duplicate, one row');
 } finally {
