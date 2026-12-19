@@ -169,7 +169,7 @@ namespace ThreeSM.EnduranceConnector
                 if (position < _dataOffset || position >= (long)_dataOffset + _dataLength
                     || position >= _length || _image[position] > 1) return null;
             }
-            return ReadNumber(name);
+            return Connected ? ReadElement(variable, 0) : null;
         }
 
         /// <summary>
@@ -209,7 +209,13 @@ namespace ThreeSM.EnduranceConnector
             if (!Connected || string.IsNullOrEmpty(name) || _variables == null) return null;
             IrSdkVariable variable;
             if (!_variables.TryGetValue(name, out variable)) return null;
+            return ReadElement(variable, index);
+        }
 
+        // The descriptor belongs to this image. Reuse its lookup only within the
+        // image; even a partially truncated array needs per-element validation.
+        private double? ReadElement(IrSdkVariable variable, int index)
+        {
             if (index < 0 || index >= variable.Count) return null;
             var size = SizeOf(variable.Type);
             if (size <= 0) return null;
@@ -306,19 +312,25 @@ namespace ThreeSM.EnduranceConnector
             if (!_variables.TryGetValue("CarIdxTrackSurface", out surface) || surface.Type != TypeInt
                 || (surface.Count != 64 && surface.Count != RawChannelReader.CarSlots)
                 || !_variables.TryGetValue("CarIdxLapDistPct", out position) || position.Type != TypeFloat || position.Count != surface.Count
-                || ReadNumber(surface.Name, player) != 3 || ReadNumber(position.Name, player) != distance) return null;
+                || ReadElement(surface, player) != 3 || ReadElement(position, player) != distance) return null;
+            // Both are 4-byte arrays. Parse bounds the selected slot inside the image;
+            // the player reads above also prove both starts are inside that slot.
+            // Keep individual limits: a missing tail must not mask known proximity.
+            int surfaces = (_dataLength - surface.Offset) / 4;
+            int positions = (_dataLength - position.Offset) / 4;
             bool covered = true, nearby = false;
             for (int i = 0; i < surface.Count; i++)
             {
                 if (i == player) continue;
-                var location = ReadNumber(surface.Name, i);
-                var other = ReadNumber(position.Name, i);
+                // Missing is neither the SDK's unused -1 nor a valid track reading.
+                int location = i < surfaces ? BitConverter.ToInt32(_image, _dataOffset + surface.Offset + i * 4) : int.MinValue;
+                double other = i < positions ? BitConverter.ToSingle(_image, _dataOffset + position.Offset + i * 4) : double.NaN;
                 if (location == -1 && other == -1) continue;
                 if (i < 64) line.FieldLow |= 1UL << i;
                 else line.FieldHigh |= 1UL << (i - 64);
                 if (location == 1) continue; // stall; approach (2) can still be on track
                 if ((location != 3 && location != 2) || !(other >= 0 && other <= 1)) { covered = false; continue; }
-                var delta = Math.Abs(other.Value - distance);
+                var delta = Math.Abs(other - distance);
                 if (Math.Min(delta, 1 - delta) <= .01) nearby = true;
             }
             if (nearby) return true;

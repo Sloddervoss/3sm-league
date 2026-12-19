@@ -23,7 +23,13 @@ namespace ThreeSM.EnduranceConnector
     {
         public const string TelemetryPropertyPrefix = "DataCorePlugin.GameRawData.Telemetry.";
         private const BindingFlags MemberFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.FlattenHierarchy;
-        private static readonly Dictionary<string, PropertyInfo> MemberCache = new Dictionary<string, PropertyInfo>(64);
+        // Cache metadata, never a value or an intermediate object from a callback.
+        // Runtime Type identity also distinguishes equal full names from different assemblies.
+        private static readonly Dictionary<Type, Dictionary<string, PropertyInfo>> MemberCache =
+            new Dictionary<Type, Dictionary<string, PropertyInfo>>();
+        private static readonly ConditionalWeakTable<string, string> PropertyPaths = new ConditionalWeakTable<string, string>();
+        private static readonly ConditionalWeakTable<string, string>.CreateValueCallback BuildPath =
+            channel => TelemetryPropertyPrefix + channel;
         private static readonly object MemberCacheGate = new object();
 
         private readonly object _newData;
@@ -579,7 +585,7 @@ namespace ThreeSM.EnduranceConnector
             if (_getProperty != null)
             {
                 object value;
-                try { value = _getProperty(TelemetryPropertyPrefix + channel); }
+                try { value = _getProperty(PropertyPaths.GetValue(channel, BuildPath)); }
                 catch { value = null; }
                 if (value != null) return value;
             }
@@ -598,14 +604,16 @@ namespace ThreeSM.EnduranceConnector
             var dictionary = target as IDictionary;
             if (dictionary != null) return dictionary.Contains(member) ? dictionary[member] : null;
             var type = target.GetType();
-            var key = type.FullName + "|" + member;
             PropertyInfo property;
             lock (MemberCacheGate)
             {
-                if (!MemberCache.TryGetValue(key, out property))
+                Dictionary<string, PropertyInfo> members;
+                if (!MemberCache.TryGetValue(type, out members))
+                    MemberCache[type] = members = new Dictionary<string, PropertyInfo>(StringComparer.Ordinal);
+                if (!members.TryGetValue(member, out property))
                 {
                     property = type.GetProperty(member, MemberFlags);
-                    MemberCache[key] = property; // null ook cachen: ontbrekend blijft ontbrekend
+                    members[member] = property; // null ook cachen: ontbrekend blijft ontbrekend
                 }
             }
             if (property == null || !property.CanRead) return null;

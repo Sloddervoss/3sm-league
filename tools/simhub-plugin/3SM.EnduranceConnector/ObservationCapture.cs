@@ -63,6 +63,8 @@ namespace ThreeSM.EnduranceConnector
             _captureOwnerUserId = captureOwnerUserId;
             _pairingGeneration = pairingGeneration;
             _pairingGenerationKnown = pairingGenerationKnown;
+            IsComplete = _pairingGenerationKnown && _pairingGeneration >= 0
+                && ObservationRules.IsUuid(_captureDeviceId) && ObservationRules.IsUuid(_captureOwnerUserId);
         }
 
         public string CaptureDeviceId { get { return _captureDeviceId; } }
@@ -70,16 +72,7 @@ namespace ThreeSM.EnduranceConnector
         public long PairingGeneration { get { return _pairingGeneration; } }
         public bool PairingGenerationKnown { get { return _pairingGenerationKnown; } }
 
-        public bool IsComplete
-        {
-            get
-            {
-                return _pairingGenerationKnown
-                    && _pairingGeneration >= 0
-                    && ObservationRules.IsUuid(_captureDeviceId)
-                    && ObservationRules.IsUuid(_captureOwnerUserId);
-            }
-        }
+        public bool IsComplete { get; }
     }
 
     /// <summary>

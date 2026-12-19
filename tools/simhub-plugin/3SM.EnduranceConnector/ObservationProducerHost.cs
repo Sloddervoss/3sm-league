@@ -12,11 +12,16 @@ namespace ThreeSM.EnduranceConnector
         {
             Token = token;
             Binding = binding ?? new ObservationPairingBinding(null, null, 0, false);
+            // Only immutable identity data. ActiveBinding still checks current authority
+            // and the live fence every time, including calls under the outbox gate.
+            HasAuthorization = !string.IsNullOrWhiteSpace(Token)
+                && ObservationRules.IsUuid(Binding.CaptureDeviceId) && ObservationRules.IsUuid(Binding.CaptureOwnerUserId);
+            BindingKey = MeasurementOutbox.BindingKey(Binding);
         }
         internal string Token { get; private set; }
         public ObservationPairingBinding Binding { get; private set; }
-        public bool HasAuthorization { get { return !string.IsNullOrWhiteSpace(Token)
-            && ObservationRules.IsUuid(Binding.CaptureDeviceId) && ObservationRules.IsUuid(Binding.CaptureOwnerUserId); } }
+        public bool HasAuthorization { get; }
+        internal string BindingKey { get; }
     }
 
     /// <summary>
@@ -94,7 +99,7 @@ namespace ThreeSM.EnduranceConnector
         {
             var id = _identity;
             return id.HasAuthorization && _central(id) && _fence.IsCurrent(id.Binding)
-                ? MeasurementOutbox.BindingKey(id.Binding) : null;
+                ? id.BindingKey : null;
         }
 
         private void RevokeIntake()

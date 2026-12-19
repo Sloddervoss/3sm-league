@@ -37,6 +37,8 @@ internal static class LineMeasurementTests
             var locations = Enumerable.Repeat(-1, slots).ToArray(); locations[0] = 3;
             var positions = Enumerable.Repeat(-1f, slots).ToArray(); positions[0] = distance;
             if (mode == "traffic") { locations[1] = 3; positions[1] = (distance + .001f) % 1; }
+            if (mode == "invalid-position") { locations[1] = 3; positions[1] = float.NaN; }
+            if (mode == "traffic-short") { locations[1] = 3; positions[1] = distance; }
             if (mode == "pit-approach") { locations[1] = 2; positions[1] = (distance + .001f) % 1; }
             if (mode == "far" || slots == 128) { locations[63] = 3; positions[63] = (distance + .2f) % 1; }
             if (mode == "wide") { locations[127] = 3; positions[127] = (distance + .3f) % 1; }
@@ -56,6 +58,8 @@ internal static class LineMeasurementTests
             if (c.name == "FuelLevel") bytes[header + 112] = (byte)(mode == "unit" ? 'W' : mode == "upper" ? 'L' : 'l');
             c.bytes.CopyTo(bytes, data + offset); offset += c.bytes.Length; header += 144;
         }
+        // The last position byte exists in the image but not in the selected slot.
+        if (mode == "short" || mode == "traffic-short") Put(36, size - 1);
         if (mode == "rotating" || mode == "truncated")
         {
             // Public shared-memory fixture: tick order 2004 / 2005 / 2003, not SessionTick.
@@ -66,6 +70,8 @@ internal static class LineMeasurementTests
         }
         return IrSdkImage.Parse(bytes, bytes.Length);
     }
+
+    private sealed class MutableTelemetry { public int PlayerCarIdx { get; set; } }
 
     private sealed class Session
     {
@@ -137,6 +143,34 @@ internal static class LineMeasurementTests
         void Test(bool ok, string detail) => check("LINE" + (++n), ok, detail);
         MeasurementLineV1Dto Line(LapAggregate r) => r.ObservationResult?.Observation?.LineV1;
         MeasurementLineV1Dto Second(string mode) => Ride(mode).Where(x => x.LapNumber == 2).Select(Line).SingleOrDefault();
+        var telemetry = new MutableTelemetry();
+        var snapshot = new { RawData = new { Telemetry = telemetry,
+            SessionData = new { DriverInfo = new { DriverCarIdx = 0, DriverCarIsElectric = false } } } };
+        var lineReader = new RawChannelReader(snapshot, null);
+        var sample = new TelemetrySample { LineV1Enabled = true, CurrentDriverName = "A", SdkTick = 100,
+            LapNumber = 1, ObservationLapContext = new ObservationLapContext("car", 4, "Track", "GP", 42, 3) };
+        var wide = Image(100, 1, "wide");
+        IrSdkImage.PopulateResetEvidence(sample, wide);
+        void ReadLine() => IrSdkImage.PopulateLineEvidence(sample, wide, "Race", true, 0, lineReader, "A");
+        ReadLine();
+        Test(sample.Line?.Traffic == false && sample.Line.FieldHigh == (1UL << 63) && sample.Line.Fuel > 0,
+            "last wide slot and driver fuel survive typed reads");
+        telemetry.PlayerCarIdx = 1;
+        ReadLine();
+        Test(sample.Line == null, "same reader rechecks changing player against SDK");
+        telemetry.PlayerCarIdx = 0;
+        for (int i = 0; i < 100; ++i) ReadLine();
+        long lineStart = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; ++i) ReadLine();
+        long perRead = (GC.GetAllocatedBytesForCurrentThread() - lineStart) / 1000;
+        Test(sample.Line?.Traffic == false && perRead < 512, "warm typed line read incl signals: " + perRead + " B");
+        foreach (var mode in new[] { "short", "traffic-short", "invalid-position" })
+        {
+            IrSdkImage.PopulateLineEvidence(sample, Image(100, 1, mode), "Race", true, 0, lineReader, "A");
+            Test(sample.Line != null && sample.Line.Traffic == (mode == "traffic-short" ? (bool?)true : null)
+                && (sample.Line.FieldLow & (1UL << (mode == "invalid-position" ? 1 : 63))) != 0,
+                "incomplete field does not imply free running or hide known traffic: " + mode);
+        }
         var latest = Image(20000, 3, "rotating");
         Test(latest?.TickCount == 2005 && latest.ReadScalar("Lap", IrSdkImage.TypeInt) == 3
             && latest.ReadScalar("SessionTime", IrSdkImage.TypeDouble) == 20, "latest SDK tick and values from same slot");
