@@ -44,13 +44,15 @@ export function mapLearnedPitLoss(raw: unknown): LearnedPitLoss | null {
   if (source !== "personal" && source !== "insufficient" && source !== "none") return null;
   if (typeof samples !== "number" || !Number.isInteger(samples) || samples < 0 || samples > 50) return null;
   const loss = seconds(record.lossSeconds);
-  if (source === "personal" && (samples < 3 || loss === null)) return null;
-  const lane = seconds(record.lastLaneSeconds) || null;
+  // Mirror the v2 visit bounds. A positive segment time is deducted from the lane time.
+  if (source === "personal" && (samples < 3 || loss === null || loss <= 0 || loss >= 300)) return null;
+  const gross = seconds(record.lastLaneSeconds);
+  const lane = source !== "none" && gross !== null && gross >= 3 && gross <= 300 ? gross : null;
   const standing = seconds(record.lastStandingSeconds);
   return {
     source, samples,
     lastLaneSeconds: lane,
-    lastStandingSeconds: lane !== null && standing !== null && standing <= lane ? standing : null,
+    lastStandingSeconds: lane !== null && standing !== null && standing <= 180 && standing < lane ? standing : null,
     lossSeconds: source === "personal" ? loss : null,
   };
 }

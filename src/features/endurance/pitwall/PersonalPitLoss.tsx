@@ -1,33 +1,54 @@
-import { useContext } from "react";
+import { useContext, useSyncExternalStore } from "react";
+import { onlineManager } from "@tanstack/react-query";
 import { LanguageContext } from "@/i18n/languageContextCore";
 import { useLearnedPitLoss } from "./useLearnedPitLoss";
 import type { PitLossScope } from "./strategy/learnedPitLoss";
 
-const duration = (seconds?: number | null) => seconds == null ? "—" : `${seconds.toFixed(1)} s`;
+function subscribe(notify: () => void) {
+  const unsubscribe = onlineManager.subscribe(notify);
+  // Query assumes online at startup; the first recovery may not change its state.
+  window.addEventListener("online", notify);
+  return () => {
+    window.removeEventListener("online", notify);
+    unsubscribe();
+  };
+}
+const isOnline = () => onlineManager.isOnline() && navigator.onLine !== false;
 
 export function PersonalPitLoss({ scope }: { scope: PitLossScope | null }) {
-  return scope ? <Measurements key={JSON.stringify(scope)} scope={scope} /> : null;
+  // Unmount the observer on disconnect: even an in-flight reply belongs to the old connection.
+  const online = useSyncExternalStore(subscribe, isOnline, () => false);
+  return online && scope ? <Measurements key={JSON.stringify(scope)} scope={scope} /> : null;
 }
 
 function Measurements({ scope }: { scope: PitLossScope }) {
   const en = useContext(LanguageContext)?.language === "en";
   const data = useLearnedPitLoss(scope);
-  const samples = data?.samples;
+  if (!data || (data.lastLaneSeconds === null && data.lossSeconds === null)) return null;
+
+  const duration = (seconds: number) => `${en ? seconds.toFixed(1) : seconds.toFixed(1).replace(".", ",")} s`;
   return (
-    <dl data-personal-pit-loss="true" className="flex flex-wrap gap-x-4 gap-y-1 px-2 py-1 text-[11px] text-slate-300 tabular-nums">
-      <div className="flex gap-1">
-        <dt>{en ? "Your last pit lane time (gross)" : "Je laatste pitstraattijd (bruto)"}</dt>
-        <dd className="min-w-[8ch] font-bold text-white">{duration(data?.lastLaneSeconds)}</dd>
-      </div>
-      <div className="flex gap-1">
-        <dt>{en ? "Of which stationary" : "Waarvan stilstand"}</dt>
-        <dd className="min-w-[8ch] font-bold text-white">{duration(data?.lastStandingSeconds)}</dd>
-      </div>
-      <div className="flex gap-1">
-        <dt>{en ? "Learned net pit loss" : "Geleerd netto pitverlies"}</dt>
-        <dd className="min-w-[8ch] font-bold text-emerald-300" data-learned-pit-loss={data?.lossSeconds}>{duration(data?.lossSeconds)}</dd>
-        <dd className="min-w-[9ch]">{samples == null ? "—" : `${samples} ${samples === 1 ? "stop" : "stops"}`}</dd>
-      </div>
+    <dl data-personal-pit-loss="true" className="flex flex-wrap gap-x-4 gap-y-1 px-2 py-1 text-xs text-slate-300 tabular-nums">
+      {data.lastLaneSeconds !== null && (
+        <div className="flex gap-1">
+          <dt>{en ? "Pit lane" : "Pitstraat"}</dt>
+          <dd className="whitespace-nowrap font-bold text-white">{duration(data.lastLaneSeconds)}</dd>
+        </div>
+      )}
+      {data.lastStandingSeconds !== null && (
+        <div className="flex gap-1">
+          <dt>{en ? "Stationary" : "Stilstand"}</dt>
+          <dd className="whitespace-nowrap font-bold text-white">{duration(data.lastStandingSeconds)}</dd>
+        </div>
+      )}
+      {data.lossSeconds !== null && (
+        <div className="flex gap-1">
+          <dt>{en ? "Net pit loss" : "Netto pitverlies"}</dt>
+          <dd className="whitespace-nowrap font-bold text-emerald-300" data-learned-pit-loss={data.lossSeconds}>
+            ≈ <span>{duration(data.lossSeconds)}</span>
+          </dd>
+        </div>
+      )}
     </dl>
   );
 }
