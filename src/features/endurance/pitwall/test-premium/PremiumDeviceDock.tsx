@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { SimHubFleetRow } from "@/features/control-room/connectors/types";
+import { ingestDenied, updatePaused, type DeviceUpdate } from "@/features/control-room/connectors/updatePolicy";
 import { devicePresence, devicePresenceLabel } from "../devicePresence";
 
 const ONLINE_WINDOW_MS = 5 * 60_000;
@@ -15,6 +16,8 @@ const isOnline = (iso?: string | null): boolean =>
  */
 export function PremiumDeviceDock({
   rows,
+  updates,
+  en,
   selectedId,
   onSelect,
   loading,
@@ -22,6 +25,8 @@ export function PremiumDeviceDock({
   controls,
 }: {
   rows: SimHubFleetRow[] | undefined;
+  updates: ReadonlyMap<string, DeviceUpdate> | undefined;
+  en: boolean;
   selectedId: string | null;
   onSelect: (deviceId: string) => void;
   loading: boolean;
@@ -59,6 +64,13 @@ export function PremiumDeviceDock({
           {list.map((row) => {
             const online = isOnline(row.health_received_at);
             const selected = row.device_id === selectedId;
+            const update = updates?.get(row.device_id);
+            const denied = ingestDenied(row.diagnostic_code, null, row.health_received_at, row.telemetry_received_at);
+            const notice = update?.state === "required" ? (en ? "Update required" : "Update verplicht")
+              : denied ? (en ? "Rejected" : "Geweigerd")
+              : update?.state === "available" ? (en ? "Update available" : "Update beschikbaar")
+              : update?.state === "current" ? update.installed : null;
+            const context = updatePaused(update) || denied || !online ? "geen sessie" : row.telemetry_track_name ?? "geen sessie";
             return (
               <button
                 key={row.device_id}
@@ -67,16 +79,17 @@ export function PremiumDeviceDock({
                 onClick={() => onSelect(row.device_id)}
                 className="ptp-device"
                 data-selected={selected ? "true" : undefined}
-                title={`${row.device_name} · ${online ? row.telemetry_track_name ?? "geen sessie" : "geen sessie"} · ${devicePresenceLabel[devicePresence(online, row.game_connected)]}`}
+                title={[row.device_name, notice, context, devicePresenceLabel[devicePresence(online, row.game_connected)]].filter(Boolean).join(" · ")}
               >
                 <span className="ptp-device-line">
                   <span className={online ? "ptp-device-dot is-on" : "ptp-device-dot"} aria-hidden />
                   <span className="ptp-device-name">{row.device_name}</span>
-                  <span className="ptp-device-version">{row.connector_version ?? "—"}</span>
+                  {notice && <span className={`shrink-0 text-xs ${update?.state === "required" || denied ? "text-red-300" : "text-gray-300"}`}>{notice}</span>}
+                  <span className="ptp-device-version">{update?.installed ?? row.connector_version ?? "—"}</span>
                 </span>
                 <span className="ptp-device-meta">
                   <span className="ptp-device-track">
-                    {online ? row.telemetry_track_name ?? "geen sessie" : "geen sessie"}
+                    {context}
                   </span>
                   <span className="ptp-device-presence">
                     {devicePresenceLabel[devicePresence(online, row.game_connected)]}

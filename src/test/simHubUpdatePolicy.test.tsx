@@ -69,6 +69,7 @@ it("blocks a fresh snapshot, validates thresholds, saves null explicitly and rea
     if (name === "get_simhub_fleet") return { data: [{ device_id: "pc", device_name: "Rig", connector_version: "0.7.8.0",
       diagnostic_code: "INGEST_403", health_received_at: new Date().toISOString(), telemetry_received_at: new Date().toISOString() }] };
     if (name === "set_simhub_update_admin") saved = { minimum: args.p_minimum, recommended: args.p_recommended };
+    if (name === "get_simhub_update_fleet") return { data: [{ ...own, ...saved, required: !!saved.minimum }] };
     return { data: saved };
   });
   mount(<SimHubConnectorsModule />, "en");

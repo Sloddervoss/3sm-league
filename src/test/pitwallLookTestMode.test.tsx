@@ -124,7 +124,7 @@ const fleetRow = {
 };
 
 const rpc = vi.fn(async (fn: string) => {
-  if (fn === "get_simhub_update_admin") return { data: { minimum: null, recommended: null }, error: null };
+  if (fn === "get_simhub_update_fleet") return { data: [{ device_id: fleetRow.device_id, installed: fleetRow.connector_version, minimum: null, recommended: null, required: false, available: false }], error: null };
   if (fn === "get_simhub_fleet") return { data: [fleetRow], error: null };
   if (fn === "get_simhub_device_details") return { data: detail, error: null };
   if (fn === "pitwall_sandbox_v1") {

@@ -1,5 +1,5 @@
 import { PolicyForm, UpdateNotice } from "./ConnectorUpdates";
-import { ingestDenied, deviceUpdate, useUpdatePolicy, type Policy } from "./updatePolicy";
+import { ingestDenied, updatePaused, useFleetUpdates, useUpdatePolicy, type DeviceUpdate } from "./updatePolicy";
 import { useEffect, useState } from "react";
 import { latestSeen, sitePairing, telemetryValues } from "./connectorState";
 import { useQuery } from "@tanstack/react-query";
@@ -77,11 +77,10 @@ const healthStatus = (row: SimHubFleetRow): HealthStatus => {
   return "offline";
 };
 
-const telemetryStatus = (row: SimHubFleetRow, policy?: Policy): TelemetryStatus => {
+const telemetryStatus = (row: SimHubFleetRow, update?: DeviceUpdate): TelemetryStatus => {
   if (row.revoked_at || row.device_status === "revoked") return "none";
-  const update = deviceUpdate(policy, row.connector_version);
-  if (!policy || (policy.minimum && update.state === "unknown")) return "unknown";
-  if (update.state === "required" || ingestDenied(row.diagnostic_code, null, row.health_received_at, row.telemetry_received_at)) return "none";
+  if (update?.state === "required" || ingestDenied(row.diagnostic_code, null, row.health_received_at, row.telemetry_received_at)) return "none";
+  if (updatePaused(update)) return "unknown";
   const ts = row.telemetry_received_at;
   if (!ts) return "none";
   const age = Date.now() - Date.parse(ts);
@@ -220,9 +219,9 @@ const diagBadge = (status: DiagnosticStatus) => {
 
 /* ───── Fleet overview row ───── */
 
-const FleetRow = ({ row, onClick, policy }: { policy?: Policy; row: SimHubFleetRow; onClick: () => void }) => {
+const FleetRow = ({ row, onClick, update }: { update?: DeviceUpdate; row: SimHubFleetRow; onClick: () => void }) => {
   const hStatus = healthStatus(row);
-  const tStatus = telemetryStatus(row, policy);
+  const tStatus = telemetryStatus(row, update);
   const dStatus = diagnosticStatus(row.diagnostic_code);
   const gStatus = gameStatus(hStatus === "online" ? row.game_connected : null);
   const uStatus = updaterStatus(row.updater_state);
@@ -245,8 +244,8 @@ const FleetRow = ({ row, onClick, policy }: { policy?: Policy; row: SimHubFleetR
 
       {/* Version */}
       <span className="self-center font-mono text-xs text-gray-300">
-        {row.connector_version ?? "—"}
-        {!row.revoked_at && row.device_status !== "revoked" && <UpdateNotice compact update={deviceUpdate(policy, row.connector_version)} />}
+        {update?.installed ?? row.connector_version ?? "—"}
+        {!row.revoked_at && row.device_status !== "revoked" && <UpdateNotice compact update={update} />}
       </span>
 
       {/* Last seen */}
@@ -293,6 +292,7 @@ const FleetOverview = ({ onSelect }: { onSelect: (id: string) => void }) => {
   const { user, isAdmin, isSuperAdmin } = useAuth();
   const staff = Boolean(isAdmin || isSuperAdmin);
   const policy = useUpdatePolicy(isSuperAdmin ? user?.id : undefined);
+  const updates = useFleetUpdates(staff ? user?.id : undefined);
 
   const { data: fleet = [], isFetching, error } = useQuery({
     queryKey: ["simhub", "fleet", user?.id],
@@ -315,9 +315,10 @@ const FleetOverview = ({ onSelect }: { onSelect: (id: string) => void }) => {
     for (const row of fleet) {
       if (healthStatus(row) === "online") online++;
       else if (healthStatus(row) === "offline") offline++;
-      if (telemetryStatus(row, policy) === "live") telemetryLive++;
+      const update = updates?.get(row.device_id);
+      if (telemetryStatus(row, update) === "live") telemetryLive++;
       // Only count CURRENT warnings visible in the row
-      if (deviceUpdate(policy, row.connector_version).state === "required" || (diagnosticStatus(row.diagnostic_code) !== "ok" && row.diagnostic_code !== null) ||
+      if (update?.state === "required" || (diagnosticStatus(row.diagnostic_code) !== "ok" && row.diagnostic_code !== null) ||
         updaterStatus(row.updater_state) === "failed") warnings++;
     }
 
@@ -352,7 +353,7 @@ const FleetOverview = ({ onSelect }: { onSelect: (id: string) => void }) => {
           [String(summary.warnings), "Waarschuwingen", summary.warnings > 0 ? "text-amber-300" : "text-gray-400"],
         ].map(([value, label, color]) => (
           <div className="rounded-xl border border-white/[0.06] bg-white/[0.025] px-4 py-3" key={label}>
-            <p className={`font-heading text-xl font-black ${color}`}>{error || (isFetching && !fleet.length) || (!policy && label === "Telemetrie live") ? "—" : value}</p>
+            <p className={`font-heading text-xl font-black ${color}`}>{error || (isFetching && !fleet.length) || (!updates && label === "Telemetrie live") ? "—" : value}</p>
             <p className="text-[11px] text-gray-400/80">{label}</p>
           </div>
         ))}
@@ -382,7 +383,7 @@ const FleetOverview = ({ onSelect }: { onSelect: (id: string) => void }) => {
           </div>
         )}
         {!error && fleet.map((row) => (
-          <FleetRow policy={policy} key={row.device_id} row={row} onClick={() => onSelect(row.device_id)} />
+          <FleetRow update={updates?.get(row.device_id)} key={row.device_id} row={row} onClick={() => onSelect(row.device_id)} />
         ))}
         </div>
       </section>
@@ -395,7 +396,7 @@ const FleetOverview = ({ onSelect }: { onSelect: (id: string) => void }) => {
 const DeviceDetail = ({ deviceId, onBack }: { deviceId: string; onBack: () => void }) => {
   const { user, isAdmin, isSuperAdmin } = useAuth();
   const staff = Boolean(isAdmin || isSuperAdmin);
-  const policy = useUpdatePolicy(isSuperAdmin ? user?.id : undefined);
+  const update = useFleetUpdates(staff ? user?.id : undefined)?.get(deviceId);
   const [showAllEvents, setShowAllEvents] = useState(false);
 
   const { data: detail, isFetching, error } = useQuery({
@@ -429,9 +430,9 @@ const DeviceDetail = ({ deviceId, onBack }: { deviceId: string; onBack: () => vo
 
   const device = detail.device;
   const health = detail.health;
-  const update = deviceUpdate(policy, health?.connector_version);
+
   const denied = ingestDenied(health?.diagnostic_code, health?.client_last_ingest_http_status, health?.received_at, detail.telemetry?.received_at);
-  const tele = denied || update.state === "required" || device.revoked_at ? null : detail.telemetry;
+  const tele = denied || updatePaused(update) || device.revoked_at ? null : detail.telemetry;
   const evt = detail.endurance_event as Record<string, unknown> | null;
   const team = detail.endurance_team as Record<string, unknown> | null;
 
@@ -467,7 +468,7 @@ const DeviceDetail = ({ deviceId, onBack }: { deviceId: string; onBack: () => vo
 
   const hStatus = healthStatus(fleetProxy);
   const isOnline = hStatus === "online";
-  const tStatus = telemetryStatus(fleetProxy, policy);
+  const tStatus = telemetryStatus(fleetProxy, update);
   const gStatus = gameStatus(isOnline ? health?.game_connected ?? null : null);
   const uStatus = updaterStatus(health?.updater_state ?? null);
 
@@ -512,7 +513,7 @@ const DeviceDetail = ({ deviceId, onBack }: { deviceId: string; onBack: () => vo
           <div>
             <h2 className="font-heading text-xl font-black text-white">{device.device_name}</h2>
             <div className="mt-0.5 flex flex-wrap items-center gap-2">
-              <span className="font-mono text-xs text-gray-400">{health?.connector_version ?? "—"}</span>
+              <span className="font-mono text-xs text-gray-400">{update?.installed ?? health?.connector_version ?? "—"}</span>
               {deviceRoleLabel(device.device_role)}
               <span className="text-[11px] text-gray-400/70">{relativeTime(device.last_seen_at)}</span>
             </div>
