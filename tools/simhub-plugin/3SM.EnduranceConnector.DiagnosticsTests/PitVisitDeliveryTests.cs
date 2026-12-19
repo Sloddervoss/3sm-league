@@ -153,6 +153,48 @@ internal static class PitVisitDeliveryTests
                 Ready(d); Test("recover_commit",d.Pending == 1);
                 for (int i=0; i<64; i++) d.Enqueue(Key, Body(Guid.NewGuid().ToString("D")));
                 Test("capacity",d.Pending == 64 && !d.Enqueue(Key,Body(Device)));
+                relay.Respond(409,"{\"error\":\"visit_conflict\"}"); Send(d);
+                Test("capacity_blocked", d.Pending == 63);
+            }
+            var fullPath = Path.Combine(dir,"pit-visits-v1.bin");
+            var before = File.ReadAllBytes(fullPath);
+            using (var d = Open())
+            {
+                Ready(d);
+                Directory.CreateDirectory(fullPath + ".tmp");
+                Test("capacity_rollback", !d.Enqueue(Key,Body(Device)) && d.Pending == 63
+                    && File.ReadAllBytes(fullPath).SequenceEqual(before));
+                Directory.Delete(fullPath + ".tmp");
+            }
+            var expiryDir = Directory.CreateDirectory(Path.Combine(dir,"expiry")).FullName;
+            var expiryPath = Path.Combine(expiryDir,"pit-visits-v1.bin");
+            File.Copy(fullPath, expiryPath);
+            var later = now;
+            using (var d = new PitVisitDelivery(expiryDir,relay,()=>ms,()=>later))
+            {
+                Ready(d);
+                later = now.AddDays(1);
+                Directory.CreateDirectory(expiryPath + ".tmp");
+                Test("capacity_expiry", !d.Enqueue(Key,Body(Device).Replace("2026-10-31", "2026-11-01"))
+                    && d.Pending == 0 && !File.Exists(expiryPath));
+            }
+            // Inspect the durable journal during admission's readiness checks.
+            // Reclaiming a blocked slot must not publish a prune-only snapshot.
+            bool intermediate = false;
+            long InspectClock()
+            {
+                intermediate |= !File.ReadAllBytes(fullPath).SequenceEqual(before);
+                return ms;
+            }
+            using (var d = new PitVisitDelivery(dir,relay,InspectClock,()=>now))
+            {
+                Ready(d);
+                Test("capacity_atomic", d.Enqueue(Key,Body(Device)) && !intermediate && d.Pending == 64);
+            }
+            using (var d = Open())
+            {
+                Ready(d);
+                Test("capacity_restart", d.Pending == 64 && d.Enqueue(Key,Body(Device)));
                 d.UpdateAuthority(null,false,null,null);
             }
             using (var d = Open())
