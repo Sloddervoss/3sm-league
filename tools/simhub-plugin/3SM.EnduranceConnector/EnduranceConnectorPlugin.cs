@@ -1228,8 +1228,7 @@ namespace ThreeSM.EnduranceConnector
                 IrSdkImage.PopulateLineEvidence(sample, sdk, ReadSessionType(snapshot.SessionTypeName, channels),
                     player != null && snapshot.Opponents.Count(o => o != null && o.IsPlayer) == 1
                         && PaceBool(player, "LapValid") != false,
-                    GetNullableInt(manager, Settings.CompletedLapsProperty), channels.StopNumber("DriverCarIdx", true),
-                    ReadSessionFlagsBitmask(manager), channels.StopFlag("DriverCarIsElectric", true));
+                    GetNullableInt(manager, Settings.CompletedLapsProperty), channels);
             }
             return sample;
         }

@@ -39,11 +39,15 @@ namespace ThreeSM.EnduranceConnector
             _pending = null;
         }
 
+        private static bool Known(string value)
+        {
+            return !string.IsNullOrWhiteSpace(value) && !string.Equals(value.Trim(), "unknown", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool Strong(string session, ObservationLapContext c)
         {
             if (session == null || c == null || !(c.SessionUniqueId > 0) || !(c.SessionNumber >= 0)
-                || !(c.TrackId > 0) || string.IsNullOrWhiteSpace(c.CarId) || string.IsNullOrWhiteSpace(c.TrackName)
-                || string.IsNullOrWhiteSpace(c.TrackConfig)) return false;
+                || !(c.TrackId > 0) || !Known(c.CarId) || !Known(c.TrackName) || !Known(c.TrackConfig)) return false;
             var suffix = "-s" + c.SessionNumber.Value.ToString(CultureInfo.InvariantCulture);
             if (!session.EndsWith(suffix, StringComparison.Ordinal)) return false;
             int prefix = session.StartsWith("sim-event", StringComparison.Ordinal) ? 9
@@ -58,7 +62,7 @@ namespace ThreeSM.EnduranceConnector
             if (s == null || !s.LineV1Enabled || s.ObservationSchemaVersion != 2 || s.Line == null
                 || s.ObservationPairingBinding == null || !s.ObservationPairingBinding.IsComplete
                 || !Strong(s.ObservedSessionId, s.ObservationLapContext) || string.IsNullOrEmpty(s.SegmentId)
-                || !ObservationRules.IsText(s.CurrentDriverId, 128) || s.ObservedAtUtc.Kind != DateTimeKind.Utc
+                || !Known(s.CurrentDriverId) || !ObservationRules.IsText(s.CurrentDriverId, 128) || s.ObservedAtUtc.Kind != DateTimeKind.Utc
                 || s.OnPitRoad != false || s.InPitStall != false || s.ResetOrTow != false
                 || !(s.SdkTick >= 0) || !(s.ResetSourceTime >= 0 && s.ResetSourceTime <= int.MaxValue / 1000d)
                 || !(s.SessionTimeSeconds >= 0 && s.SessionTimeSeconds <= int.MaxValue / 1000d)
@@ -143,7 +147,8 @@ namespace ThreeSM.EnduranceConnector
             _traffic |= s.Traffic == true;
             _caution |= (s.Flags & (0x8 | 0x100 | 0x4000 | 0x8000)) != 0;
             // A green bit together with unclassified flags is not proof of free running.
-            _unknown |= !s.Traffic.HasValue || s.Flags != 4;
+            const uint startHidden = 0x10000000, servicePermitted = 0x00040000;
+            _unknown |= !s.Traffic.HasValue || (s.Flags & ~(startHidden | servicePermitted)) != 4;
         }
 
         private void Integrate(LineSignals left, double ms)

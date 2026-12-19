@@ -121,7 +121,11 @@ internal static class LineWireTests
                     IrSdkImage.PopulateResetEvidence(s, sdk);
                     host.BindSample(s, Context);
                     factory &= s.LineV1Enabled == (mode != "old" && optIn);
-                    if (s.LineV1Enabled) IrSdkImage.PopulateLineEvidence(s, sdk, type, true, lap - 1, 0, 4u, false);
+                    if (s.LineV1Enabled) IrSdkImage.PopulateLineEvidence(s, sdk, type, true, lap - 1,
+                        new RawChannelReader(new { RawData = new {
+                            SessionData = new { DriverInfo = new { DriverCarIdx = 0, DriverCarIsElectric = false } },
+                            Telemetry = new { PlayerCarIdx = 0, SessionUniqueID = 42, SessionFlags = 4u }
+                        } }, null));
                     return s;
                 });
             }
