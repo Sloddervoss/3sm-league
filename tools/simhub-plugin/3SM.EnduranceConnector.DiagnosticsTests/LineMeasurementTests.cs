@@ -21,7 +21,8 @@ internal static class LineMeasurementTests
         I("PlayerTrackSurface", mode == "approach" ? 2 : 3); I("SessionState", mode == "parade" ? 3 : 4);
         I("PlayerCarMyIncidentCount", mode == "incident" ? 1 : 0);
         F("PlayerCarTowTime", mode == "tow" ? 1 : 0); B("IsOnTrack", true); B("IsOnTrackCar", true);
-        B("OnPitRoad", mode == "pit"); B("PlayerCarInPitStall", false);
+        B("OnPitRoad", mode == "pit");
+        if (mode != "missing-stall") B("PlayerCarInPitStall", mode == "stall");
         channels.Add(("SessionTime", 5, BitConverter.GetBytes(mode == "clock" ? double.NaN : ms / 1000d)));
         if (mode != "flags") channels.Add(("SessionFlags", mode == "int-flags" ? 2 : 3, BitConverter.GetBytes(
             mode == "yellow" ? 0x4004 : mode == "wave" ? 0x8004 : mode == "start" ? 0x20000000 : mode == "red" ? 0x10 :
@@ -32,9 +33,13 @@ internal static class LineMeasurementTests
         I("PlayerCarIdx", 0);
         if (mode != "field")
         {
-            var locations = Enumerable.Repeat(-1, 64).ToArray(); locations[0] = 3;
-            var positions = Enumerable.Repeat(-1f, 64).ToArray(); positions[0] = distance;
+            int slots = mode == "wide" || mode == "wide-gap" ? 128 : 64;
+            var locations = Enumerable.Repeat(-1, slots).ToArray(); locations[0] = 3;
+            var positions = Enumerable.Repeat(-1f, slots).ToArray(); positions[0] = distance;
             if (mode == "traffic") { locations[1] = 3; positions[1] = (distance + .001f) % 1; }
+            if (mode == "pit-approach") { locations[1] = 2; positions[1] = (distance + .001f) % 1; }
+            if (mode == "far" || slots == 128) { locations[63] = 3; positions[63] = (distance + .2f) % 1; }
+            if (mode == "wide") { locations[127] = 3; positions[127] = (distance + .3f) % 1; }
             channels.Add(("CarIdxTrackSurface", 2, locations.SelectMany(BitConverter.GetBytes).ToArray()));
             channels.Add(("CarIdxLapDistPct", 4, positions.SelectMany(BitConverter.GetBytes).ToArray()));
         }
@@ -81,13 +86,18 @@ internal static class LineMeasurementTests
             bool pulse = ms == 12527; // between two accepted legacy ticks
             if (scenario == "gap" && ms > 12500 && ms < 12900) continue;
             var mode = pulse || scenario == "dry" ? scenario : "";
+            if (scenario == "far" || scenario == "blink" && !pulse) mode = "far";
+            if (scenario == "flash" && pulse) mode = "far";
+            if (scenario == "wide-gap") mode = pulse ? "wide-gap" : "wide";
+            if (scenario == "gone" && ms < 12527) mode = "far";
             if (scenario == "edge-missing" && ms == 20007) mode = "dry";
             int lap = 1 + ms / 10000;
             if (scenario == "late" && ms >= 20000 && ms < 20100) lap--;
             if (scenario == "stop" && ms >= 19000 && ms < 21500) mode = "pit";
             var sdk = Image(ms, lap, scenario == "stop" && ms >= 20200 ? "fill" : mode);
+            if (scenario == "lag20") lap = 1 + (ms - 20) / 10000;
             var s = new TelemetrySample {
-                ObservedAtUtc = start.AddMilliseconds(ms), SdkTick = sdk.TickCount, SessionTimeSeconds = ms / 1000d,
+                ObservedAtUtc = start.AddMilliseconds(ms), SdkTick = sdk.TickCount, SessionTimeSeconds = (scenario == "lag20" ? ms - 20 : ms) / 1000d,
                 LapNumber = lap, CurrentDriverId = mode == "swap" || scenario == "stop" && ms >= 20200 ? "B" : "A",
                 CurrentDriverName = "Driver", ObservationSchemaVersion = scenario == "v1" ? 1 : 2,
                 ObservationPairingBinding = Binding, LineV1Enabled = scenario != "off" && mode != "revoked",
@@ -106,7 +116,7 @@ internal static class LineMeasurementTests
                 SessionFlags = mode == "raw-yellow" ? 0x104u : 4u };
             var raw = new RawChannelReader(new { RawData = new { SessionData = session, Telemetry = telemetry } }, null);
             IrSdkImage.PopulateLineEvidence(s, sdk, mode == "transition" ? "Practice" : type, mode != "ambiguous",
-                lap - 1, raw);
+                lap - 1, raw, mode == "masked-name" ? "Driver B" : "Driver");
             if (mode == "stale") s.SessionTimeSeconds += 1;
             if (mode == "null-stall") s.InPitStall = null;
             if (mode == "duplicate-pit") { s.SdkTick -= 20; s.OnPitRoad = true; }
@@ -172,6 +182,17 @@ internal static class LineMeasurementTests
             Test(timeOnly?.StartMs == 10000 && timeOnly.StartMl == null && timeOnly.EndMl == null, mode);
         }
         Test(Second("traffic")?.Regime == "traffic" && Second("field")?.Regime == "unknown", "traffic and missing field");
+        Test(Second("pit-approach")?.Regime == "traffic", "approach is still potential proximity");
+        Test(Second("far")?.Regime == "free", "continuously covered distant car");
+        Test(Second("blink")?.Regime == "unknown", "missing for one raw tick");
+        Test(Second("flash")?.Regime == "unknown", "visible for only one raw tick");
+        Test(Second("wide-gap")?.Regime == "unknown", "slot 127 missing with slot 63 still present");
+        Test(Ride("gone").Select(Line).Where(x => x != null).Select(x => x.Regime)
+            .SequenceEqual(new[] { "unknown", "unknown", "unknown" }), "passing the line does not erase field gaps");
+        Test(Second("stall") == null, "direct stall overrides false SimHub");
+        Test(Second("masked-name") == null, "stale snapshot and stable ID cannot hide changed player name");
+        Test(Second("missing-stall") == null, "unknown direct stall");
+        Test(Second("lag20") == null, "no guessed anchor on counter disagreement");
         Test(Second("")?.CoastMs > 900 && Second("")?.CoastMs < 1050 && Second("pedal")?.CoastMs == null && Second("pedal")?.StartMl == 57000, "pedals independent");
         var dry = Ride("dry").Single(x => x.LapNumber == 2);
         Test(!dry.Complete && Line(dry)?.EndMs == 20000 && Line(dry).StartMl == null && Line(dry).EndMl == null, "no fuel still timed, old coverage unchanged");

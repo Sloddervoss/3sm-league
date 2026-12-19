@@ -247,14 +247,17 @@ namespace ThreeSM.EnduranceConnector
         }
 
         internal static void PopulateLineEvidence(TelemetrySample sample, IrSdkImage image,
-            string sessionType, bool uniquePlayer, int? completed, RawChannelReader channels)
+            string sessionType, bool uniquePlayer, int? completed, RawChannelReader channels, string playerName)
         {
             sample.Line = null;
             if (!sample.LineV1Enabled || !uniquePlayer || image == null || !image.Connected
+                // FirstNonEmpty may prefer a stale snapshot name to a changed player row.
+                || string.IsNullOrWhiteSpace(playerName) || playerName.Trim() != sample.CurrentDriverName
                 || sample.SdkTick != image.TickCount || !(completed >= 0 && completed < 100000)
                 || completed != image.ReadScalar("LapCompleted", TypeInt) || sample.LapNumber != completed + 1
                 || sample.ResetSourceLap != sample.LapNumber || image.ReadScalar("SessionState", TypeInt) != 4
-                || image.ReadScalar("PlayerTrackSurface", TypeInt) != 3 || image.ReadScalar("OnPitRoad", TypeBool) != 0)
+                || image.ReadScalar("PlayerTrackSurface", TypeInt) != 3 || image.ReadScalar("OnPitRoad", TypeBool) != 0
+                || image.ReadScalar("PlayerCarInPitStall", TypeBool) != 0)
                 return;
 
             var c = sample.ObservationLapContext;
@@ -287,32 +290,38 @@ namespace ThreeSM.EnduranceConnector
             sample.Line = new LineSignals {
                 SessionType = sessionType, Distance = distance.Value, Flags = combined,
                 Incidents = (int)incidents.Value, Player = (int)player.Value,
-                Traffic = image.ReadTraffic((int)player.Value, distance.Value),
                 Fuel = litres ? CaptureValueRules.FuelLitres(image.ReadScalar("FuelLevel", TypeFloat)) : null,
                 Throttle = image.ReadScalar("Throttle", TypeFloat), Brake = image.ReadScalar("Brake", TypeFloat)
             };
+            sample.Line.Traffic = image.ReadTraffic(sample.Line);
         }
 
         // Positive field coverage requires both complete SDK arrays, not a truncated opponent list.
         // Nearby in either direction (1% of a lap) is proximity, not a slipstream claim.
-        private bool? ReadTraffic(int player, double distance)
+        private bool? ReadTraffic(LineSignals line)
         {
+            int player = line.Player;
+            double distance = line.Distance;
             IrSdkVariable surface, position;
             if (!_variables.TryGetValue("CarIdxTrackSurface", out surface) || surface.Type != TypeInt
                 || (surface.Count != 64 && surface.Count != RawChannelReader.CarSlots)
                 || !_variables.TryGetValue("CarIdxLapDistPct", out position) || position.Type != TypeFloat || position.Count != surface.Count
                 || ReadNumber(surface.Name, player) != 3 || ReadNumber(position.Name, player) != distance) return null;
-            bool covered = true;
+            bool covered = true, nearby = false;
             for (int i = 0; i < surface.Count; i++)
             {
                 if (i == player) continue;
                 var location = ReadNumber(surface.Name, i);
                 var other = ReadNumber(position.Name, i);
-                if ((location == -1 && other == -1) || location == 1 || location == 2) continue;
-                if (location != 3 || !(other >= 0 && other <= 1)) { covered = false; continue; }
+                if (location == -1 && other == -1) continue;
+                if (i < 64) line.FieldLow |= 1UL << i;
+                else line.FieldHigh |= 1UL << (i - 64);
+                if (location == 1) continue; // stall; approach (2) can still be on track
+                if ((location != 3 && location != 2) || !(other >= 0 && other <= 1)) { covered = false; continue; }
                 var delta = Math.Abs(other.Value - distance);
-                if (Math.Min(delta, 1 - delta) <= .01) return true;
+                if (Math.Min(delta, 1 - delta) <= .01) nearby = true;
             }
+            if (nearby) return true;
             return covered ? (bool?)false : null;
         }
 
