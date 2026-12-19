@@ -237,12 +237,46 @@ namespace ThreeSM.EnduranceConnector
                 if (prior != null)
                     using (var permission = CheckMarker())
                         return permission != null && !prior.Blocked && prior.Json == visit.Json && Ready();
-                if (rows.Count >= Capacity) Prune(v => v.Blocked);
+                if (rows.Count >= Capacity)
+                {
+                    // Expiry must remain durable even if the new admission fails.
+                    // Otherwise reclaim blocked slots in the admission snapshot,
+                    // without publishing an intermediate journal or dropping a fence.
+                    if (!rows.Exists(v => v.Blocked)) Prune(v => false);
+                    else return ReplaceBlocked(visit);
+                }
                 if (fault || rows.Count >= Capacity || !Ready()) return false;
                 rows.Add(visit);
                 if (Save()) return true;
                 rows.Remove(visit); return false;
             }
+        }
+
+        private bool ReplaceBlocked(Visit visit)
+        {
+            var replacement = new List<Visit>(Capacity);
+            bool expired = false;
+            foreach (var row in rows)
+            {
+                if (Expired(row)) expired = true;
+                else if (!row.Blocked) replacement.Add(row);
+            }
+            if (expired)
+            {
+                rows.Clear();
+                rows.AddRange(replacement);
+                if (!Save()) return false;
+            }
+            else
+            {
+                using (var permission = CheckMarker()) if (permission == null) return false;
+            }
+            if (!Ready()) return false;
+            replacement.Add(visit);
+            if (!Save(replacement)) return false;
+            rows.Clear();
+            rows.AddRange(replacement);
+            return true;
         }
 
         internal void Pump(TaskScheduler scheduler = null)
@@ -521,11 +555,12 @@ namespace ThreeSM.EnduranceConnector
             if (lease == null || disposed) return;
             if (rows.RemoveAll(v => Expired(v) || remove(v)) > 0) Save();
         }
-        private bool Save()
+        private bool Save(List<Visit> snapshot = null)
         {
+            snapshot = snapshot ?? rows;
             try
             {
-                if (rows.Count == 0)
+                if (snapshot.Count == 0)
                 {
                     using (var permission = CheckMarker())
                     {
@@ -537,8 +572,8 @@ namespace ThreeSM.EnduranceConnector
                 using (var stream = new MemoryStream())
                 using (var writer = new BinaryWriter(stream, Wire.Utf8))
                 {
-                    writer.Write(rows.Count);
-                    foreach (var row in rows) { writer.Write(row.Scope); writer.Write(row.Json); writer.Write(row.Blocked); }
+                    writer.Write(snapshot.Count);
+                    foreach (var row in snapshot) { writer.Write(row.Scope); writer.Write(row.Json); writer.Write(row.Blocked); }
                     writer.Flush(); data = Protect(stream.ToArray(), true);
                 }
                 if (data.Length > MaxFile) throw new InvalidDataException();
