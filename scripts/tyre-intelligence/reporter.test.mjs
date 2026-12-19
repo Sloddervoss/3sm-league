@@ -6,15 +6,18 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { apply, openPrivate } from './worker.mjs';
 import { buildReport, runReporter } from './reporter.mjs';
+import { evidence } from './zone-fixture.mjs';
 
 const now = 1797300000000;
 const seal = { startedAt:now-100, completeAt:now };
 const snapshot = (rows, end=seal) => [...rows,end].map(r=>JSON.stringify(r)).join('\n');
 function block(overrides={}) {
   const t = now-10000;
-  const frames = [80,80,98,98,92].map((wear,i)=>({seq:i+1, at:t+i*1000,
+  const frames = [99,99,98,98,92].map((wear,i)=>({seq:i+1, at:t+i*1000,
     measured:t+[0,0,2008,2008,4000][i], received:t+i*1000+50, trigger:'sim_refresh',
-    lap:[1,1,1,2,4][i], pit:i===1, fuel:50-i, wear:Array(4).fill(wear), sets:Array(4).fill(i<2?1:2)}));
+    lap:[1,1,1,2,4][i], pit:i===1, fuel:50-i, wear:Array(4).fill(wear), sets:Array(4).fill(1)}));
+  frames[1].confirmation = {answer:'fuel',time:t+2008};
+  evidence(frames);
   const laps = [3,4].map(lap=>({lap,clean:true,started:t+lap*1000-900,ended:t+lap*1000-100,received:t+lap*1000-50}));
   return {generation:'7',predictionDays:1,car:' GT 3 ',trackId:42,kind:'race',group:'a'.repeat(64),session:'b'.repeat(64),current:false,frames,laps,...overrides};
 }
@@ -40,6 +43,7 @@ test('only persisted pairs with current scoped evidence survive; never issue or 
   assert.deepEqual(report([block(),block({group:'f'.repeat(64)})]),{generatedAt:new Date(seal.startedAt).toISOString(),rows:[expected]});
   const changed=block();
   changed.frames.at(-1).wear[0]=99;
+  changed.frames.at(-1).zones[0].fill(99);
   assert.deepEqual(report([changed]).rows,[{...expected,blocks:1,cleanLaps:2,wheelSamples:3,rejected:{wear_increase:1},scored:0,mae:null,baselineMae:null}]);
   assert.deepEqual(report([]).rows,[]);
   assert.equal(report([block({kind:'offline testing'})]).rows[0].issued,0);

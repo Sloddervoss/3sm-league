@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { replay } from './replay.mjs';
+import { evidence } from './zone-fixture.mjs';
 function block(n) {
   const t = n*100000;
-  const frames = [80,80,98,98,98,92,92].map((wear,i) => ({seq:i+1,at:t+i*1000,
+  const frames = [99,99,98,98,98,92,92].map((wear,i) => ({seq:i+1,at:t+i*1000,
     measured:t+[0,0,2008,2008,2008,5008,5008][i], trigger:'sim_refresh', received:t+i*1000+50,
     fuel:50-i,lap:[1,1,1,2,4,4,4][i],pit:[1,4,5].includes(i),wear:Array(4).fill(wear),
-    sets:Array(4).fill(i<2?1:2),confirmation:i===4?{answer:'fuel',time:t+7000}:null}));
+    sets:Array(4).fill(1),confirmation:i===4?{answer:'fuel',time:t+7000}:i===1?{answer:'fuel',time:t+2008}:null}));
+  evidence(frames);
   const laps = [2,3,4].map(lap=>({lap,clean:lap!==2,started:t+lap*1000-1100,ended:t+lap*1000+50,received:t+lap*1000+80,temp:25,fuel:40,load:1}));
   laps[1].started=t+2060;
   laps[2].started=t+3060;
@@ -16,7 +18,7 @@ for (const [time,expected] of [[402007,1],[402008,1],[402009,0],[402050,0],[4020
   test(`start evidence cutoff at capture, confirmation ${time}`,()=>{
     const b=block(4);
     for (const f of b.frames) f.sets.fill(1);
-    b.frames[1].confirmation={answer:'tyres',time};
+    b.frames[1].confirmation={answer:'fuel',time};
     const w=replay([block(1),block(2),block(3),b]).race.wheels[0];
     assert.equal(w.intervals,4);
     assert.equal(w.scored,expected);
@@ -25,7 +27,7 @@ for (const [time,expected] of [[402007,1],[402008,1],[402009,0],[402050,0],[4020
 test('confirmation after closure cannot retroactively enable a forecast',()=>{
   const b=block(4);
   for(const f of b.frames) f.sets.fill(1);
-  b.frames[1].confirmation={answer:'tyres',time:410000};
+  b.frames[1].confirmation={answer:'fuel',time:410000};
   const w=replay([block(1),block(2),block(3),b]).race.wheels[0];
   assert.equal(w.intervals,4);
   assert.equal(w.scored,0);

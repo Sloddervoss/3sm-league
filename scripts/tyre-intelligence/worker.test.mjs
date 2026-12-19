@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { apply } from './worker.mjs';
+import { evidence } from './zone-fixture.mjs';
 
 // Synthetic sessions: real completed-lap convention and service receipt ordering.
 const epoch=1797300000000;
@@ -24,10 +25,11 @@ test('a slow local clock must never backdate issuance before the database seal',
 });
 function session(n,open=false) {
   const t=epoch+n*100000;
-  const frames=[80,80,98,98,98,92,92].map((wear,i)=>({seq:i+1,at:t+i*1000,
+  const frames=[99,99,98,98,98,92,92].map((wear,i)=>({seq:i+1,at:t+i*1000,
     measured:t+[0,0,2008,2008,2008,5008,5008][i],trigger:'sim_refresh',received:t+i*1000+50,
     fuel:50-i,lap:[1,1,1,2,4,4,4][i],pit:[1,4,5].includes(i),wear:Array(4).fill(wear),
-    sets:Array(4).fill(i<2?1:2),confirmation:i===4?{answer:'fuel',time:t+7000}:null}));
+    sets:Array(4).fill(1),confirmation:i===4?{answer:'fuel',time:t+7000}:i===1?{answer:'fuel',time:t+2008}:null}));
+  evidence(frames);
   const laps=[3,4].map(lap=>({lap,clean:true,started:t+(lap-1)*1000+60,ended:t+lap*1000+50,received:t+lap*1000+80,temp:25,fuel:40,load:1}));
   return {session:String(n).padStart(64,'0'),group:'a'.repeat(64),kind:'race',current:n===4,frames:open?frames.slice(0,3):frames,laps:open?[]:laps};
 }
@@ -104,12 +106,12 @@ test('aggregate diagnostics only; replay is not a new forecast',()=>{
   try {
     const rows=[session(1),session(2),session(3),session(4,true)], now=epoch+403000;
     const run=()=>apply(db,snapshot(rows,now),now);
-    assert.deepEqual(run(),{issued:4,scored:0,purged:0,diagnostics:{blocks:4,wheelSamples:12,excludedHistoryWheelSamples:{},
+    assert.deepEqual(run(),{issued:4,scored:0,purged:0,byKind:{race:Array(4).fill({candidates:7,before:0,same:0,after:0,endLabels:7,intervals:3,issued:1,scored:0})},diagnostics:{blocks:4,wheelSamples:12,excludedHistoryWheelSamples:{},
       trainOnlyWheelSamples:0,wheelRejections:{},shortAnchorPairs:{zeroLaps:0,oneLap:0,twoLaps:0},skippedForecastWheels:{}}});
     assert.deepEqual(run().diagnostics.skippedForecastWheels,{already_issued:4});
     delete rows[0].laps[0].received;
     rows[1].laps[0].started=0;
-    rows[2].frames[1].confirmation={answer:'tyres',time:epoch+303000};
+    rows[2].frames[1].confirmation={answer:'fuel',time:epoch+303000};
     rows[3].frames[1].confirmation={answer:'private-untrusted',time:now};
     const result=run();
     assert.deepEqual(result.diagnostics.wheelRejections,{invalid_availability:4,timing:4,unknown_pit:4});
@@ -135,6 +137,7 @@ test('overlaps drop only the later close; identical copies are separate exclusio
   for (const f of later.frames.slice(5)) {
     f.at+=500; f.measured+=500; f.received+=500;
   }
+  evidence(later.frames);
   const result=inspect([later,session(1),session(1),session(2),session(3),session(4,true)]);
   assert.equal(result.wheelSamples,20);
   assert.deepEqual(result.skippedForecastWheels,{});

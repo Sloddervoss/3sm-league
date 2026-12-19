@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extract } from './intervals.mjs';
+import { extract as extractIntervals } from './intervals.mjs';
+import { evidence } from './zone-fixture.mjs';
+const extract = (frames,rows) => extractIntervals(evidence(structuredClone(frames)),rows);
 
 const all = value => Array(4).fill(value);
 const laps = [1, 2, 3, 4, 5].map(lap => ({ lap, clean: lap !== 1 && lap !== 4,
@@ -10,24 +12,23 @@ function frame(seq, lap, pit, remaining, set, answer = null) {
   return { seq, at, measured: at, fuel: 50 - lap, lap, pit, wear: all(remaining), sets: all(set + 1), answer };
 }
 function run() {
-  const frames = [frame(1, 1, false, 80, 0), frame(2, 1, true, 80, 0),
-    frame(3, 1, false, 98, 1), frame(4, 2, false, 98, 1),
+  const frames = [frame(1, 1, false, 99, 1), frame(2, 1, true, 99, 1),
+    frame(3, 1, false, 98, 1, 'fuel'), frame(4, 2, false, 98, 1),
     frame(5, 4, true, 98, 1), frame(6, 4, true, 92, 1), frame(7, 4, false, 92, 1, 'fuel')];
   frames[6].measured = frames[5].measured;
   return frames;
 }
 
-test('automatic pit change to measured 98; carried service refresh, clean interior only', () => {
+test('confirmed continuation at measured 98; carried service refresh, clean interior only', () => {
   const frames = run();
   const { samples, rejected } = extract(frames, laps);
   assert.deepEqual(samples, [0, 1, 2, 3].map(wheel => ({ wheel, start: frames[2].at,
-    end: frames[6].at, laps: 3, rate: 2, temp: 25, fuel: 0, load: null })));
+    end: frames[5].at, laps: 3, rate: 2, temp: 25, fuel: 0, load: null })));
   assert.deepEqual(rejected, {});
 });
 
 test('partial change never creates anchors for other corners', () => {
   const frames = run();
-  frames[2].answer = 'tyres';
   for (const f of frames.slice(2)) {
     f.sets[1] = 0;
     f.wear[1] -= 20;
@@ -39,7 +40,7 @@ test('partial change never creates anchors for other corners', () => {
 
 for (const [reason, mutate] of [
   ['unknown_pit', f => { f[6].answer = null; }],
-  ['counter_conflict', f => { f[2].answer = 'fuel'; }],
+  ['counter_conflict', f => { f[2].sets = all(3); }],
   ['counter_conflict', f => { f[3].sets = all(3); }],
   ['counter_conflict', f => { f[5].sets = all(0); }],
   ['missing_data', f => { f[3].wear = all(null); }],
@@ -50,7 +51,7 @@ for (const [reason, mutate] of [
   ['discontinuity', f => { f[3].seq = 2; }],
   ['wear_increase', f => { f[3].wear = all(99); }],
   ['stale_wear', f => { f[4].wear = all(92); }],
-  ['stale_wear', f => { f[2].wear = all(80); }],
+  ['stale_wear', f => { f[2].wear = all(99); }],
   ['implausible_rate', f => { f[5].wear = f[6].wear = all(70); }],
   ['too_short', f => { for (const row of f.slice(4)) row.lap = 3; }],
 ]) {
@@ -65,7 +66,8 @@ for (const [reason, mutate] of [
 
 test('no automatic change from wear alone, or first snapshot', () => {
   const frames = run();
-  for (const f of frames) f.sets = all(0);
+  for (const f of frames) { f.sets = all(0); f.answer = null; }
+  frames[0].wear = frames[1].wear = all(80);
   assert.deepEqual(extract(frames, laps).samples, []);
   assert.deepEqual(extract(frames.slice(2), laps).samples, []);
 });
@@ -96,10 +98,11 @@ test('fresh track updates reuse only the previous endpoint, isolating a single m
 
 test('zero to one may be initialization, not an automatic change', () => {
   const frames = run();
-  for (const f of frames) f.sets = f.sets.map(n => n - 1);
+  frames.forEach((f,i)=>{ f.sets = all(i < 2 ? 0 : 1); });
+  frames[2].answer = null;
   assert.deepEqual(extract(frames, laps).samples, []);
   frames[2].answer = 'tyres';
-  assert.equal(extract(frames, laps).samples.length, 4);
+  assert.equal(extract(frames, laps).samples.length, 0);
 });
 
 function track() {
@@ -145,8 +148,8 @@ test('a temporary rise within a fuel stop breaks continuity even below the start
   assert.deepEqual(extract(frames, laps).samples, []);
 });
 
-test('a new observation timestamp with unchanged wear cannot certify a carried pit refresh', () => {
+test('a later temperature snapshot cannot redate the independently clocked wear refresh', () => {
   const frames = run();
   frames[6].measured = frames[6].at;
-  assert.deepEqual(extract(frames, laps).samples, []);
+  assert.deepEqual(extract(frames, laps).samples.map(s=>s.end),all(frames[5].at));
 });

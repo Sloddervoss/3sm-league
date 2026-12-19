@@ -1,79 +1,95 @@
 const natural = n => Number.isSafeInteger(n) && n >= 0;
-const litres = n => Number.isFinite(n) && n >= 0;
+const percent = n => Number.isFinite(n) && n >= 0 && n <= 100;
+const counter = n => natural(n) && n < 255;
 const validFrame = f => natural(f?.seq) && natural(f.at) && natural(f.lap) &&
-  typeof f.pit === 'boolean' && litres(f.fuel) && natural(f.measured) && f.measured <= f.at;
-const validWheel = (f, w) => Array.isArray(f.sets) && natural(f.sets[w]) &&
-  Array.isArray(f.wear) && Number.isFinite(f.wear[w]) && f.wear[w] >= 0 && f.wear[w] <= 100;
+  typeof f.pit === 'boolean' && Number.isFinite(f.fuel) && f.fuel >= 0 && natural(f.measured) && f.measured <= f.at;
+
+function validEvidence({evidence:e, capturedAt, at, zones, setsUsed, setsAvailable}) {
+  const clocks = (a,n) => Array.isArray(a) && a.length === n &&
+    Array.from(a).every(t => t === null || (natural(t) && t > 0 && t <= (capturedAt ?? at)+25));
+  return e && typeof e === 'object' && !Array.isArray(e) && Object.keys(e).length === 3 &&
+    typeof e.epoch === 'string' && /^[a-f0-9]{32}$/.test(e.epoch) &&
+    clocks(e.zoneMs,12) && clocks(e.counterMs,4) && Array.isArray(zones) && zones.length === 4 &&
+    [setsUsed,setsAvailable].every(n => n == null || (natural(n) && n <= 255));
+}
+
+function wheel(f,w) {
+  const values = f.zones[w];
+  const times = f.evidence.zoneMs.slice(w*3,w*3+3);
+  const count = f.sets?.[w], changed = f.evidence.counterMs[w];
+  if (!Array.isArray(values) || values.length !== 3 || !Array.from(values).every(percent) ||
+      !times.every(Boolean) || !changed || !Array.isArray(f.sets) || !counter(count)) return null;
+  const remaining = Math.min(...values);
+  if (f.wear != null && (!Array.isArray(f.wear) || f.wear[w] !== remaining)) return null;
+  return {values:[...values],times,count,changed,remaining};
+}
+
+// Track the value at the last material change, not successive rounded snapshots.
+// A different corner or a temperature refresh cannot advance these clocks.
+function transition(prev,f,old,next) {
+  if (!old || !next) return 'missing_data';
+  const step = next.count !== old.count;
+  const fresh = time => time > prev.at && f.at-time <= 5000;
+  if (step ? next.count !== old.count+1 || !old.count || next.changed <= old.changed || !fresh(next.changed)
+    : next.changed !== old.changed) return 'counter_conflict';
+  let time = null;
+  for (let k=0;k<3;k++) {
+    const delta = next.values[k]-old.values[k];
+    const clock = next.times[k];
+    if (clock === old.times[k]) {
+      if (Math.abs(delta)>0.050000001) return 'stale_wear';
+      // Other zones (or the counter) may have moved. Do not silently
+      // shift this zone's reference as a side effect of their update.
+      next.values[k] = old.values[k];
+      continue;
+    }
+    if (clock < old.times[k] || !fresh(clock) || Math.abs(delta)<=0.050000001 ||
+        clock > f.measured || f.measured <= prev.at || f.at-f.measured > 5000) return 'stale_wear';
+    if (delta > 0) return 'wear_increase';
+    if (time !== null && time !== clock) return 'stale_wear';
+    time = clock;
+  }
+  next.remaining = Math.min(...next.values);
+  if (time !== null && ((prev.lap !== f.lap && time < (f.capturedAt ?? f.at)-25) ||
+      old.remaining-next.remaining <= 0.050000001 ||
+      next.values.some((v,i)=>v===next.remaining && next.times[i]!==time))) return 'stale_wear';
+  return {step,time};
+}
 
 function mean(rows, key) {
   const values = rows.map(row => row[key]).filter(n => Number.isFinite(n) && (key !== 'fuel' || n >= 0));
   return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 }
 
-// A stop is evaluated atomically at exit. Never ascribe the exit answer to
-// earlier frames, or assume a carried pit-entry reading describes service.
-function service(visit, w) {
-  const [before] = visit;
-  const exit = visit.at(-1);
-  let rise = false;
-  let refresh;
-  let increment;
-  for (let i = 1; i < visit.length; i++) {
-    const prev = visit[i - 1], f = visit[i];
-    if (!validWheel(prev, w) || !validWheel(f, w)) return 'missing_data';
-    if (f.sets[w] !== prev.sets[w]) {
-      if (increment || f.sets[w] !== prev.sets[w] + 1) return 'counter_conflict';
-      increment = f;
-    }
-    if (f.wear[w] !== prev.wear[w]) {
-      if (i === 1 || f.measured <= prev.at || f.at - f.measured > 5000) return 'stale_wear';
-      if (rise) return 'wear_increase';
-      rise = f.wear[w] > prev.wear[w];
-      refresh = f;
-    }
-  }
-  const continuation = exit.answer === 'fuel' || exit.answer === 'none';
-  if (continuation && increment) return 'counter_conflict';
-  if (!refresh || refresh.measured !== exit.measured || refresh.lap !== exit.lap || (increment && refresh.at < increment.at)) return 'stale_wear';
-  if (continuation) {
-    if (exit.answer === 'none' && visit.some((f, i) => i && f.fuel > visit[i - 1].fuel)) return 'fuel_increase';
-    return rise ? 'wear_increase' : 'continue';
-  }
-  // 0 -> 1 can be channel initialization. A manual confirmation still
-  // needs a fresh per-corner observation, not an assumed full set.
-  const automatic = exit.answer === null && increment && before.sets[w] > 0;
-  if (!automatic && exit.answer !== 'tyres') return 'unknown_pit';
-  return exit.wear[w] > before.wear[w] ? 'start' : 'unproven_change';
-}
-
 /** One pre-scoped session, in receipt order. Rejections count wheel events. */
 export function extract(frames, laps, {includeOpen = false} = {}) {
-  const samples = [], rejected = {};
-  // Count each pair of frame objects once within this block, even if all
-  // four wheels share it. A short pair does not prove a physical stint.
+  const samples = [], rejected = {}, endLabels = [], candidates = [];
+  const evidence = Array.from({length:4},()=>({candidates:0,before:0,same:0,after:0,endLabels:0}));
   const shortAnchorPairs = {zeroLaps:0, oneLap:0, twoLaps:0};
-  const lastShortEnd = new Map();
-  const byLap = new Map();
+  const short = new Set(), byLap = new Map();
   for (const row of laps) {
     if (natural(row?.lap)) byLap.set(row.lap, byLap.has(row.lap) ? null : row);
   }
-  const anchors = Array(4).fill(null);
+  const anchors = Array(4).fill(null), frozen = Array(4).fill(null);
+  const blocked = Array(4).fill(false);
   function reject(w, reason) {
     rejected[reason] = (rejected[reason] ?? 0) + 1;
     anchors[w] = null;
+    blocked[w] = true;
   }
   function observe(w, f) {
     const start = anchors[w];
     anchors[w] = f;
     if (!start) return;
     const distance = f.lap - start.lap;
-    const rate = (start.wear[w] - f.wear[w]) / distance;
+    const rate = (start.remaining - f.remaining) / distance;
     const rows = [];
     let reason;
     if (distance < 3) {
       reason = 'too_short';
-      if (includeOpen && lastShortEnd.get(start) !== f) {
-        lastShortEnd.set(start, f);
+      const pair = `${start.seq}:${f.seq}`;
+      if (includeOpen && !short.has(pair)) {
+        short.add(pair);
         shortAnchorPairs[['zeroLaps','oneLap','twoLaps'][distance]]++;
       }
     }
@@ -86,49 +102,91 @@ export function extract(frames, laps, {includeOpen = false} = {}) {
       }
     }
     if (reason) {
-      // Reject this pair; the independently fresh endpoint can start another.
       rejected[reason] = (rejected[reason] ?? 0) + 1;
       return;
     }
     samples.push({ wheel: w, start: start.at, end: f.at, laps: distance, rate,
+      ...(includeOpen ? {first:start,last:f} : {}),
       temp: mean(rows, 'temp'), fuel: mean(rows, 'fuel'), load: mean(rows, 'load') });
   }
 
-  let prev, visit;
+  function close(w,visit,exit) {
+    const {error,refresh,increment,refuel} = visit;
+    if (error) return reject(w,error);
+    if (!refresh) return reject(w,'stale_wear');
+    const counts = evidence[w];
+    counts.candidates++;
+    candidates.push({wheel:w,at:refresh.at,lap:refresh.lap,remaining:refresh.remaining,
+      increment:increment ?? null,received:refresh.received,known:exit.known});
+    if (increment) {
+      counts[increment < refresh.at ? 'before' : increment > refresh.at ? 'after' : 'same']++;
+      // Neither a global tyre answer nor a step identifies which generation
+      // supplied the profile. Keep the candidate, never manufacture a mount.
+      return reject(w,['fuel','none'].includes(exit.answer) ? 'counter_conflict' : 'unproven_change');
+    }
+    if (visit.totalChanged) return reject(w,'counter_conflict');
+    if (!['fuel','none'].includes(exit.answer)) return reject(w,'unknown_pit');
+    if (exit.answer === 'none' && refuel) return reject(w,'fuel_increase');
+    const endpoint = {...refresh,known:exit.known,received:exit.received,confirmedAt:exit.confirmedAt,exitAt:exit.at};
+    counts.endLabels++;
+    endLabels.push({wheel:w,at:endpoint.at,lap:endpoint.lap,remaining:endpoint.remaining,known:endpoint.known});
+    blocked[w] = false;
+    observe(w,endpoint);
+  }
+
+  let prev, visits, epoch;
   for (const f of frames) {
     const invalid = !validFrame(f) || (f.answer != null && (!prev?.pit || f.pit));
-    if (invalid || (prev && (f.seq <= prev.seq || f.at <= prev.at || f.lap < prev.lap || f.measured < prev.measured))) {
-      for (let w = 0; w < 4; w++) reject(w, invalid ? 'invalid_frame' : 'discontinuity');
-      prev = visit = undefined;
+    const missing = !invalid && !validEvidence(f);
+    if (invalid || missing || (prev && (f.seq <= prev.seq || f.at <= prev.at || f.lap < prev.lap ||
+        f.measured < prev.measured))) {
+      for (let w = 0; w < 4; w++) reject(w, invalid ? 'invalid_frame' : missing ? 'missing_data' : 'discontinuity');
+      prev = visits = undefined;
       continue;
     }
-    if (f.pit) {
-      if (prev && !prev.pit) visit = [prev];
-      visit?.push(f);
-    } else if (prev?.pit) {
-      visit?.push(f);
-      for (let w = 0; w < 4; w++) {
-        const action = visit ? service(visit, w) : 'missing_entry';
-        if (action === 'start') anchors[w] = f;
-        else if (action === 'continue') observe(w, f);
-        else reject(w, action);
-      }
-      visit = undefined;
-    } else if (prev) {
-      for (let w = 0; w < 4; w++) {
-        if (!validWheel(f, w) || !validWheel(prev, w)) reject(w, 'missing_data');
-        else if (f.sets[w] !== prev.sets[w]) reject(w, 'counter_conflict');
-        else if (f.fuel > prev.fuel) reject(w, 'fuel_increase');
-        else if (f.wear[w] > prev.wear[w]) reject(w, 'wear_increase');
-        else if (f.wear[w] < prev.wear[w]) {
-          if (f.measured <= prev.at || f.at - f.measured > 5000) reject(w, 'stale_wear');
-          else observe(w, f);
-        }
-      }
+    // A new epoch supplies a baseline only. A rejected visit cannot be
+    // skipped by losing a frame and returning in the same epoch.
+    if (epoch !== f.evidence.epoch) {
+      if (prev) for (let w=0;w<4;w++) reject(w,'discontinuity');
+      epoch = f.evidence.epoch;
+      prev = visits = undefined;
+      blocked.fill(false);
     }
+    const entry = f.pit && prev?.pit === false;
+    const totalChanged = prev && ['setsUsed','setsAvailable'].some(k=>prev[k] !== f[k]);
+    if (entry) visits = Array.from({length:4},()=>({}));
+    for (let w=0;w<4;w++) {
+      const next = wheel(f,w), old = frozen[w];
+      if (!prev) { frozen[w] = next; continue; }
+      const event = transition(prev,f,old,next);
+      const error = typeof event === 'string' ? event : null;
+      if (error || event.time || event.step) frozen[w] = next;
+      const refresh = event.time && {seq:f.seq,at:event.time,lap:f.lap,fuel:f.fuel,remaining:next.remaining,
+        received:f.received,known:f.known,confirmedAt:f.confirmedAt};
+      if (f.pit || prev.pit) {
+        const visit = visits?.[w];
+        if (!visit) { if (!f.pit) reject(w,'missing_entry'); continue; }
+        visit.error ||= error;
+        visit.totalChanged ||= totalChanged;
+        if (event.step) {
+          if (visit.increment) visit.error ||= 'counter_conflict';
+          visit.increment = next.changed;
+        }
+        if (refresh) {
+          if (entry || visit.refresh) visit.error ||= 'stale_wear';
+          visit.refresh = refresh;
+        }
+        visit.refuel ||= f.fuel > prev.fuel;
+        if (!f.pit) close(w,visit,f);
+      } else if (error) reject(w,error);
+      else if (event.step || totalChanged) reject(w,'counter_conflict');
+      else if (f.fuel > prev.fuel) reject(w,'fuel_increase');
+      else if (refresh && !blocked[w]) observe(w,refresh);
+    }
+    if (!f.pit) visits = undefined;
     prev = f;
   }
   if (prev?.pit) for (let w = 0; w < 4; w++) reject(w, 'missing_exit');
-  if (includeOpen) return { samples, rejected, anchors, shortAnchorPairs };
+  if (includeOpen) return { samples, rejected, anchors, shortAnchorPairs, evidence, endLabels, candidates };
   return { samples, rejected };
 }
