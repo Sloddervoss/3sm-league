@@ -26,29 +26,35 @@ function Measurements({ scope }: { scope: PitLossScope }) {
   const data = useLearnedPitLoss(scope);
   if (!data || (data.lastLaneSeconds === null && data.lossSeconds === null)) return null;
 
-  const duration = (seconds: number) => `${en ? seconds.toFixed(1) : seconds.toFixed(1).replace(".", ",")} s`;
+  const duration = (seconds: number) => {
+    const text = seconds > 0 && seconds < 0.1 ? "< 0.1" : seconds.toFixed(1);
+    return `${en ? text : text.replace(".", ",")} s`;
+  };
   return (
-    <dl data-personal-pit-loss="true" className="flex flex-wrap gap-x-4 gap-y-1 px-2 py-1 text-xs text-slate-300 tabular-nums">
-      {data.lastLaneSeconds !== null && (
-        <div className="flex gap-1">
-          <dt>{en ? "Pit lane" : "Pitstraat"}</dt>
-          <dd className="whitespace-nowrap font-bold text-white">{duration(data.lastLaneSeconds)}</dd>
-        </div>
-      )}
-      {data.lastStandingSeconds !== null && (
-        <div className="flex gap-1">
-          <dt>{en ? "Stationary" : "Stilstand"}</dt>
-          <dd className="whitespace-nowrap font-bold text-white">{duration(data.lastStandingSeconds)}</dd>
-        </div>
-      )}
-      {data.lossSeconds !== null && (
-        <div className="flex gap-1">
-          <dt>{en ? "Net pit loss" : "Netto pitverlies"}</dt>
-          <dd className="whitespace-nowrap font-bold text-emerald-300" data-learned-pit-loss={data.lossSeconds}>
-            ≈ <span>{duration(data.lossSeconds)}</span>
-          </dd>
-        </div>
-      )}
-    </dl>
+    <figure className="flex flex-wrap gap-x-3 gap-y-1 px-2 py-1 text-xs text-slate-300 tabular-nums">
+      <figcaption className="font-semibold text-slate-400">{en ? "History" : "Historie"}</figcaption>
+      <dl data-personal-pit-loss="true" className="flex flex-wrap gap-x-4 gap-y-1">
+        {data.lastLaneSeconds !== null && (
+          <div className="flex gap-1">
+            <dt>{en ? "Pit lane" : "Pitstraat"}</dt>
+            <dd className="whitespace-nowrap font-bold text-white">{duration(data.lastLaneSeconds)}</dd>
+          </div>
+        )}
+        {data.lastStandingSeconds !== null && (
+          <div className="flex gap-1">
+            <dt>{en ? "Stationary" : "Stilstand"}</dt>
+            <dd className="whitespace-nowrap font-bold text-white">{duration(data.lastStandingSeconds)}</dd>
+          </div>
+        )}
+        {data.lossSeconds !== null && (
+          <div className="flex gap-1">
+            <dt>{en ? "Net pit loss" : "Netto pitverlies"}</dt>
+            <dd className="whitespace-nowrap font-bold text-emerald-300" data-learned-pit-loss={data.lossSeconds}>
+              ≈ <span>{duration(data.lossSeconds)}</span>
+            </dd>
+          </div>
+        )}
+      </dl>
+    </figure>
   );
 }

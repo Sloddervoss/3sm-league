@@ -9,9 +9,18 @@ export function useLearnedPitLoss(scope: PitLossScope): LearnedPitLoss | null {
     queryKey: ["pitwall", "learnedPitLoss", "v2", scope],
     queryFn: async ({ signal }) => {
       const started = Date.now();
-      const result = await loadLearnedPitLoss(supabase, scope);
-      const elapsed = Date.now() - started;
-      return signal.aborted || elapsed < 0 || elapsed >= refreshMs ? null : result;
+      // Een hangende RPC blokkeert anders ook alle volgende intervallezingen.
+      let timeout: number | undefined;
+      const deadline = new Promise<null>(resolve => {
+        timeout = window.setTimeout(() => resolve(null), refreshMs);
+      });
+      try {
+        const result = await Promise.race([loadLearnedPitLoss(supabase, scope), deadline]);
+        const elapsed = Date.now() - started;
+        return signal.aborted || elapsed < 0 || elapsed >= refreshMs ? null : result;
+      } finally {
+        window.clearTimeout(timeout);
+      }
     },
     refetchInterval: refreshMs,
     refetchOnMount: "always",
