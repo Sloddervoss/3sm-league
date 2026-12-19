@@ -125,7 +125,7 @@ REVOKE ALL ON pitwall_learning.line_current FROM PUBLIC,anon,authenticated,servi
 CREATE TABLE pitwall_learning.line_wait (
  revision uuid PRIMARY KEY REFERENCES pitwall_learning.source_revisions(id) ON DELETE CASCADE,
  seq bigint NOT NULL, received timestamptz NOT NULL, captured timestamptz NOT NULL,
- connector text NOT NULL, transport text NOT NULL,
+ connector text NOT NULL, connector_id text NOT NULL, transport text NOT NULL,
  expires timestamptz NOT NULL DEFAULT clock_timestamp()+interval '60 seconds'
 );
 ALTER TABLE pitwall_learning.line_wait ENABLE ROW LEVEL SECURITY;
@@ -134,9 +134,9 @@ REVOKE ALL ON pitwall_learning.line_wait FROM PUBLIC,anon,authenticated,service_
 -- Share all identity, intent, causality and future-clock checks. Only the two
 -- lower age bounds may distinguish a temporary wait from an admitted frame.
 CREATE FUNCTION pitwall_learning.line_match(f pitwall_learning.line_shadow)
-RETURNS TABLE(frame jsonb,seq bigint,received timestamptz,captured timestamptz,connector text,fresh boolean)
+RETURNS TABLE(frame jsonb,seq bigint,received timestamptz,captured timestamptz,connector text,connector_id text,fresh boolean)
 LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
- SELECT t.v3_normalized,t.sequence::bigint,t.received_at,t.captured_at,t.connector_version::text,
+ SELECT t.v3_normalized,t.sequence::bigint,t.received_at,t.captured_at,t.connector_version::text,t.connector_id::text,
    t.received_at>=statement_timestamp()-interval '30 seconds' AND t.captured_at>=t.received_at-interval '10 seconds'
  FROM public.simhub_telemetry_latest t
  WHERE t.device_id=f.device AND t.owner_user_id=f.owner_id AND t.session_id=f.transport
@@ -198,6 +198,7 @@ BEGIN
  IF pin.revision IS NOT NULL THEN
   -- No unseen intervening frame (including an opt-out), no retimestamping.
   IF pin.connector IS DISTINCT FROM m.connector OR pin.transport IS DISTINCT FROM v.transport
+    OR pin.connector_id IS DISTINCT FROM m.connector_id
     OR m.seq IS NULL OR pin.expires<=clock_timestamp()
     OR m.frame#>'{timing,completedLaps}' IS DISTINCT FROM to_jsonb(v.lap)
     OR m.frame#>>'{session,sessionState}' IS DISTINCT FROM 'racing' THEN RETURN deny; END IF;
@@ -208,9 +209,11 @@ BEGIN
  END IF;
  IF NOT m.fresh THEN
   IF NOT can_retry OR m.seq IS NULL OR m.seq<0 OR v.ended<clock_timestamp()-interval '5 minutes'
+    OR nullif(btrim(m.connector_id),'') IS NULL
     OR m.frame#>'{timing,completedLaps}' IS DISTINCT FROM to_jsonb(v.lap)
     OR m.frame#>>'{session,sessionState}' IS DISTINCT FROM 'racing' THEN RETURN deny; END IF;
-  INSERT INTO line_wait(revision,seq,received,captured,connector,transport) VALUES(rid,m.seq,m.received,m.captured,m.connector,v.transport)
+  INSERT INTO line_wait(revision,seq,received,captured,connector,connector_id,transport)
+   VALUES(rid,m.seq,m.received,m.captured,m.connector,m.connector_id,v.transport)
    ON CONFLICT DO NOTHING;
   RETURN '{"blocked":true,"retry":"stale_frame"}'::jsonb;
  END IF;

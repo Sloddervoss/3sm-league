@@ -44,7 +44,7 @@ def exercise():
         assert result == ('t|t' if stale else 'f|f')
 
     for case in ('recover', 'exhaust', 'withdraw', 'revoke', 'changed', 'gap', 'denied', 'wrong', 'future',
-                 'expire', 'replay', 'intent', 'transport', 'worker_age', 'late'):
+                 'expire', 'replay', 'intent', 'transport', 'worker_age', 'late', 'differentid'):
         print(case, flush=True)
         name = 'lineshadow_' + case
         pg.call(pg.BIN/'createdb', '-T', pg.DB, name)
@@ -91,6 +91,8 @@ def exercise():
         query(frame + 'received_at=now(),captured_at=now(),sequence=sequence+1')
         if case == 'changed':
             query(frame + driver)
+        if case == 'differentid':
+            query("update simhub_devices set connector_id='other'; " + frame + "connector_id='other'")
         if case == 'gap':
             query(frame + 'sequence=sequence+1')
         if case == 'expire':
