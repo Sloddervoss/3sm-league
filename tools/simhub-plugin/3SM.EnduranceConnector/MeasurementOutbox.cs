@@ -27,6 +27,11 @@ namespace ThreeSM.EnduranceConnector
         public int Attempts { get; set; }
         public DateTime? NextAttemptUtc { get; set; }
 
+        // Per enqueue incarnation, never persisted. A replay after eviction, rebind
+        // or restart must not act on a new entry even if the bytes are identical.
+        internal readonly object Incarnation = new object();
+        internal OutboxEntry Freeze() { return (OutboxEntry)MemberwiseClone(); }
+
         public bool Due(DateTime nowUtc)
         {
             return !NextAttemptUtc.HasValue || NextAttemptUtc.Value <= nowUtc;
@@ -49,6 +54,8 @@ namespace ThreeSM.EnduranceConnector
     /// <summary>Uitslag van één ACK-antwoord, per reeks, zoals de Edge hem stuurt.</summary>
     public sealed class AckId
     {
+        internal int? Index;
+        internal bool InvalidIndex;
         public string Uid { get; set; }
         /// <summary>De revisie die de server bevestigde; null = oudere server zonder revisie.</summary>
         public int? RecordRevision { get; set; }
@@ -56,6 +63,8 @@ namespace ThreeSM.EnduranceConnector
 
     public sealed class AckRejection
     {
+        internal bool Invalid;
+        internal int? Revision;
         public string Uid { get; set; }
         public int? Index { get; set; }
         public string Reason { get; set; }
@@ -127,6 +136,7 @@ namespace ThreeSM.EnduranceConnector
         public string LastRejectionReason { get; set; }
 
         public int Removed { get { return ConfirmedEvents + ConfirmedLaps + DuplicateEvents + DuplicateLaps + SupersededEvents + SupersededLaps + RejectedEvents + RejectedLaps; } }
+        public int Delivered { get { return Removed - RejectedEvents - RejectedLaps; } }
     }
 
     [DataContract]
@@ -344,9 +354,7 @@ namespace ThreeSM.EnduranceConnector
                     _events, true, outcome, nowUtc);
                 var lapsStored = ApplySeries(ack.Laps, ack.Batch == null ? null : ack.Batch.Laps,
                     _laps, false, outcome, nowUtc);
-                outcome.KeptForNewerRevision = _keptForNewerRevision;
-                _keptForNewerRevision = 0;
-                outcome.Stored = eventsStored && lapsStored;
+                outcome.Stored = eventsStored && lapsStored && outcome.Removed > 0;
                 if (!outcome.Stored)
                 {
                     var reason = ack.Events != null && !eventsStored && !string.IsNullOrEmpty(ack.Events.BlockError)
@@ -364,7 +372,7 @@ namespace ThreeSM.EnduranceConnector
                     LastBlockError = null;
                     LastConfirmedUtc = nowUtc;
                 }
-                SaveLocked();
+                if (outcome.Removed != 0) SaveLocked();
             }
             return outcome;
         }
@@ -372,91 +380,92 @@ namespace ThreeSM.EnduranceConnector
         private bool ApplySeries(AckSeriesReport series, List<OutboxEntry> batchEntries, List<OutboxEntry> target,
             bool isEvent, AckOutcome outcome, DateTime nowUtc)
         {
-            if (series == null) return true;
             var offered = batchEntries == null ? 0 : batchEntries.Count;
-            // Niets aangeboden en niets ontvangen: deze reeks zegt niets over onze
-            // wachtrij. Dat is geen "niet opgeslagen" en mag de rest niet besmetten.
-            if (offered == 0 && series.Received == 0
-                && series.Accepted.Count == 0 && series.Duplicates.Count == 0
-                && series.Superseded.Count == 0 && series.Rejected.Count == 0)
-            {
-                return true;
-            }
-            if (!series.Stored)
-            {
-                // Niet duurzaam opgeslagen: niets opruimen. De reden blijft staan zodat
-                // een volgende poging niet opnieuw "succes" hoeft te veinzen.
-                if (!string.IsNullOrEmpty(series.BlockError)) LastBlockError = series.BlockError;
-                return false;
-            }
+            if (offered == 0) return true;
+            if (series == null || !series.Stored || series.BlockError != null) return false;
 
-            foreach (var id in series.Accepted)
+            var complete = true;
+            var lane = isEvent ? OutboxSeries.Events : OutboxSeries.Laps;
+            for (var index = 0; index < offered; index++)
             {
-                if (!RemoveConfirmed(target, id)) continue;
-                if (isEvent) outcome.ConfirmedEvents++; else outcome.ConfirmedLaps++;
-            }
-            foreach (var id in series.Duplicates)
-            {
-                if (!RemoveConfirmed(target, id)) continue;
-                if (isEvent) outcome.DuplicateEvents++; else outcome.DuplicateLaps++;
-            }
-            foreach (var id in series.Superseded)
-            {
-                if (!RemoveConfirmed(target, id)) continue;
-                if (isEvent) outcome.SupersededEvents++; else outcome.SupersededLaps++;
-            }
+                var sent = batchEntries[index];
+                var entry = Current(sent, target, lane);
+                if (entry == null || !Unique(batchEntries, sent)) { complete = false; continue; }
 
-            foreach (var rejection in series.Rejected)
-            {
-                var entry = Resolve(target, batchEntries, rejection);
-                if (entry == null) continue;
-                // Een afgekeurde rij komt nooit meer door; hem laten staan zou de wachtrij
-                // voor altijd blokkeren. Wel tellen en de reden bewaren.
+                // Count every mention, even malformed ones. A conflicting index
+                // invalidates both rows but not an unrelated third decision.
+                var mentions = 0;
+                AckId decision = null;
+                foreach (var list in new[] { series.Accepted, series.Duplicates, series.Superseded })
+                    foreach (var id in list)
+                    {
+                        if (id == null) continue;
+                        var byId = SameUid(id.Uid, sent.Uid);
+                        if (!byId && id.Index != index) continue;
+                        mentions++;
+                        if (byId && !id.InvalidIndex && (!id.Index.HasValue || id.Index == index)) decision = id;
+                    }
+                AckRejection rejected = null;
+                foreach (var rejection in series.Rejected)
+                {
+                    if (rejection == null) continue;
+                    var byId = SameUid(rejection.Uid, sent.Uid);
+                    if (!byId && rejection.Index != index) continue;
+                    mentions++;
+                    if (!rejection.Invalid && byId && (!rejection.Index.HasValue || rejection.Index == index)
+                        && rejection.Revision == sent.RecordRevision) rejected = rejection;
+                }
+                if (mentions == 1 && decision != null && decision.RecordRevision == sent.RecordRevision)
+                {
+                    target.Remove(entry);
+                    if (series.Accepted.Contains(decision))
+                    { if (isEvent) outcome.ConfirmedEvents++; else outcome.ConfirmedLaps++; }
+                    else if (series.Duplicates.Contains(decision))
+                    { if (isEvent) outcome.DuplicateEvents++; else outcome.DuplicateLaps++; }
+                    else if (isEvent) outcome.SupersededEvents++; else outcome.SupersededLaps++;
+                    continue;
+                }
+                complete = false;
+                if (decision != null && decision.RecordRevision < sent.RecordRevision) outcome.KeptForNewerRevision++;
+                if (mentions != 1 || rejected == null) continue;
                 target.Remove(entry);
-                outcome.LastRejectionReason = rejection.Reason;
+                outcome.LastRejectionReason = rejected.Reason;
                 if (isEvent) { RejectedEvents++; outcome.RejectedEvents++; }
                 else { RejectedLaps++; outcome.RejectedLaps++; }
             }
-            return true;
+            return complete;
         }
 
-        /// <summary>
-        /// Haalt een rij weg als de bevestigde revisie niet ouder is dan wat wij hebben.
-        /// Een bevestiging van een oudere revisie laat onze nieuwere inhoud staan.
-        /// </summary>
-        private bool RemoveConfirmed(List<OutboxEntry> target, AckId id)
+        private static bool SameUid(string a, string b)
         {
-            if (id == null || string.IsNullOrEmpty(id.Uid)) return false;
-            var entry = Find(target, id.Uid);
-            if (entry == null) return false;
-            if (id.RecordRevision.HasValue && id.RecordRevision.Value < entry.RecordRevision)
-            {
-                _keptForNewerRevision++;
-                return false;
-            }
-            target.Remove(entry);
-            return true;
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
         }
 
-        private int _keptForNewerRevision;
-
-        private static OutboxEntry Resolve(List<OutboxEntry> target, List<OutboxEntry> batchEntries, AckRejection rejection)
+        private static bool Unique(List<OutboxEntry> rows, OutboxEntry sent)
         {
-            if (rejection == null) return null;
-            if (!string.IsNullOrEmpty(rejection.Uid))
+            var count = 0;
+            foreach (var row in rows)
+                if (row != null && row.Series == sent.Series && SameUid(row.Uid, sent.Uid)) count++;
+            return count == 1;
+        }
+
+        private static OutboxEntry Current(OutboxEntry sent, List<OutboxEntry> target, OutboxSeries lane)
+        {
+            if (sent == null || sent.Series != lane || !MeasurementIds.IsUid(sent.Uid)
+                || string.IsNullOrEmpty(sent.RowJson)) return null;
+            var entry = Find(target, sent.Uid);
+            if (entry == null || entry.Incarnation != sent.Incarnation || entry.Series != lane
+                || entry.RecordRevision != sent.RecordRevision || entry.RowJson != sent.RowJson
+                || !Unique(target, sent)) return null;
+            // Metadata alone is not proof: the bytes must name this exact row.
+            try
             {
-                var byId = Find(target, rejection.Uid);
-                if (byId != null) return byId;
+                var row = MeasurementJson.DeserializeDictionary(sent.RowJson);
+                var uidKey = lane == OutboxSeries.Events ? "eventUid" : "summaryUid";
+                return SameUid(MeasurementAckParser.Text(row, uidKey), sent.Uid)
+                    && ObservationAckResolver.ReadRevision(row) == sent.RecordRevision ? entry : null;
             }
-            if (rejection.Index.HasValue && batchEntries != null
-                && rejection.Index.Value >= 0 && rejection.Index.Value < batchEntries.Count)
-            {
-                // De index verwijst naar de oorspronkelijke payload; de batch is precies
-                // die payload, dus dezelfde volgorde.
-                var candidate = batchEntries[rejection.Index.Value];
-                return Find(target, candidate.Uid);
-            }
-            return null;
+            catch (FormatException) { return null; }
         }
 
         // --------------------------------------------------------------- opnieuw
@@ -470,9 +479,14 @@ namespace ThreeSM.EnduranceConnector
             if (entries == null) return;
             lock (_gate)
             {
-                foreach (var entry in entries)
+                var offered = new List<OutboxEntry>(entries);
+                var changed = false;
+                foreach (var sent in offered)
                 {
-                    if (entry == null) continue;
+                    if (sent == null || !Unique(offered, sent)) continue;
+                    var entry = Current(sent, sent.Series == OutboxSeries.Events ? _events : _laps, sent.Series);
+                    if (entry == null || entry.Attempts != sent.Attempts || entry.NextAttemptUtc != sent.NextAttemptUtc) continue;
+                    changed = true;
                     if (!failed)
                     {
                         entry.Attempts = 0;
@@ -490,7 +504,7 @@ namespace ThreeSM.EnduranceConnector
                     }
                     entry.NextAttemptUtc = nowUtc.AddSeconds(BackoffSeconds(entry.Attempts));
                 }
-                SaveLocked();
+                if (changed) SaveLocked();
             }
         }
 
@@ -677,9 +691,8 @@ namespace ThreeSM.EnduranceConnector
     }
 
     /// <summary>
-    /// Leest het ACK-antwoord. Tolerant voor de vormen die de Edge mag sturen: objecten
-    /// met <c>{id, record_revision}</c>, kale strings (oudere database), ontbrekende
-    /// reeksen en een frame dat als geheel geweigerd is.
+    /// Leest Edge recordRevision en de SQL-alias record_revision. Kale UID's tellen
+    /// alleen als vermelding voor de conflictcontrole, nooit als bevestiging.
     /// </summary>
     public static class MeasurementAckParser
     {
@@ -688,7 +701,13 @@ namespace ThreeSM.EnduranceConnector
 
         public static MeasurementAckReport Parse(string json, OutboxBatch batch)
         {
-            var report = new MeasurementAckReport { Batch = batch };
+            var report = new MeasurementAckReport();
+            if (batch != null)
+                report.Batch = new OutboxBatch
+                {
+                    Events = batch.Events?.ConvertAll(item => item?.Freeze()),
+                    Laps = batch.Laps?.ConvertAll(item => item?.Freeze())
+                };
             if (string.IsNullOrWhiteSpace(json))
             {
                 report.Events.Stored = false;
@@ -712,7 +731,7 @@ namespace ThreeSM.EnduranceConnector
             }
 
             var measurements = Object(root, "measurements");
-            var frameError = Text(root, "error");
+            var frameError = FrameRejected(root) ? ReasonInvalidAck : null;
             if (measurements == null)
             {
                 // Een frame-ACK zonder rijbevestigingen is geen leveringsbewijs.
@@ -729,6 +748,13 @@ namespace ThreeSM.EnduranceConnector
             return report;
         }
 
+        internal static bool FrameRejected(Dictionary<string, object> root)
+        {
+            object value;
+            return (root.TryGetValue("error", out value) && value != null)
+                || (root.TryGetValue("accepted", out value) && !true.Equals(value));
+        }
+
         private static void ReadSeries(Dictionary<string, object> source, AckSeriesReport target, string frameError)
         {
             if (source == null)
@@ -737,16 +763,32 @@ namespace ThreeSM.EnduranceConnector
                 target.BlockError = ReasonNoMeasurements;
                 return;
             }
-            target.Received = Integer(source, "received") ?? 0;
+            object raw;
+            int received = 0;
+            if (frameError != null || (source.TryGetValue("received", out raw)
+                && !ObservationAckResolver.StrictInteger(raw, 0, int.MaxValue, out received))
+                || (source.TryGetValue("block_error", out raw) && raw != null && !(raw is string))
+                || (source.TryGetValue("blockError", out raw) && raw != null)
+                || (source.TryGetValue("stored", out raw) && !(raw is bool)))
+            {
+                target.BlockError = ReasonInvalidAck;
+                return;
+            }
+            foreach (var key in new[] { "accepted", "duplicates", "superseded", "rejected" })
+                if (source.ContainsKey(key) && Array(source, key) == null)
+                {
+                    target.BlockError = ReasonInvalidAck;
+                    return;
+                }
+            target.Received = received;
             target.Accepted = Ids(source, "accepted");
             target.Duplicates = Ids(source, "duplicates");
             target.Superseded = Ids(source, "superseded");
             target.Rejected = Rejections(source, "rejected");
-            target.BlockError = Text(source, "block_error") ?? frameError;
-            var stored = Bool(source, "stored");
-            if (stored.HasValue)
+            target.BlockError = ObservationAckResolver.BoundedBlockCode(Text(source, "block_error"));
+            if (source.TryGetValue("stored", out raw))
             {
-                target.Stored = stored.Value;
+                target.Stored = true.Equals(raw) && target.BlockError == null;
             }
             else
             {
@@ -775,9 +817,12 @@ namespace ThreeSM.EnduranceConnector
                 }
                 var record = value as Dictionary<string, object>;
                 if (record == null) continue;
-                var id = Text(record, "id");
-                if (string.IsNullOrEmpty(id)) continue;
-                result.Add(new AckId { Uid = id, RecordRevision = Integer(record, "record_revision") });
+                var index = ObservationAckResolver.ReadIndex(record);
+                result.Add(new AckId
+                {
+                    Uid = Text(record, "id"), RecordRevision = ObservationAckResolver.ReadRevision(record),
+                    Index = index, InvalidIndex = record.ContainsKey("index") && !index.HasValue
+                });
             }
             return result;
         }
@@ -791,11 +836,14 @@ namespace ThreeSM.EnduranceConnector
             {
                 var record = value as Dictionary<string, object>;
                 if (record == null) continue;
+                var index = ObservationAckResolver.ReadIndex(record);
                 result.Add(new AckRejection
                 {
                     Uid = Text(record, "id"),
-                    Index = Integer(record, "index"),
-                    Reason = Text(record, "reason") ?? "unknown",
+                    Invalid = (record.ContainsKey("index") && !index.HasValue) || string.IsNullOrWhiteSpace(Text(record, "reason")),
+                    Revision = ObservationAckResolver.ReadRevision(record),
+                    Index = index,
+                    Reason = ObservationAckResolver.LegacyReason(Text(record, "reason") ?? "unknown"),
                     Stage = Text(record, "stage")
                 });
             }
@@ -827,48 +875,7 @@ namespace ThreeSM.EnduranceConnector
             return string.IsNullOrEmpty(text) ? null : text;
         }
 
-        internal static int? Integer(Dictionary<string, object> source, string key)
-        {
-            if (source == null) return null;
-            object value;
-            if (!source.TryGetValue(key, out value)) return null;
-            if (value == null) return null;
-            if (value is int) return (int)value;
-            if (value is long)
-            {
-                var number = (long)value;
-                return number > int.MaxValue || number < int.MinValue ? (int?)null : (int)number;
-            }
-            if (value is double)
-            {
-                var number = (double)value;
-                return Math.Abs(number - Math.Floor(number)) < 1e-9 && number >= int.MinValue && number <= int.MaxValue
-                    ? (int?)number
-                    : null;
-            }
-            if (value is decimal)
-            {
-                var number = (decimal)value;
-                return number == Math.Floor(number) && number >= int.MinValue && number <= int.MaxValue
-                    ? (int?)number
-                    : null;
-            }
-            int parsed;
-            if (value is string && int.TryParse((string)value, out parsed)) return parsed;
-            return null;
-        }
 
-        internal static bool? Bool(Dictionary<string, object> source, string key)
-        {
-            if (source == null) return null;
-            object value;
-            if (!source.TryGetValue(key, out value)) return null;
-            if (value is bool) return (bool)value;
-            var text = value as string;
-            if (text == null) return null;
-            bool parsed;
-            return bool.TryParse(text, out parsed) ? (bool?)parsed : null;
-        }
     }
 
 }

@@ -334,13 +334,18 @@ internal static class MeasurementObservationAckTests
             Ack(Series(true, 1, "[]", "[]", "[" + Id(rowE.SummaryUid, 3) + "]", "[]", null)),
             Batch(Obs(rowE)), Binding());
         var highApply = storeB.ApplyAck(highResolution, T0.AddMinutes(3));
-        Check("OA05 superseded met hogere revisie is Delivered",
-            highResolution.Rows[0].Outcome == ObservationAckClass.Superseded
+        Check("OA05 superseded met hogere revisie is geen bewijs voor r2",
+            highResolution.Rows[0].Outcome == ObservationAckClass.NotDelivered
             && highResolution.Rows[0].AcknowledgedRevision == 3
-            && highApply.Status == ObservationAckApplyStatus.Applied && highApply.Stored
-            && storeB.EntryCount == 0 && storeB.DeliveredTotal == 2,
+            && highApply.Status == ObservationAckApplyStatus.NoChanges && !highApply.Stored
+            && storeB.EntryCount == 1 && storeB.DeliveredTotal == 1,
             "superseded rev=" + highResolution.Rows[0].AcknowledgedRevision
             + " total=" + storeB.DeliveredTotal);
+        var exactRecovery = ObservationAckResolver.Resolve(
+            Ack(Series(true, 1, "[]", "[]", "[" + Id(rowE.SummaryUid, 2) + "]", "[]", null)),
+            Batch(Obs(rowE)), Binding());
+        Check("OA05-retry", storeB.ApplyAck(exactRecovery, T0.AddMinutes(4)).Stored
+            && storeB.EntryCount == 0 && storeB.DeliveredTotal == 2, "exact retry after high revision");
 
         var rowE1 = Row(Uid(35), revision: 2);
         var storeE1 = Store(NewDirectory());
@@ -498,6 +503,7 @@ internal static class MeasurementObservationAckTests
                 EnqueuedAtUtc = T0
             });
         }
+        fullOutboxBatch.Laps[1] = legacyOutbox.Due(T0, 0, 3).Laps[0];
         var legacyAck = MeasurementAckParser.Parse(mixJson, fullOutboxBatch);
         var legacyOutcome = legacyOutbox.ApplyAck(legacyAck, T0.AddMinutes(3));
         Check("OA12 mixed [OBS,legacy,OBS]: index 1 raakt alleen de legacy-rij en de twee OBS-rijen worden apart afgeleverd",
@@ -509,8 +515,8 @@ internal static class MeasurementObservationAckTests
             && mixApply.Status == ObservationAckApplyStatus.Applied
             && mixApply.DeliveredCount == 2 && mixApply.Stored
             && storeMix.EntryCount == 0 && storeMix.DeliveredTotal == 2
-            && !legacyOutbox.Contains(rowMB.SummaryUid)
-            && legacyOutcome.RejectedLaps == 1 && legacyOutcome.ConfirmedLaps == 0,
+            && legacyOutbox.Contains(rowMB.SummaryUid)
+            && legacyOutcome.RejectedLaps == 0 && legacyOutcome.ConfirmedLaps == 0,
             "obsDelivered=" + mixApply.DeliveredCount + " legacyRejected=" + legacyOutcome.RejectedLaps
             + " obsEntries=" + storeMix.EntryCount);
 
@@ -541,6 +547,7 @@ internal static class MeasurementObservationAckTests
                 RowJson = offered.RowJson, EnqueuedAtUtc = T0
             });
         }
+        legacyBatch2.Laps[1] = outbox2.Due(T0, 0, 3).Laps[0];
         var legacyOutcome2 = outbox2.ApplyAck(MeasurementAckParser.Parse(json2, legacyBatch2),
             T0.AddMinutes(3));
         Check("OA13 afwijzing op index 0 quarantineert alleen OBS_A; OBS_C en de gezonde legacy-rij gaan door",
@@ -830,12 +837,12 @@ internal static class MeasurementObservationAckTests
         });
         var epochLegacyApply = epochOutbox.ApplyAck(
             MeasurementAckParser.Parse(epochJson, epochOutboxBatch), T0.AddMinutes(3));
-        Check("OA21c een epochwissel blokkeert OBS maar niet de gezonde legacy-rij uit dezelfde batch",
+        Check("OA21c epochwissel blokkeert OBS; los gereconstrueerde legacy-aanbieding heeft geen herkomst",
             epochApply.Status == ObservationAckApplyStatus.RefusedStaleEpoch
             && epochStore.EntryCount == 1 && epochStore.DeliveredTotal == 0
             && epochRes.Rows[1].LegacyOutcome == ObservationLegacyAckClass.Accepted
-            && !epochOutbox.Contains(epochLegacy.SummaryUid)
-            && epochLegacyApply.ConfirmedLaps == 1,
+            && epochOutbox.Contains(epochLegacy.SummaryUid)
+            && epochLegacyApply.ConfirmedLaps == 0,
             "obs=" + epochApply.Status + " legacyConfirmed=" + epochLegacyApply.ConfirmedLaps);
 
         fence.Rebind(Binding());

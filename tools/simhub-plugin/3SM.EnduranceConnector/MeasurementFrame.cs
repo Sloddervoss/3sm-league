@@ -156,8 +156,8 @@ namespace ThreeSM.EnduranceConnector
             var used = 0;
             var added = 0;
 
-            AddSeries(due.Laps, limits.MaxLapsPerFrame, laps, ref used, ref added, budget, true);
-            AddSeries(due.Events, limits.MaxEventsPerFrame, events, ref used, ref added, budget, false);
+            AddSeries(due.Laps, limits.MaxLapsPerFrame, laps, ref used, ref added, budget, plan.Batch.Laps);
+            AddSeries(due.Events, limits.MaxEventsPerFrame, events, ref used, ref added, budget, plan.Batch.Events);
 
             plan.DeferredLaps = due.Laps.Count - laps.Count;
             plan.DeferredEvents = due.Events.Count - events.Count;
@@ -165,9 +165,6 @@ namespace ThreeSM.EnduranceConnector
             plan.SeriesJson = Series(events, laps);
             plan.MembersJson = head + "," + plan.SeriesJson;
 
-            // De batch in payloadvolgorde: rondes eerst, daarna events.
-            for (var index = 0; index < laps.Count; index++) plan.Batch.Laps.Add(due.Laps[index]);
-            for (var index = 0; index < events.Count; index++) plan.Batch.Events.Add(due.Events[index]);
 
             if (plan.DeferredEvents > 0 || plan.DeferredLaps > 0)
                 plan.Reason = "deferred_by_budget";
@@ -175,18 +172,21 @@ namespace ThreeSM.EnduranceConnector
         }
 
         private static void AddSeries(List<OutboxEntry> source, int max, List<string> rows,
-            ref int used, ref int added, int budget, bool isLap)
+            ref int used, ref int added, int budget, List<OutboxEntry> offered)
         {
             if (source == null) return;
             for (var index = 0; index < source.Count && rows.Count < max; index++)
             {
-                var row = source[index].RowJson;
+                var entry = source[index]?.Freeze();
+                if (entry == null || offered.Exists(item => string.Equals(item.Uid, entry.Uid, StringComparison.OrdinalIgnoreCase))) continue;
+                var row = entry.RowJson;
                 if (string.IsNullOrEmpty(row)) continue;
                 var cost = MeasurementJson.Bytes(row) + (rows.Count == 0 ? 0 : 1);
                 if (used + cost > budget) return;
                 used += cost;
                 added += cost;
                 rows.Add(row);
+                offered.Add(entry);
             }
         }
 
@@ -436,7 +436,7 @@ namespace ThreeSM.EnduranceConnector
 
             var ack = MeasurementAckParser.Parse(responseBody, plan.Batch);
             var outcome = _outbox.ApplyAck(ack, nowUtc);
-            result.ConfirmationsSeen = outcome.Removed > 0;
+            result.ConfirmationsSeen = outcome.Delivered > 0;
 
             // Wat de server niet duurzaam heeft opgeslagen, blijft staan en gaat met
             // backoff opnieuw. Wat bevestigd is, is al uit de wachtrij verdwenen.

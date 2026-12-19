@@ -342,6 +342,7 @@ namespace ThreeSM.EnduranceConnector
                 return FailAll(batch, expectedBinding, "ack_invalid");
             }
 
+            if (MeasurementAckParser.FrameRejected(root)) return FailAll(batch, expectedBinding, "ack_invalid");
             var measurements = Object(root, "measurements");
             if (measurements == null)
                 return FailAll(batch, expectedBinding, "ack_without_measurements");
@@ -358,7 +359,7 @@ namespace ThreeSM.EnduranceConnector
 
             bool blockTypeInvalid;
             var blockError = ReadBlockError(lapsObject, out blockTypeInvalid);
-            if (blockTypeInvalid)
+            if (blockTypeInvalid || (lapsObject.ContainsKey("blockError") && lapsObject["blockError"] != null))
             {
                 // Een aanwezig maar verkeerd getypeerd blokveld is geen
                 // afwezigheid. Zonder tekst is er ook geen bruikbare code;
@@ -440,6 +441,19 @@ namespace ThreeSM.EnduranceConnector
                     continue;
                 }
                 string id;
+                if (record.ContainsKey("index"))
+                {
+                    var index = ReadIndex(record);
+                    int named;
+                    var known = byUid.TryGetValue(Text(record, "id") ?? string.Empty, out named);
+                    if (!known || index != named)
+                    {
+                        if (known) MarkAmbiguous(cells[named], "ack_index_id_conflict", diagnostics);
+                        if (index.HasValue && index.Value < batch.Count)
+                            MarkAmbiguous(cells[index.Value], "ack_index_id_conflict", diagnostics);
+                        continue;
+                    }
+                }
                 if (!ObservationLedgerCandidate.TryString(record, "id", out id)
                     || string.IsNullOrEmpty(id))
                 {
@@ -581,6 +595,17 @@ namespace ThreeSM.EnduranceConnector
 
                 var cell = cells[target];
                 if (cell.Ambiguous) continue;
+                if (record.ContainsKey("recordRevision") || record.ContainsKey("record_revision"))
+                {
+                    var revision = ReadRevision(record);
+                    if (!idKnown || revision != batch.Rows[target].RecordRevision
+                        || string.IsNullOrWhiteSpace(Text(record, "reason")))
+                    {
+                        MarkAmbiguous(cell, "ack_ambiguous_identifier", diagnostics);
+                        continue;
+                    }
+                    cell.RejectedRevision = revision;
+                }
                 if (cell.DeliverySeen)
                 {
                     cell.Ambiguous = true;
@@ -622,11 +647,12 @@ namespace ThreeSM.EnduranceConnector
                     return new ObservationAckRowResult(offered, ObservationAckClass.None,
                         ObservationLegacyAckClass.None, cell.ReasonCode, cell.Diagnostic, null);
                 }
-                if (cell.DeliverySeen) legacy = ToLegacy(cell.DeliveryKind);
+                if (cell.DeliverySeen && cell.DeliveredRevision == offered.RecordRevision)
+                    legacy = ToLegacy(cell.DeliveryKind);
                 else if (cell.RejectionSeen) legacy = ObservationLegacyAckClass.Rejected;
                 return new ObservationAckRowResult(offered, ObservationAckClass.None, legacy,
                     cell.LegacyReasonCode ?? cell.ReasonCode, cell.Diagnostic,
-                    cell.DeliveredRevision);
+                    cell.DeliveredRevision ?? cell.RejectedRevision);
             }
 
             if (!ObservationBindingFence.SameBinding(offered.Binding, expectedBinding))
@@ -652,10 +678,11 @@ namespace ThreeSM.EnduranceConnector
                         ObservationLegacyAckClass.None, null, "ack_revision_missing", null);
                 }
                 var revision = cell.DeliveredRevision.Value;
-                if (revision < offered.RecordRevision)
+                if (revision != offered.RecordRevision)
                 {
                     return new ObservationAckRowResult(offered, ObservationAckClass.NotDelivered,
-                        ObservationLegacyAckClass.None, null, "ack_revision_lower", revision);
+                        ObservationLegacyAckClass.None, null,
+                        revision < offered.RecordRevision ? "ack_revision_lower" : "ack_revision_higher", revision);
                 }
                 return new ObservationAckRowResult(offered, cell.DeliveryKind,
                     ObservationLegacyAckClass.None, null, null, revision);
@@ -675,12 +702,12 @@ namespace ThreeSM.EnduranceConnector
         /// Beide echte vormen worden gelezen. Staan ze er samen met een
         /// verschillende of ongeldige waarde, dan is de revisie onbewezen.
         /// </summary>
-        private static int? ReadRevision(Dictionary<string, object> record)
+        internal static int? ReadRevision(Dictionary<string, object> record)
         {
             object snakeRaw;
             object camelRaw;
-            var hasSnake = record.TryGetValue("record_revision", out snakeRaw) && snakeRaw != null;
-            var hasCamel = record.TryGetValue("recordRevision", out camelRaw) && camelRaw != null;
+            var hasSnake = record.TryGetValue("record_revision", out snakeRaw);
+            var hasCamel = record.TryGetValue("recordRevision", out camelRaw);
             if (!hasSnake && !hasCamel) return null;
 
             var snake = 0;
@@ -699,7 +726,7 @@ namespace ThreeSM.EnduranceConnector
             return hasSnake ? snake : camel;
         }
 
-        private static int? ReadIndex(Dictionary<string, object> record)
+        internal static int? ReadIndex(Dictionary<string, object> record)
         {
             object raw;
             if (!record.TryGetValue("index", out raw) || raw == null) return null;
@@ -753,7 +780,7 @@ namespace ThreeSM.EnduranceConnector
             values = null;
             if (!source.ContainsKey(key)) { values = new List<object>(); return true; }
             var raw = source[key];
-            if (raw == null) { values = new List<object>(); return true; }
+            if (raw == null) return false;
             values = raw as List<object>;
             return values != null;
         }
@@ -790,7 +817,7 @@ namespace ThreeSM.EnduranceConnector
         /// toont zijn eigen reden. Hij wordt hier niet duurzaam opgeslagen en is
         /// begrensd tot een korte tokenvorm.
         /// </summary>
-        private static string LegacyReason(string reason)
+        internal static string LegacyReason(string reason)
         {
             if (string.IsNullOrEmpty(reason)) return "unknown";
             var text = reason.Trim();
@@ -857,6 +884,7 @@ namespace ThreeSM.EnduranceConnector
             public bool DeliverySeen;
             public ObservationAckClass DeliveryKind = ObservationAckClass.None;
             public int? DeliveredRevision;
+            public int? RejectedRevision;
             public bool RejectionSeen;
             public ObservationAckClass RejectionClass = ObservationAckClass.None;
             public string ReasonCode;

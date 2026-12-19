@@ -475,6 +475,42 @@ internal static class MeasurementObservationSendTests
                 + " ledger=" + store.EntryCount + " laps=" + outbox.LapCount);
         }
 
+        foreach (var scenario in new[] { "mixed", "both", "rebind", "alias" })
+        {
+            var dir = NewDirectory();
+            var store = Store(dir);
+            var box = Outbox(dir);
+            Capture(store, Row(Uid(1003)));
+            var ev = Event(new MeasurementIdFactory(), 0);
+            ev.EventUid = Uid(1);
+            ev.RecordRevision = 2;
+            if (!box.Enqueue(ev, out var why) || !box.EnqueueLap(Row(Uid(1001), false, 2), out why))
+                throw new InvalidOperationException(why);
+            var wire = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Receipts",
+                scenario == "both" ? "both.json" : "mixed.json"));
+            if (scenario == "alias") wire = wire.Replace("Revision\":2", "Revision\":2,\"record_revision\":1");
+            var handler = new CapturingHandler();
+            handler.Respond = delegate
+            {
+                if (scenario == "rebind") store.BindingFence.Rebind(Binding(8));
+                return Task.FromResult(JsonResponse(202, wire));
+            };
+            var result = Send(Coordinator(store, box, handler, null, Enabled()));
+            var due = box.Due(T0.AddMinutes(3), 20, 3);
+            var after = box.Due(T0.AddMinutes(4), 20, 3);
+            Check("RE-mixed-" + scenario, handler.RequestCount == 1 && result.Offered.ObservationCount == 1
+                && handler.RequestAt(0).Body.Contains(ev.EventUid) && handler.RequestAt(0).Body.Contains(Uid(1001))
+                && (scenario == "mixed" ? result.Status == ObservationSendStatus.Delivered
+                    && result.LegacyAck.SupersededEvents == 1 && result.LegacyAck.SupersededLaps == 1
+                    && box.EventCount + box.LapCount + store.EntryCount == 0
+                    : result.Status != ObservationSendStatus.Delivered && after.Events.Count == 1 && after.Laps.Count == 1
+                        && (scenario == "rebind" ? !result.LegacyCleanupApplied && store.EntryCount == 1
+                            && due.Events.Count == 1 && due.Laps.Count == 1
+                            : result.LegacyAck.Delivered == 0 && due.IsEmpty && after.Events[0].Attempts == 1
+                                && after.Laps[0].Attempts == 1 && store.DeliveredTotal == (scenario == "alias" ? 1 : 0))),
+                "Edge projection, mixed HTTP status=" + result.Status);
+        }
+
         // OS02 — valid mixed sender delivery: exact request, ledger cleanup, legacy cleanup.
         {
             var dir = NewDirectory();
@@ -887,7 +923,8 @@ internal static class MeasurementObservationSendTests
                 && !second.Posted && bypassOk
                 && stateBeforeRelease != null
                 && stateBeforeRelease.State != ObservationLedgerState.Quarantine
-                && first.Status == ObservationSendStatus.Delivered,
+                && first.Status == ObservationSendStatus.PartiallyDelivered && first.ObservationStored
+                && outbox.Contains(legacy.SummaryUid) && !first.LegacyAck.Stored,
                 "second=" + second.Status + " bypass=" + bypassOk
                 + " bypassLaps=" + (bypassPlan == null ? -1 : bypassPlan.Batch.Laps.Count)
                 + " body=" + (bypassBody == null ? "null" : "ok")

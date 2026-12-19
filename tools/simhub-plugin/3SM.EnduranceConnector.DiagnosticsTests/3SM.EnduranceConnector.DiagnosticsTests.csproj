@@ -78,4 +78,7 @@
     <None Include="Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\*.yml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup>
+    <None Update="Receipts/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
