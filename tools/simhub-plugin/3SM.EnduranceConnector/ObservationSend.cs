@@ -1273,7 +1273,7 @@ namespace ThreeSM.EnduranceConnector
             if (eligible != null && !eligible())
                 return new ObservationSendAttemptResult(ObservationSendStatus.Disabled, attemptId, "host_not_eligible");
             var current = _bindingFence.Current;
-            if (_ledgerProvider != null && (current == null || !current.IsComplete))
+            if (current == null || !current.IsComplete)
                 return new ObservationSendAttemptResult(ObservationSendStatus.Refused, attemptId, "binding_incomplete");
             if (!EnsureLedgerUnderLease())
                 return new ObservationSendAttemptResult(ObservationSendStatus.Refused, attemptId, _initializationFailure);
@@ -1407,6 +1407,7 @@ namespace ThreeSM.EnduranceConnector
                 || outcome.Completion == TransportCompletion.TimedOut)
             {
                 var defer = DeferOffered(envelope, nowUtc);
+                _bindingFence.TryExecuteIfCurrent(envelope.Binding, () => MarkLegacyFailed(plan, nowUtc));
                 var result = new ObservationSendAttemptResult(
                     outcome.Completion == TransportCompletion.Canceled
                         ? ObservationSendStatus.Canceled : ObservationSendStatus.TimedOut,
@@ -1425,7 +1426,7 @@ namespace ThreeSM.EnduranceConnector
             if (outcome.Completion == TransportCompletion.Failed)
             {
                 var defer = DeferOffered(envelope, nowUtc);
-                MarkLegacyFailed(plan, nowUtc);
+                _bindingFence.TryExecuteIfCurrent(envelope.Binding, () => MarkLegacyFailed(plan, nowUtc));
                 var failed = new ObservationSendAttemptResult(ObservationSendStatus.TransportFailed,
                     attemptId, outcome.Diagnostic);
                 failed.Posted = outcome.TaskObtained;
@@ -1468,7 +1469,7 @@ namespace ThreeSM.EnduranceConnector
             if (response.HttpStatus < 200 || response.HttpStatus >= 300)
             {
                 var defer = DeferOffered(envelope, nowUtc);
-                MarkLegacyFailed(plan, nowUtc);
+                _bindingFence.TryExecuteIfCurrent(envelope.Binding, () => MarkLegacyFailed(plan, nowUtc));
                 var http = new ObservationSendAttemptResult(ObservationSendStatus.Deferred,
                     attemptId, "http_" + response.HttpStatus.ToString(CultureInfo.InvariantCulture));
                 http.Posted = true;
@@ -1540,8 +1541,10 @@ namespace ThreeSM.EnduranceConnector
             {
                 try
                 {
-                    legacyOutcome = ApplyLegacyAck(plan, resolution, response.Body, nowUtc);
-                    legacyApplied = true;
+                    legacyApplied = _bindingFence.TryExecuteIfCurrent(envelope.Binding, delegate
+                    {
+                        legacyOutcome = ApplyLegacyAck(plan, resolution, response.Body, nowUtc);
+                    });
                 }
                 catch (Exception error)
                 {
@@ -1577,7 +1580,8 @@ namespace ThreeSM.EnduranceConnector
                 }
                 if (applied.Stored)
                 {
-                    result.Status = ObservationSendStatus.Delivered;
+                    result.Status = plan.LegacyRows == 0 || (legacyApplied && legacyOutcome.Stored)
+                        ? ObservationSendStatus.Delivered : ObservationSendStatus.PartiallyDelivered;
                     return result;
                 }
                 if (applied.DeliveredCount > 0)
@@ -1598,12 +1602,12 @@ namespace ThreeSM.EnduranceConnector
 
             if (envelope.Batch.ObservationCount == 0 && legacyApplied
                 && legacyOutcome != null && legacyOutcome.Stored
-                && legacyOutcome.Removed == plan.LegacyRows)
+                && legacyOutcome.Delivered == plan.LegacyRows)
             {
                 result.Status = ObservationSendStatus.Delivered;
                 return result;
             }
-            if (legacyApplied && legacyOutcome != null && legacyOutcome.Removed > 0)
+            if (legacyApplied && legacyOutcome != null && legacyOutcome.Delivered > 0)
             {
                 result.Status = ObservationSendStatus.PartiallyDelivered;
                 return result;
@@ -1615,10 +1619,10 @@ namespace ThreeSM.EnduranceConnector
             ObservationAckResolution resolution, string responseBody, DateTime nowUtc)
         {
             MeasurementAckReport report;
-            if (resolution != null && plan.Offered != null && plan.Offered.ObservationCount > 0)
+            if (plan.Offered != null && plan.Offered.ObservationCount > 0)
             {
                 var parsed = MeasurementAckParser.Parse(responseBody, plan.LegacyBatch);
-                var laps = BuildLegacyLapReport(resolution, plan.Offered);
+                var laps = resolution == null ? new AckSeriesReport() : BuildLegacyLapReport(resolution, plan.Offered);
                 report = new MeasurementAckReport();
                 report.Events = parsed.Events;
                 report.Laps = laps;
@@ -1659,7 +1663,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 var row = resolution.Rows[index];
                 if (row.Lane != ObservationAckLane.Legacy) continue;
-                var id = new AckId { Uid = row.Uid, RecordRevision = row.RecordRevision };
+                var id = new AckId { Uid = row.Uid, RecordRevision = row.AcknowledgedRevision };
                 if (row.LegacyOutcome == ObservationLegacyAckClass.Accepted)
                     report.Accepted.Add(id);
                 else if (row.LegacyOutcome == ObservationLegacyAckClass.Duplicate)
@@ -1671,6 +1675,7 @@ namespace ThreeSM.EnduranceConnector
                     report.Rejected.Add(new AckRejection
                     {
                         Uid = row.Uid,
+                        Revision = row.AcknowledgedRevision,
                         Reason = string.IsNullOrEmpty(row.ReasonCode) ? "unknown" : row.ReasonCode
                     });
                 }
