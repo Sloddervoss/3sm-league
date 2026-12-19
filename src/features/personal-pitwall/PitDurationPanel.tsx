@@ -1,140 +1,88 @@
-import { useEffect, useRef, useState } from "react";
-import { Timer } from "lucide-react";
-import { PitwallPanel } from "@/features/endurance/pitwall/PitwallPanel";
-import {
-  EMPTY_PIT_DIAGNOSTICS,
-  PIT_BENCHMARK_SEMANTICS,
-  PIT_DURATION_SEMANTICS,
-  formatPitDuration,
-  type PersonalPitFeed,
-} from "./pitVisits";
+import { useContext, useEffect, useState } from "react";
+import { onlineManager } from "@tanstack/react-query";
+import { LanguageContext } from "@/i18n/languageContextCore";
+import { formatPitDuration, type PersonalPitFeed, type PersonalPitVisit } from "./pitVisits";
 
 interface Props {
   deviceId: string | null;
   enabled: boolean;
-  /** Injectable for tests; production uses the owner-scoped or admin reader. */
+  /** Owner- of beheerderlezer; de RPC bewaakt de toegang. */
   load: (deviceId: string) => Promise<PersonalPitFeed>;
   pollMs?: number;
-  /**
-   * Identiteit van het device én de sessie die op dit moment op het scherm
-   * staat (device + last_session_id + session_id + race_run_id). Zonder deze
-   * grens zou een net gewisseld device één frame lang de stop van het vorige
-   * device kunnen tonen. Een oude, later binnenkomende query mag de nieuwe
-   * context nooit overschrijven.
-   */
   contextKey?: string | null;
 }
 
-const EMPTY: PersonalPitFeed = {
-  available: false,
-  reason: "no_completed_visit",
-  sessionKey: null,
-  visits: [],
-  diagnostics: EMPTY_PIT_DIAGNOSTICS,
-};
+/** Wissel de lezer vóór de eerste render van een ander apparaat of een andere sessie. */
+export function PitDurationPanel({ deviceId, enabled, load, pollMs = 5_000, contextKey }: Props) {
+  if (!enabled || !deviceId) return null;
+  return <SessionStop key={JSON.stringify([deviceId, contextKey])} deviceId={deviceId} load={load} pollMs={pollMs} />;
+}
 
-type ScopedFeed = { context: string; feed: PersonalPitFeed };
-type ScopedError = { context: string; message: string };
-
-/**
- * Persoonlijke pitduur, van pit-in tot pit-uit.
- *
- * De kaart is met opzet smal gehouden: één gemeten getal, de bronflanken en de
- * herkomst. Zij voedt geen strategie-advies en noemt de waarde nooit "netto
- * verlies"; service zit in de bruto pitstraattijd. De strategie leest hem
- * alleen als aparte laatste-stop-benchmark.
- *
- * Dezelfde kaart en dezelfde copy worden gebruikt door Mijn Pitwall en de
- * admin-pitwalltest. Alleen de lezer verschilt (owner vs. beheerder); de
- * server-RPC bewaakt de autorisatie in beide gevallen.
- */
-export function PitDurationPanel({ deviceId, enabled, load, pollMs = 5_000, contextKey = null }: Props) {
-  // De context staat naast de data, niet alleen in een ref. Daardoor kan een
-  // render met een nieuw device/de nieuwe sessie de oude feed niet één frame
-  // lang laten zien; de mismatch verbergt hem vóór de effect-cleanup loopt.
-  const scopedContext = `${enabled ? "1" : "0"}|${deviceId ?? ""}|${contextKey ?? ""}`;
-  const [scopedFeed, setScopedFeed] = useState<ScopedFeed | null>(null);
-  const [scopedError, setScopedError] = useState<ScopedError | null>(null);
-  const generation = useRef(0);
+function SessionStop({ deviceId, load, pollMs }: { deviceId: string; load: Props["load"]; pollMs: number }) {
+  const en = useContext(LanguageContext)?.language === "en";
+  const [visit, setVisit] = useState<PersonalPitVisit | null>(null);
 
   useEffect(() => {
-    generation.current += 1;
-    const mine = generation.current;
-    if (!enabled || !deviceId) {
-      setScopedFeed(null);
-      setScopedError(null);
-      return;
-    }
-    let alive = true;
+    let issued = 0;
+    let settled = 0;
+    let interval: number | undefined;
+    let expiry: number | undefined;
+
     const run = async () => {
+      const id = ++issued;
+      const started = Date.now();
+      let next: PersonalPitVisit | null = null;
       try {
-        const next = await load(deviceId);
-        if (!alive || mine !== generation.current) return;
-        setScopedFeed({ context: scopedContext, feed: next });
-        setScopedError(null);
+        const feed = await load(deviceId);
+        if (feed.available) next = feed.visits[0] ?? null;
       } catch {
-        if (!alive || mine !== generation.current) return;
-        // Een mislukte lees mag de rest van de pitwall niet raken en ook geen
-        // oude stop van een vorige sessie laten staan.
-        setScopedFeed((previous) =>
-          previous?.context === scopedContext ? previous : { context: scopedContext, feed: EMPTY },
-        );
-        setScopedError({ context: scopedContext, message: "Pitduur kon niet worden geladen." });
+        // Ook een weigering is een uitkomst: trek de vorige meting in.
+      }
+      if (id <= settled) return;
+      settled = id;
+      window.clearTimeout(expiry);
+      const elapsed = Date.now() - started;
+      if (!next || !Number.isFinite(next.pitLaneSeconds) || next.pitLaneSeconds < 5 || next.pitLaneSeconds > 900 ||
+          elapsed < 0 || elapsed >= 2 * pollMs) {
+        setVisit(null);
+        return;
+      }
+      setVisit(next);
+      expiry = window.setTimeout(() => setVisit(null), 2 * pollMs - elapsed);
+    };
+    const stop = () => {
+      settled = issued;
+      window.clearInterval(interval);
+      window.clearTimeout(expiry);
+      interval = undefined;
+    };
+    const sync = () => {
+      if (!onlineManager.isOnline() || navigator.onLine === false) {
+        stop();
+        setVisit(null);
+      } else if (interval === undefined) {
+        void run();
+        interval = window.setInterval(run, pollMs);
       }
     };
-    void run();
-    const timer = window.setInterval(() => void run(), pollMs);
+    const unsubscribe = onlineManager.subscribe(sync);
+    window.addEventListener("online", sync);
+    sync();
     return () => {
-      alive = false;
-      window.clearInterval(timer);
+      stop();
+      unsubscribe();
+      window.removeEventListener("online", sync);
     };
-  }, [deviceId, enabled, load, pollMs, scopedContext]);
+  }, [deviceId, load, pollMs]);
 
-  const feed = scopedFeed?.context === scopedContext ? scopedFeed.feed : null;
-  const error = scopedError?.context === scopedContext ? scopedError.message : null;
-  const visit = feed?.visits[0] ?? null;
-  const meta = <span className="text-[10px] text-slate-500">pit-in → pit-out</span>;
-  const diagnostics = feed?.diagnostics ?? EMPTY_PIT_DIAGNOSTICS;
-
-  if (!enabled || !deviceId) return null;
-
+  if (!visit) return null;
   return (
-    <PitwallPanel title="Laatste stop" slot="pitduration" meta={meta}>
-      {error ? <p className="text-[11px] text-amber-300">{error}</p> : null}
-      {!feed && !error ? (
-        <p className="text-[11px] text-slate-500">Pitduur laden…</p>
-      ) : visit ? (
-        <div data-pit-visit={visit.visitKey} data-pit-source={visit.source} data-pit-benchmark="gross">
-          <p className="flex items-baseline gap-1.5 font-mono text-[18px] font-bold text-slate-100" data-pit-duration={visit.pitLaneSeconds}>
-            <Timer aria-hidden size={13} className="text-slate-500" />
-            {formatPitDuration(visit.pitLaneSeconds)}
-          </p>
-          <p className="mt-0.5 text-[11px] text-slate-400" data-pit-benchmark-label="true">
-            {PIT_BENCHMARK_SEMANTICS}
-            {feed && feed.visits.length > 1 ? ` · ${feed.visits.length} stops in deze sessie` : ""}
-          </p>
-          <p className="mt-1 text-[10px] leading-snug text-slate-400">{PIT_DURATION_SEMANTICS}</p>
-        </div>
-      ) : (
-        <div data-pit-benchmark-empty="true">
-          <p className="text-[11px] text-slate-500">
-            {feed?.reason === "no_session"
-              ? "Nog geen sessie op dit apparaat."
-              : "Nog geen afgeronde pitstop in deze sessie."}
-          </p>
-          {diagnostics.pendingEdges > 0 && (
-            <p className="mt-1 text-[10px] text-amber-300" data-pit-pending-edges={diagnostics.pendingEdges}>
-              {diagnostics.pendingEdges} bronflank(en) wachten nog op hun paar.
-            </p>
-          )}
-          {diagnostics.rejectedEdges > 0 && (
-            <p className="mt-1 text-[10px] text-slate-400" data-pit-rejected-edges={diagnostics.rejectedEdges}>
-              {diagnostics.rejectedEdges} flank(en) afgekeurd
-              {diagnostics.lastRejectReason ? ` · ${diagnostics.lastRejectReason}` : ""}
-            </p>
-          )}
-        </div>
-      )}
-    </PitwallPanel>
+    <dl data-pit-visit={visit.visitKey} data-pit-source={visit.source} data-pit-benchmark="gross"
+      className="flex flex-wrap items-baseline gap-x-2 px-2 py-1 text-xs text-slate-300">
+      <dt>{en ? "Last stop this session · pit lane (gross)" : "Laatste stop deze sessie · pitstraat (bruto)"}</dt>
+      <dd className="whitespace-nowrap font-mono font-bold text-white" data-pit-duration={visit.pitLaneSeconds}>
+        {formatPitDuration(visit.pitLaneSeconds)}
+      </dd>
+    </dl>
   );
 }

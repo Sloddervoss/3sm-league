@@ -1,12 +1,12 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { onlineManager } from "@tanstack/react-query";
+import { LanguageContext } from "@/i18n/languageContextCore";
 import { describe, expect, it, vi } from "vitest";
 import { PitDurationPanel } from "./PitDurationPanel";
 import {
   EMPTY_PIT_DIAGNOSTICS,
   formatPitDuration,
   parsePersonalPitVisits,
-  PIT_BENCHMARK_SEMANTICS,
-  PIT_DURATION_SEMANTICS,
 } from "./pitVisits";
 
 const feed = {
@@ -62,13 +62,12 @@ describe("personal pit visits", () => {
     const card = value.closest("[data-pit-visit]");
     expect(card?.getAttribute("data-pit-source")).toBe("measurement_event_pit_edges");
     expect(card?.getAttribute("data-pit-benchmark")).toBe("gross");
-    expect(screen.getByText(PIT_DURATION_SEMANTICS)).toBeTruthy();
-    expect(screen.getByText(new RegExp(PIT_BENCHMARK_SEMANTICS))).toBeTruthy();
+    expect(card).toHaveTextContent("Laatste stop deze sessie · pitstraat (bruto)");
     expect(screen.queryByText(/netto verlies/i)).toBeNull();
     expect(load).toHaveBeenCalledWith("device-a");
   });
 
-  it("states an explicit empty session instead of showing a guess", async () => {
+  it("keeps diagnostics and incomplete stops out of the results", async () => {
     const load = vi.fn().mockResolvedValue({
       available: false,
       reason: "no_completed_visit",
@@ -76,11 +75,9 @@ describe("personal pit visits", () => {
       visits: [],
       diagnostics: { pendingEdges: 1, rejectedEdges: 2, lastRejectReason: "clock_telemetry_gap" },
     });
-    render(<PitDurationPanel deviceId="device-a" enabled load={load} pollMs={60_000} />);
-    await waitFor(() => expect(screen.getByText("Nog geen afgeronde pitstop in deze sessie.")).toBeTruthy());
-    expect(screen.queryByText(/\d+\.\d{3} s/)).toBeNull();
-    expect(screen.getByText(/1 bronflank\(en\) wachten/)).toBeTruthy();
-    expect(screen.getByText(/2 flank\(en\) afgekeurd · clock_telemetry_gap/)).toBeTruthy();
+    const view = render(<PitDurationPanel deviceId="device-a" enabled load={load} />);
+    await act(async () => { await load.mock.results[0].value; });
+    expect(view.container).toBeEmptyDOMElement();
   });
 
   it("does not run without the owner route or a device", () => {
@@ -107,7 +104,7 @@ describe("personal pit visits", () => {
     view.rerender(
       <PitDurationPanel deviceId="device-b" enabled load={load} contextKey="device-b|sim-1" pollMs={60_000} />,
     );
-    expect(screen.getByText("Pitduur laden…")).toBeTruthy();
+    expect(view.container).toBeEmptyDOMElement();
 
     resolveA?.(feed);
     await Promise.resolve();
@@ -133,20 +130,20 @@ describe("personal pit visits", () => {
       <PitDurationPanel deviceId="device-a" enabled load={load} contextKey="device-a|sim-2" pollMs={60_000} />,
     );
     expect(screen.queryByText("38.125 s")).toBeNull();
-    expect(screen.getByText("Pitduur laden…")).toBeTruthy();
+    expect(view.container).toBeEmptyDOMElement();
 
-    resolveSecond?.({
+    await act(async () => resolveSecond?.({
       available: false,
       reason: "no_completed_visit",
       sessionKey: "sim-2",
       visits: [],
       diagnostics: EMPTY_PIT_DIAGNOSTICS,
-    });
-    await waitFor(() => expect(screen.getByText("Nog geen afgeronde pitstop in deze sessie.")).toBeTruthy());
+    }));
+    expect(view.container).toBeEmptyDOMElement();
     expect(screen.queryByText("38.125 s")).toBeNull();
   });
 
-  it("shows the explicit error without keeping a previous stop", async () => {
+  it("clears the previous stop on error without a placeholder", async () => {
     const load = vi
       .fn()
       .mockResolvedValueOnce(feed)
@@ -159,7 +156,49 @@ describe("personal pit visits", () => {
     view.rerender(
       <PitDurationPanel deviceId="device-a" enabled load={load} contextKey="device-a|sim-2" pollMs={60_000} />,
     );
-    expect(await screen.findByText("Pitduur kon niet worden geladen.")).toBeTruthy();
+    await act(async () => { await expect(load.mock.results[1].value).rejects.toThrow("rpc down"); });
+    expect(view.container).toBeEmptyDOMElement();
     expect(screen.queryByText("38.125 s")).toBeNull();
+  });
+
+  it.each(["empty", "error", "newer"])("ignores late polls after %s and expires a stalled refresh", async outcome => {
+    vi.useFakeTimers();
+    let release!: (v: typeof feed) => void;
+    const load = vi.fn().mockResolvedValueOnce(feed)
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockImplementationOnce(async () => {
+        if (outcome === "error") throw new Error("denied");
+        return outcome === "empty" ? parsePersonalPitVisits(null) : feed;
+      }).mockImplementation(() => new Promise(() => {}));
+    const view = render(<PitDurationPanel deviceId="a" enabled load={load} pollMs={100} />);
+    try {
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(screen.getByText("38.125 s")).toBeVisible();
+      await act(async () => vi.advanceTimersByTimeAsync(200));
+      await act(async () => release({ ...feed, visits: [{ ...feed.visits[0], pitLaneSeconds: 42 }] }));
+      if (outcome === "newer") expect(screen.getByText("38.125 s")).toBeVisible();
+      else expect(view.container).toBeEmptyDOMElement();
+      await act(async () => vi.advanceTimersByTimeAsync(201));
+      expect(view.container).toBeEmptyDOMElement();
+    } finally { view.unmount(); vi.useRealTimers(); }
+  });
+
+  it("withdraws on disconnect and waits for a new valid result in English", async () => {
+    const load = vi.fn().mockResolvedValueOnce(feed).mockResolvedValueOnce({ ...feed, available: false })
+      .mockResolvedValueOnce({ ...feed, visits: [{ ...feed.visits[0], pitLaneSeconds: null }] }).mockResolvedValueOnce(feed);
+    const view = render(<LanguageContext.Provider value={{ language: "en", setLanguage: vi.fn(), toggleLanguage: vi.fn(), t: s => s }}>
+      <PitDurationPanel deviceId="a" enabled load={load} />
+    </LanguageContext.Provider>);
+    try {
+      expect(await screen.findByText("38.125 s")).toBeVisible();
+      expect(view.container).toHaveTextContent("Last stop this session · pit lane (gross)");
+      for (let i = 0; i < 3; i++) {
+        act(() => onlineManager.setOnline(false));
+        expect(view.container).toBeEmptyDOMElement();
+        await act(async () => onlineManager.setOnline(true));
+        if (i < 2) expect(view.container).toBeEmptyDOMElement();
+      }
+      expect(screen.getByText("38.125 s")).toBeVisible();
+    } finally { view.unmount(); onlineManager.setOnline(true); }
   });
 });

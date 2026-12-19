@@ -27,7 +27,7 @@ describe("persoonlijk pitverlies", () => {
       .mockResolvedValueOnce({ data: { source: "insufficient", samples: 0, lastLaneSeconds: 47, lastStandingSeconds: 11 }, error: null });
     const view = render(tree(client, scope));
     expect(await screen.findByText("33.0 s")).toBeVisible();
-    expect(view.container).toHaveTextContent(/Pit lane44\.0 sStationary0\.0 sNet pit loss≈ 33\.0 s/);
+    expect(view.container).toHaveTextContent(/^HistoryPit lane44\.0 sStationary0\.0 sNet pit loss≈ 33\.0 s$/);
     view.rerender(tree(client, { ...scope, driver: "456" }));
     expect(screen.queryByText("33.0 s")).toBeNull();
     await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
@@ -37,7 +37,7 @@ describe("persoonlijk pitverlies", () => {
     expect(screen.queryByText("33.0 s")).toBeNull();
     expect(await screen.findByText("47.0 s")).toBeVisible();
     await act(async () => release(result));
-    expect(view.container).toHaveTextContent(/^Pit lane47\.0 sStationary11\.0 s$/);
+    expect(view.container).toHaveTextContent(/^HistoryPit lane47\.0 sStationary11\.0 s$/);
     expect(screen.queryByText("33.0 s")).toBeNull();
     view.unmount(); client.clear();
   });
@@ -45,8 +45,10 @@ describe("persoonlijk pitverlies", () => {
   it.each([
     [{ source: "none", samples: 0 }, ""],
     [{ source: "none", samples: 0, lastLaneSeconds: 50 }, ""],
-    [{ source: "insufficient", samples: 1, lastLaneSeconds: 50, lossSeconds: 28 }, "Pit lane50.0 s"],
-    [{ source: "personal", samples: 3, lossSeconds: 28 }, "Net pit loss≈ 28.0 s"],
+    [{ source: "insufficient", samples: 1, lastLaneSeconds: 50, lossSeconds: 28 }, "HistoryPit lane50.0 s"],
+    [{ source: "personal", samples: 3, lossSeconds: 28 }, "HistoryNet pit loss≈ 28.0 s"],
+    [{ source: "insufficient", samples: 0, lastLaneSeconds: null, lastStandingSeconds: 1 }, ""],
+    [{ source: "personal", samples: 3, lossSeconds: 0.02 }, "HistoryNet pit loss≈ < 0.1 s"],
   ] as const)("toont uitsluitend onderbouwde velden voor %j", async (data, expected) => {
     const client = new QueryClient();
     rpc.mockReset().mockResolvedValue({ data, error: null });
@@ -102,16 +104,22 @@ describe("persoonlijk pitverlies", () => {
     }
   });
 
-  it("verwijdert verlopen bewijs ook als de herlezing blijft hangen", async () => {
+  it("verwijdert verlopen bewijs en herstelt na een vastgelopen herlezing", async () => {
     vi.useFakeTimers();
     const client = new QueryClient();
-    rpc.mockReset().mockResolvedValueOnce(result).mockImplementation(() => new Promise(() => {}));
+    let release!: (response: typeof result) => void;
+    rpc.mockReset().mockResolvedValueOnce(result).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockResolvedValue({ ...result, data: { ...result.data, lossSeconds: 31 } });
     const view = render(tree(client, scope));
     try {
       await act(async () => vi.advanceTimersByTimeAsync(10));
       expect(screen.getByText("33.0 s")).toBeVisible();
       await act(async () => vi.advanceTimersByTimeAsync(20_001));
       expect(view.container).toBeEmptyDOMElement();
+      await act(async () => vi.advanceTimersByTimeAsync(10_001));
+      expect(screen.getByText("31.0 s")).toBeVisible();
+      await act(async () => release(result));
+      expect(screen.getByText("31.0 s")).toBeVisible();
     } finally {
       view.unmount(); client.clear(); vi.useRealTimers();
     }

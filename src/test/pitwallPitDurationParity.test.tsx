@@ -15,7 +15,7 @@ import type { PersonalPitFeed } from "@/features/personal-pitwall/pitVisits";
  * persoonlijke pagina, beheerder op een niet-eigen device in de testpagina.
  * Deze test vergelijkt de echte route-uitvoer, niet een losse componenteigen
  * kopie. Hij dekt: geselecteerd niet-eigen device als admin, lege sessie,
- * devicewissel zonder oude stop en de expliciete foutmelding.
+ * devicewissel zonder oude stop en uitval zonder invultekst.
  */
 
 const h = vi.hoisted(() => ({
@@ -68,10 +68,9 @@ vi.mock("@/integrations/supabase/client", () => {
   return { supabase: client };
 });
 
-const nowIso = new Date().toISOString();
+let nowIso: string;
 
 const v3 = {
-  capturedAt: nowIso,
   transportSessionId: "sim-owner-1",
   identity: {
     currentDriverName: "Vincent",
@@ -159,7 +158,7 @@ const detailFor = (id: string, name: string, owner = "user-1") => ({
     track_name: "Spa-Francorchamps",
     track_config: "Endurance",
     race_run_id: null,
-    v3_normalized: v3,
+    v3_normalized: { ...v3, capturedAt: nowIso },
   },
   endurance_event: null,
   endurance_team: null,
@@ -315,6 +314,7 @@ const waitForStop = async (view: ReturnType<typeof render>, seconds: string) => 
 };
 
 beforeEach(() => {
+  nowIso = new Date().toISOString();
   localStorage.clear();
   sessionStorage.clear();
   h.required = false;
@@ -363,7 +363,7 @@ describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () =>
       if (classic) fireEvent.click(screen.getByRole("button", { name: /Klassiek/ }));
       await waitFor(() => expect(screen.getByText("33,0 s")).toBeVisible());
       const box = view.container.querySelector("[data-personal-pit-loss]");
-      expect(box).toHaveTextContent(/^Pitstraat51,0 sStilstand14,0 sNetto pitverlies≈ 33,0 s$/);
+      expect(box?.closest("figure")).toHaveTextContent(/^HistoriePitstraat51,0 sStilstand14,0 sNetto pitverlies≈ 33,0 s$/);
       expect(box).not.toHaveTextContent("36,0 s");
     }
     expect(h.learned).toHaveBeenCalledWith({ p_car: "77", p_track_id: 42, p_driver: "123" });
@@ -387,7 +387,7 @@ describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () =>
     await waitFor(() => expect(result()).toBeNull());
     h.learned.mockResolvedValue({ source: "insufficient", samples: 0, lastLaneSeconds: 42 });
     await setHealth(true);
-    await waitFor(() => expect(result()).toHaveTextContent(/^Pitstraat42,0 s$/));
+    await waitFor(() => expect(result()?.closest("figure")).toHaveTextContent(/^HistoriePitstraat42,0 s$/));
     h.required = true;
     await act(async () => { await view.client.invalidateQueries({ queryKey: ["simhub", "updates"] }); });
     await waitFor(() => expect(result()).toBeNull());
@@ -415,8 +415,7 @@ describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () =>
       benchmark: "gross",
       empty: false,
     });
-    expect(personalSnapshot.text).toContain("Laatste gemeten stop · bruto benchmark · niet in het strategiemodel.");
-    expect(personalSnapshot.text).toContain("Bruto pitstraattijd, service inbegrepen. Geen netto raceverlies.");
+    expect(personalSnapshot.text).toBe("Laatste stop deze sessie · pitstraat (bruto)38.125 s");
 
     const calls = h.rpc.mock.calls.filter(([fn]) => fn === "pitwall_personal_pit_visits_v1");
     expect(calls).toEqual(
@@ -427,22 +426,16 @@ describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () =>
     );
   });
 
-  it("toont dezelfde expliciete lege sessie en diagnostiek op beide routes", async () => {
-    h.feeds["device-owner"] = emptyFeed();
-    h.feeds["device-admin-a"] = emptyFeed();
-
-    const personal = renderPersonal();
-    await waitFor(() => expect(personal.container.querySelector("[data-pit-benchmark-empty]")).not.toBeNull());
-    const personalSnapshot = snapshot(personal);
-    personal.unmount();
-
-    const admin = await renderAdmin(/ADMIN-A/);
-    await waitFor(() => expect(admin.container.querySelector("[data-pit-benchmark-empty]")).not.toBeNull());
-
-    expect(snapshot(admin)).toEqual(personalSnapshot);
-    expect(personalSnapshot.text).toContain("Nog geen afgeronde pitstop in deze sessie.");
-    expect(personalSnapshot.text).toContain("2 bronflank(en) wachten nog op hun paar.");
-    expect(personalSnapshot.text).toContain("1 flank(en) afgekeurd · clock_telemetry_gap");
+  it.each([emptyFeed(), { error: "rpc down" }])("geen invulling op beide routes voor %j", async outcome => {
+    for (const id of ["device-owner", "device-admin-a"]) {
+      h.feeds[id] = outcome;
+      const view = id === "device-owner" ? renderPersonal() : await renderAdmin(/ADMIN-A/);
+      await waitFor(() => expect(h.rpc).toHaveBeenCalledWith("pitwall_personal_pit_visits_v1", { p_device_id: id, p_limit: 5 }));
+      await act(async () => { await Promise.resolve(); });
+      expect(snapshot(view)).toEqual({ duration: null, source: null, benchmark: null, empty: false, text: "" });
+      expect(view.container).not.toHaveTextContent(/Pitduur|clock_telemetry_gap|Nog geen afgeronde pitstop/);
+      view.unmount();
+    }
   });
 
   it("wist de oude stop bij een devicewissel en negeert een laat antwoord", async () => {
@@ -456,7 +449,8 @@ describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () =>
     fireEvent.click(deviceB);
 
     expect(admin.container.querySelector('[data-pit-duration="38.125"]')).toBeNull();
-    await waitFor(() => expect(screen.getByText("Pitduur laden…")).toBeTruthy());
+    await waitFor(() => expect(h.rpc).toHaveBeenCalledWith("pitwall_personal_pit_visits_v1", { p_device_id: "device-admin-b", p_limit: 5 }));
+    expect(screen.queryByText("Pitduur laden…")).toBeNull();
     expect(admin.container.querySelector('[data-pit-duration="38.125"]')).toBeNull();
 
     await act(async () => {
@@ -466,17 +460,12 @@ describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () =>
     await waitForStop(admin, "42.5");
   });
 
-  it("toont op beide routes dezelfde foutmelding zonder oude stop", async () => {
-    h.feeds["device-owner"] = { error: "rpc down" };
-    h.feeds["device-admin-a"] = { error: "rpc down" };
-
-    const personal = renderPersonal();
-    await waitFor(() => expect(personal.getByText("Pitduur kon niet worden geladen.")).toBeTruthy());
-    expect(personal.container.querySelector("[data-pit-duration]")).toBeNull();
-    personal.unmount();
-
-    const admin = await renderAdmin(/ADMIN-A/);
-    expect(await screen.findByText("Pitduur kon niet worden geladen.")).toBeTruthy();
-    expect(admin.container.querySelector("[data-pit-duration]")).toBeNull();
+  it("onderscheidt een huidige stop van de persoonlijke historie", async () => {
+    h.ownerDetail = race("device-owner");
+    const view = renderPersonal();
+    await waitForStop(view, "38.125");
+    expect(snapshot(view).text).toContain("deze sessie");
+    expect(await screen.findByText("51,0 s")).toBeVisible();
+    expect(view.container.querySelector("[data-personal-pit-loss]")?.closest("figure")).toHaveTextContent(/^HistoriePitstraat51,0 s/);
   });
 });
