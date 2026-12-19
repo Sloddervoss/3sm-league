@@ -60,6 +60,10 @@ inject('    const normal = await collectDom(page, route.marker);', '    const no
 inject('  return issues;\n}', `
   for (const [mode, view] of [['normal', normal], ['focus', focus]]) {
     if (!view) continue;
+    const expectedCall = ${quiet}
+      ? (cell.lang === 'en' ? 'NO ADVICE' : 'GEEN ADVIES')
+      : (cell.lang === 'en' ? 'PIT IN 16 LAPS · Fuel' : 'PIT OVER 16 RONDES · Brandstof');
+    if (view.opening.call !== expectedCall) issues.push(mode + ': unexpected opening call: ' + view.opening.call);
     if (!view.opening.callFits) issues.push(mode + ': opening call not fully readable');
     if (view.opening.state === 'NO_ADVICE') {
       if (!${quiet} || view.opening.hasFuel) issues.push(mode + ': unexpected no advice or stale fuel');
@@ -85,13 +89,45 @@ inject('    cell.requests.focusExtraData =', `
       if (!cell.jumpFocused) throw Error('Endurance shortcut did not focus decision');
     }
     cell.requests.focusExtraData =`);
+// Only disconnect after measuring opening geometry. Playwright routes can still
+// fulfil mocked requests offline, so stop those responses as well.
+inject('async function measureCell(browser, route, lang, viewport) {', `
+async function exerciseOffline(page, route, cell) {
+  await page.route('**/*', request => request.abort('internetdisconnected'));
+  await page.context().setOffline(true);
+  if (await page.evaluate(() => navigator.onLine)) throw Error('Browser still online');
+  const modes = page.locator('[aria-label="Pace-weergave"] button');
+  if (await modes.count() !== 3) throw Error('Missing pace controls');
+  cell.offlineModes = [];
+  for (const index of [1, 2, 0]) {
+    const mode = modes.nth(index);
+    await mode.click({ timeout: 4000 });
+    if (await mode.getAttribute('aria-pressed') !== 'true' ||
+        await page.locator('[aria-label="Pace-weergave"] button[aria-pressed="true"]').count() !== 1)
+      throw Error('Pace selection failed offline');
+    cell.offlineModes.push(await mode.innerText());
+  }
+  if (route.focusKind !== 'unsupported') {
+    await page.getByRole('button', { name: 'Focus verlaten', exact: true }).click({ timeout: 4000 });
+    await page.locator(route.focusMarker).waitFor({ state: 'hidden', timeout: 4000 });
+    await page.locator(route.marker).first().waitFor({ state: 'visible', timeout: 4000 });
+    cell.offlineFocusExit = true;
+  }
+}
+async function measureCell(browser, route, lang, viewport) {`);
+for (const hook of ['cell.issues = computeIssues(route, cell, normal);', 'cell.issues = computeIssues(route, cell, normal, focus);']) {
+  inject(hook, hook + '\n    await exerciseOffline(page, route, cell);');
+}
+// Do not accept an empty matrix or compare different languages.
+inject('  await mkdir(OUT', `  if (!VIEWPORTS.length || !LANGS.length || [...ONLY].some(id => !Object.hasOwn(ROUTES, id)) || !ONLY.size)
+    throw Error('Invalid screen selection');
+  await mkdir(OUT`);
+inject('cell.route === after.route && cell.viewport === after.viewport',
+  'cell.route === after.route && cell.viewport === after.viewport && cell.lang === after.lang');
 // Avoid NL/EN screenshot collisions in the older harness.
 harness = harness.replaceAll('${viewport.id}-', '${viewport.id}-${lang}-');
 inject('main().catch((error) => {', 'export { main };\nif (false) main().catch((error) => {');
-try {
-  await writeFile(file, harness, { flag: 'wx' });
-  const { main } = await import(file.href);
-  await main();
-} finally {
-  await unlink(file);
-}
+await writeFile(file, harness, { flag: 'wx' });
+// Remove the transient module before Vite starts and before sampling git status.
+const { main } = await import(file.href).finally(() => unlink(file));
+await main();
