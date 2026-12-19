@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Text;
 using System.Globalization;
 using System.Linq;
@@ -827,7 +828,7 @@ namespace ThreeSM.EnduranceConnector
                     Events = ToDtos(_events),
                     Laps = ToDtos(_laps)
                 };
-                var bytes = Utf8.GetBytes(MeasurementJson.Serialize(file));
+                var bytes = EncodeSnapshot(file);
                 if (bytes.Length > _limits.MaxStoredBytes)
                 {
                     LastPersistenceError = "outbox_too_large";
@@ -868,6 +869,27 @@ namespace ThreeSM.EnduranceConnector
                 _published = bytes;
             }
             finally { try { File.Delete(temporary); } catch (Exception) { } }
+        }
+
+        private static byte[] EncodeSnapshot(OutboxFileDto file)
+        {
+            // The same DataContract writer already emits UTF8. Keep the exact
+            // length copy for _published, without a UTF16 round trip. This hint
+            // is not a quota; check actual bytes before acquiring the writer.
+            long capacity = 384;
+            foreach (var entry in file.Events) capacity += EntryCapacityHint(entry);
+            foreach (var entry in file.Laps) capacity += EntryCapacityHint(entry);
+            using (var stream = new MemoryStream((int)Math.Min(capacity, 64 * 1024)))
+            {
+                new DataContractJsonSerializer(typeof(OutboxFileDto)).WriteObject(stream, file);
+                return stream.ToArray();
+            }
+        }
+
+        private static long EntryCapacityHint(OutboxEntryDto entry)
+        {
+            var length = entry.Row == null ? 0 : entry.Row.Length;
+            return 256L + length + length / 4;
         }
 
         private static OutboxEntryDto[] ToDtos(List<OutboxEntry> entries)
