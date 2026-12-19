@@ -10,6 +10,7 @@ namespace ThreeSM.EnduranceConnector
     // racing data, permission, no caution, incident, tow or missing channels.
     internal struct PitGateTick
     {
+        public DateTime Utc { get; set; }
         public string Epoch { get; set; }
         public string Driver { get; set; }
         public string Car { get; set; }
@@ -26,11 +27,25 @@ namespace ThreeSM.EnduranceConnector
         public PitGateService Service { get; set; } // classification on falling edge, not inferred from requests
     }
 
+    internal readonly struct PitGatePoint
+    {
+        internal readonly DateTime Utc;
+        internal readonly double Seconds, Pct;
+        internal PitGatePoint(PitGateTick tick) { Utc = tick.Utc; Seconds = tick.Seconds; Pct = tick.Pct; }
+    }
+
+    internal readonly struct PitGateBracket
+    {
+        internal readonly PitGatePoint Lo, Hi;
+        internal PitGateBracket(PitGateTick lo, PitGateTick hi) { Lo = new PitGatePoint(lo); Hi = new PitGatePoint(hi); }
+    }
+
     // Local supplement only. The original exit event remains authoritative even
     // when B never arrives. Never send this as another visit or as lane/stretch.
     internal sealed class PitGateResult
     {
         public Guid VisitUid;
+        public PitGateBracket A, B;
         public PitGateService Service;
         public string GateVersion => "trace-grid-1";
         public bool Provisional => true; // repeated agreement is not a map
@@ -49,6 +64,7 @@ namespace ThreeSM.EnduranceConnector
         private struct Crossing
         {
             public int Index, Run, Edges;
+            public PitGateBracket Bracket;
             public bool Normal;
             public double Time, Width, KnownAt;
         }
@@ -64,6 +80,7 @@ namespace ThreeSM.EnduranceConnector
         private double anchorEntry, anchorExit;
         private Guid uid;
         private PitGateService service;
+        internal bool Open => open;
 
         public void Reset()
         {
@@ -92,7 +109,7 @@ namespace ThreeSM.EnduranceConnector
 
         private static bool Accept(PitGateTick t)
         {
-            return t.Valid && t.Sequence >= 0 && t.Seconds >= 0 && t.Seconds < 1e8 && t.Pct >= 0 && t.Pct < 1
+            return t.Valid && t.Utc.Kind == DateTimeKind.Utc && t.Sequence >= 0 && t.Seconds >= 0 && t.Seconds <= 2147483 && t.Pct >= 0 && t.Pct < 1
                 && t.CompletedLaps >= 0 && t.CompletedLaps < 1000000 && !string.IsNullOrWhiteSpace(t.Epoch)
                 && !string.IsNullOrWhiteSpace(t.Driver) && !string.IsNullOrWhiteSpace(t.Car)
                 && !string.IsNullOrWhiteSpace(t.Layout) && !string.IsNullOrWhiteSpace(t.Conditions);
@@ -116,6 +133,9 @@ namespace ThreeSM.EnduranceConnector
                 return null;
             }
             double dt = t.Seconds - previous.Seconds;
+            if (t.Sequence == previous.Sequence && dt == 0 && t.Pct == previous.Pct && t.OnPitRoad == previous.OnPitRoad
+                && t.CompletedLaps == previous.CompletedLaps && t.Clean == previous.Clean && t.Utc >= previous.Utc
+                && t.Utc - previous.Utc <= TimeSpan.FromSeconds(1)) return null;
             bool wrap = previous.Pct > .95 && t.Pct < .05;
             if (wrap) lap++;
             double next = lap + t.Pct;
@@ -125,6 +145,7 @@ namespace ThreeSM.EnduranceConnector
             else if (t.CompletedLaps == lap - 1 && (wrap || pendingTicks > 0)) pendingTicks++;
             else pendingTicks = 3;
             if (pendingTicks > 2 || t.Sequence <= previous.Sequence || dt <= 0 || dt > .25
+                || t.Utc.Ticks / 10 <= previous.Utc.Ticks / 10 || t.Utc - previous.Utc > TimeSpan.FromSeconds(1)
                 || next < position || next - position > .02 || (open && t.Seconds - entryTime > 320))
             {
                 Reset();
@@ -137,6 +158,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 trace[i % trace.Length] = new Crossing {
                     Index = i, Run = run, Edges = edges, Width = dt,
+                    Bracket = new PitGateBracket(previous, t),
                     Normal = !edge && !t.OnPitRoad && t.Clean && previous.Clean,
                     Time = previous.Seconds + dt * ((i / (double)Grid - position) / (next - position))
                 };
@@ -194,12 +216,22 @@ namespace ThreeSM.EnduranceConnector
             return a >= 0 && a < entryLo * Grid && exitHi * Grid < b && b - a < Grid;
         }
 
+        private static bool Brackets(Crossing crossing)
+        {
+            double lo = crossing.Bracket.Lo.Pct, hi = crossing.Bracket.Hi.Pct;
+            double gate = crossing.Index % Grid / (double)Grid;
+            if (hi < lo) hi += 1;
+            if (gate < lo) gate += 1;
+            return lo < gate && gate <= hi && hi - lo <= .02 + 1e-12;
+        }
+
         private PitGateResult Complete()
         {
             var first = trace[a % trace.Length];
             var last = trace[b % trace.Length];
             if (first.Index != a || last.Index != b || first.Width <= 0 || first.Time >= entryTime
-                || last.Time <= exitTime || last.Edges - first.Edges != 2) return null;
+                || last.Time <= exitTime || last.Edges - first.Edges != 2 || last.Time - first.Time > 600
+                || !Brackets(first) || !Brackets(last)) return null;
             if (!frozen)
             {
                 anchorEntry = (entryLo + entryHi) / 2;
@@ -207,6 +239,7 @@ namespace ThreeSM.EnduranceConnector
                 frozen = true;
             }
             var result = new PitGateResult {
+                A = first.Bracket, B = last.Bracket,
                 VisitUid = uid, Service = service, APct = a % Grid / (double)Grid, BPct = b % Grid / (double)Grid,
                 GrossSeconds = exitTime - entryTime, PitSegmentSeconds = last.Time - first.Time,
                 ABracketSeconds = first.Width, BBracketSeconds = last.Width, ErrorBudgetSeconds = first.Width + last.Width
@@ -220,7 +253,8 @@ namespace ThreeSM.EnduranceConnector
                 var right = trace[end % trace.Length];
                 if (left.Index != start || right.Index != end || !left.Normal || !right.Normal || left.Run != right.Run || left.KnownAt <= 0
                     || right.KnownAt <= 0 || left.KnownAt >= first.Time || right.KnownAt >= first.Time
-                    || right.Time >= first.Time || right.Time <= left.Time) continue;
+                    || right.Time >= first.Time || right.Time <= left.Time || right.Time - left.Time > 600
+                    || !Brackets(left) || !Brackets(right)) continue;
                 references.Add(right.Time - left.Time);
                 uncertainty = Math.Max(uncertainty, left.Width + right.Width);
             }

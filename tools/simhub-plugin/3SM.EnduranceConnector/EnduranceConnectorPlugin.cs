@@ -75,6 +75,10 @@ namespace ThreeSM.EnduranceConnector
         private long _visitRequest, _visitEpoch, _visitRequestGeneration;
         private string _visitVersion;
         private string _visitSegment;
+        private TelemetrySample _visitSample;
+        private PitGateSdk _visitSdk;
+        private long? _gateEpoch;
+        internal Action<PitVisitSupplement> VisitSupplement { get; set; }
         private readonly PitwallWire _pitwallWire = new PitwallWire();
         private readonly SectorProgressMonitor _sectorProgress = new SectorProgressMonitor();
         private long _lastSectorLayoutProbeMs = -3000;
@@ -804,6 +808,9 @@ namespace ThreeSM.EnduranceConnector
                 // gemeten wordt hangt niet van IsPaired of _sendBusy af; dat was precies de
                 // fout waardoor de bandentracker pas na de poorten werd bijgewerkt.
                 _visitSegment = null;
+                _visitSample = null;
+                _visitSdk = null;
+                lock (_visitGate) _gateEpoch = isInCar && _visitDelivery?.PolicyUpdatedAt != null ? (long?)_visitEpoch : null;
                 ObserveMeasurements(pluginManager, data, running, isInCar);
                 ObservePace(pluginManager, data, running && isInCar);
                 // Vlaggen elke tick oplossen/publiceren (los van het verzendinterval),
@@ -945,6 +952,7 @@ namespace ThreeSM.EnduranceConnector
                 Status = "Capturefout · " + error.Message;
                 SimHub.Logging.Current.Warn("3SM Endurance capturefout: " + error);
             }
+            finally { _visitSample = null; _visitSdk = null; _gateEpoch = null; }
         }
 
         public void End(PluginManager pluginManager)
@@ -962,6 +970,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 _visitRequest++;
                 _visitBinding = null;
+                _pitVisits.InterruptGates();
                 editing = _visitEdits != 0;
                 if (!editing) CloseVisits();
             }
@@ -1097,7 +1106,7 @@ namespace ThreeSM.EnduranceConnector
             if (_measurementPipeline == null) return;
             if (!running || !isInCar || data.NewData == null)
             {
-                _measurementPipeline.Sampler.InterruptLine();
+                _measurementPipeline.Observe(null);
                 return;
             }
             try
@@ -1106,14 +1115,17 @@ namespace ThreeSM.EnduranceConnector
                 if (_observationHost != null) _observationHost.Observe(() => observed = BuildMeasurementSample(manager, data));
                 // End retains the last segment for diagnostics. Require this tick's assignment.
                 if (observed != null && observed.SegmentId == _measurementPipeline.SegmentId)
+                {
                     _visitSegment = _measurementPipeline.SegmentId;
+                    _visitSample = observed;
+                }
                 ReportObservationCaptureStatus();
             }
             catch (Exception error)
             {
                 // Eén onleesbaar kanaal mag de tick niet kosten: dit monster valt weg, de
                 // rest van de plugin merkt er niets van.
-                _measurementPipeline.Sampler.InterruptLine();
+                _measurementPipeline.Observe(null);
                 SimHub.Logging.Current.Warn("3SM meetlaag: monster overgeslagen: " + error.Message);
             }
         }
@@ -1216,6 +1228,11 @@ namespace ThreeSM.EnduranceConnector
                 Wear = Settings.TyreTelemetryEnabled ? _tyreTracker.MeasurementWear() : null,
             };
             IrSdkImage.PopulateResetEvidence(sample, sdk);
+            if (_gateEpoch.HasValue)
+            {
+                try { _visitSdk = PitGateSdk.Read(sdk); }
+                catch (Exception) { _visitSdk = null; }
+            }
             if (_observationHost != null) _observationHost.BindSample(sample, new ObservationLapContext(
                 FirstNonEmpty(snapshot.CarId, GetNullableString(manager, Settings.CarIdProperty)),
                 TrackIdentityReader.Read(snapshot),
@@ -1775,6 +1792,7 @@ namespace ThreeSM.EnduranceConnector
                     {
                         _visitRequest++;
                         _visitEpoch++;
+                        _pitVisits.InterruptGates();
                         _visitBinding = null;
                         _visitInitialized = false;
                         _visitOptedOut = PurgeRevokedVisits();
@@ -1801,6 +1819,7 @@ namespace ThreeSM.EnduranceConnector
                     _visitHadGrant = false;
                     _visitRequest++;
                     _visitEpoch++;
+                    _pitVisits.InterruptGates();
                 }
                 catch (Exception) { SuspendVisits(); }
             }
@@ -1835,6 +1854,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 _visitRequest++;
                 _visitEpoch++;
+                _pitVisits.InterruptGates();
                 _visitBinding = null;
                 _visitInitialized = false;
                 try { _visitDelivery?.UpdateAuthority(revokedBinding, false, null, null); _visitInitialized = true; }
@@ -1879,7 +1899,10 @@ namespace ThreeSM.EnduranceConnector
                         status == 202 ? (long?)_visitRequestGeneration : null, _visitVersion);
                     var after = _visitDelivery.PolicyUpdatedAt;
                     if (_visitHadGrant && (before == null || before != after || version != _visitDelivery.PolicyVersion))
+                    {
                         _visitEpoch++;
+                        _pitVisits.InterruptGates();
+                    }
                     _visitHadGrant = after != null;
                 }
                 catch (Exception) { SuspendVisits(); }
@@ -1945,24 +1968,44 @@ namespace ThreeSM.EnduranceConnector
                 }
                 tick.InPitStall = raw.StopFlag("PlayerCarInPitStall");
                 tick.FuelLitres = CaptureValueRules.FuelLitres(RawChannelReader.CaptureNumber(GetRaw(manager, Settings.FuelProperty)));
-                var body = _pitVisits.ObserveTick(_sessionId, ReadPitIdentity(manager, snapshot, player?.Id, player?.Name), session, raw,
-                    GetNullableDouble(manager, Settings.SpeedProperty, false), player == null ? null : PaceBool(player, "LapValid"),
-                    _pitRaceFlags, NonNegativeOrNull(GetNullableInt(manager, Settings.IncidentsProperty)),
-                    GetNullableSeconds(manager, Settings.LastLapTimeProperty), player?.Name, tick);
-                if (body == null) return;
+                var identity = ReadPitIdentity(manager, snapshot, player?.Id, player?.Name);
+                var speed = GetNullableDouble(manager, Settings.SpeedProperty, false);
+                var valid = player == null ? null : PaceBool(player, "LapValid");
+                var incidents = NonNegativeOrNull(GetNullableInt(manager, Settings.IncidentsProperty));
+                var lastLap = GetNullableSeconds(manager, Settings.LastLapTimeProperty);
+                try { if (player == null || snapshot.Opponents.Count(o => o != null && o.IsPlayer) != 1) _visitSample = null; }
+                catch (Exception) { _visitSample = null; }
                 lock (_visitGate)
                 {
                     var bindingKey = tick.Binding;
-                    if (bindingKey != _visitBinding || tick.AuthorityEpoch != _visitEpoch || Volatile.Read(ref _ending) != 0
-                        || Volatile.Read(ref _pairingBusy) != 0 || UpdateRequired || !Settings.ObservationOptIn) return;
-                    try
+                    bool Current() => bindingKey == _visitBinding && tick.AuthorityEpoch == _visitEpoch && Volatile.Read(ref _ending) == 0
+                        && Volatile.Read(ref _pairingBusy) == 0 && !UpdateRequired && Settings.ObservationOptIn && Settings.UseCentralRelay
+                        && tick.VisitConsent == _wearLaunch.VisitConsent && tick.PolicyTime == _visitDelivery?.PolicyUpdatedAt
+                        && tick.PolicyVersion == (_visitDelivery?.PolicyVersion ?? 0);
+                    if (!Current()) { _pitVisits.Interrupt(); return; }
+                    var capture = new PitVisitCapture(_visitSample, _gateEpoch == _visitEpoch ? _visitSdk : null, body =>
                     {
-                        if (!_visitDelivery.Enqueue(bindingKey, body)) SimHub.Logging.Current.Warn("3SM pit visits: not queued");
-                    }
-                    catch (Exception) { SimHub.Logging.Current.Warn("3SM pit visits: journal unavailable"); }
+                        try
+                        {
+                            if (Current() && _visitDelivery.Enqueue(bindingKey, body)) return true;
+                            SimHub.Logging.Current.Warn("3SM pit visits: not queued");
+                        }
+                        catch (Exception) { SimHub.Logging.Current.Warn("3SM pit visits: journal unavailable"); }
+                        return false;
+                    });
+                    _pitVisits.ObserveTick(_sessionId, identity, session, raw, speed, valid, _pitRaceFlags, incidents, lastLap, player?.Name, tick, capture);
+                    // Synchronous local handoff only. Any future journal needs its own fresh grant.
+                    if (capture.Stop != null && Current()) OfferSupplement(capture.Stop);
+                    if (capture.Gate != null && Current()) OfferSupplement(capture.Gate);
                 }
             }
             catch { _pitVisits.Interrupt(); }
+        }
+
+        private void OfferSupplement(PitVisitSupplement supplement)
+        {
+            try { VisitSupplement?.Invoke(supplement); }
+            catch (Exception) { SimHub.Logging.Current.Warn("3SM pit visits: supplement unavailable"); }
         }
 
         internal TelemetryEnvelopeV3 CaptureV3(PluginManager manager, GameData data, bool isInCar, out DiagnosticsObservation diagnosticObservation)

@@ -39,6 +39,7 @@ internal static class PitGateTrackerTests
                 bool lag = pit && wrap && completed > lap && (fault == "stuck" || (fault == "lag" && completed != lastPositionLap));
                 lastPositionLap = completed;
                 var tick = new PitGateTick {
+                    Utc = DateTime.UnixEpoch.AddSeconds(time),
                     Epoch = pit && i >= 300 && fault == "split" ? "other" : "race-binding-segment",
                     Driver = "d", Car = "c", Layout = "layout-forward-origin", Conditions = fault == "rain" && pit ? "wet" : "dry",
                     Sequence = ++sequence, Seconds = time, CompletedLaps = completed - (lag ? 1 : 0), Pct = p - Math.Floor(p),
