@@ -1,4 +1,6 @@
 import { useEffect, useId, useState } from "react";
+import * as Select from "@radix-ui/react-select";
+import { ChevronDown } from "lucide-react";
 import { onlineManager, useQuery } from "@tanstack/react-query";
 import { ApiReliability } from "./ApiReliability";
 import { useLanguage } from "@/i18n/useLanguage";
@@ -21,6 +23,7 @@ export default function IntelligenceDashboard() {
   const nl = language === "nl";
   // Each protected mount gets its own request, never another viewer's cached result.
   const mount = useId();
+  const labelId = useId();
   const [diagnostics, setDiagnostics] = useState(false);
   const [context, setContext] = useState("");
   // A reconnect must not re-expose the last snapshot before access is checked again.
@@ -62,14 +65,27 @@ export default function IntelligenceDashboard() {
     {failed && <p role="alert">{nl ? "Controleer je verbinding en toegang." : "Check your connection and access."}</p>}
     {diagnostics ? <Diagnostics rows={rows} pit={data?.pit ?? []} generatedAt={generatedAt ?? null} />
       : comparisons.length > 0 && <>
-        <label className="block max-w-lg">{nl ? "Vergelijk voorspelfouten bij bandenslijtage" : "Compare tyre wear prediction errors"}
-          <select className={select} value={selected ? context : ""} onChange={event => setContext(event.target.value)}>
-            <option value="">{nl ? "Kies auto, circuit en sessie" : "Choose car, track and session"}</option>
-            {comparisons.map(row => <option key={contextKey(row)} value={contextKey(row)}>
-              {row.car} · {nl ? "Circuit" : "Track"} {row.trackId} · {kinds[row.kind][language]}
-            </option>)}
-          </select>
-        </label>
+        <div className="max-w-lg">
+          <label htmlFor={labelId}>{nl ? "Vergelijk voorspelfouten bij bandenslijtage" : "Compare tyre wear prediction errors"}</label>
+          <Select.Root value={selected ? context : "none"} onValueChange={setContext}>
+            <Select.Trigger id={labelId} className="mt-1 flex w-full items-center justify-between gap-2 rounded-lg border border-white/20 bg-[#10131b] p-2 text-left text-white focus-visible:ring-2">
+              <Select.Value />
+              <Select.Icon asChild><ChevronDown className="size-4 shrink-0" /></Select.Icon>
+            </Select.Trigger>
+            <Select.Portal>
+              <Select.Content data-no-translate lang={language} position="popper" sideOffset={4}
+                className="z-50 max-h-[var(--radix-select-content-available-height)] w-[var(--radix-select-trigger-width)] rounded-lg border border-white/20 bg-[#10131b] text-sm text-white [overflow-wrap:anywhere]">
+                <Select.Viewport>
+                  <ContextOption value="none">{nl ? "Kies auto, circuit en sessie" : "Choose car, track and session"}</ContextOption>
+                  {comparisons.map(row => <ContextOption key={contextKey(row)} value={contextKey(row)}>
+                    {row.car} <span className="inline-block">· {nl ? "Circuit" : "Track"} {row.trackId}</span>{" "}
+                    <span className="inline-block">· {kinds[row.kind][language]}</span>
+                  </ContextOption>)}
+                </Select.Viewport>
+              </Select.Content>
+            </Select.Portal>
+          </Select.Root>
+        </div>
         {selected && <article className={`${panel} max-w-lg`}>
           <h2 className="font-semibold text-white">{nl ? "Gemiddelde absolute fout (procentpunt per ronde)" : "Mean absolute error (percentage points per lap)"}</h2>
           <dl className="grid grid-cols-2 gap-3">
@@ -79,6 +95,12 @@ export default function IntelligenceDashboard() {
         </article>}
       </>}
   </section>;
+}
+
+function ContextOption({ value, children }: { value: string; children: React.ReactNode }) {
+  return <Select.Item value={value} className="cursor-pointer p-2 outline-none data-[state=checked]:text-orange-300 data-[highlighted]:bg-white/15">
+    <Select.ItemText>{children}</Select.ItemText>
+  </Select.Item>;
 }
 
 function contextKey(row: Snapshot["rows"][number]) {
