@@ -99,6 +99,60 @@ test('no false pair when successive returns change the reported minimum twice on
   assert.deepEqual(state(b).targets,[]);
 });
 
+function road(time, closed) {
+  const b=block();
+  b.frames[2].confirmation=time && {answer:'fuel',time};
+  for (const [at,lap,remaining] of [[18000,7,90],[24000,11,86]].slice(0,closed?2:1)) {
+    b.frames.push({...b.frames.at(-1),seq:b.frames.length+1,at,received:at+100,measured:at,
+      lap,wear:[remaining,90,90,90],zones:undefined});
+  }
+  if (closed) for (const lap of [9,10,11]) {
+    const started=19000+(lap-9)*1000;
+    b.laps.push({lap,clean:true,started,ended:started+900,received:started+950});
+  }
+  evidence(b.frames);
+  return b;
+}
+
+test('dependent road starts require confirmation at start, not at worker execution',()=>{
+  const history=['c','d','e'].map(id=>({...block(),session:id.repeat(64),current:false}));
+  for (const [time,expected] of [[null,0],[17000,1],[19000,0]]) {
+    const db=new DatabaseSync(':memory:');
+    const snapshot=(closed,now)=>apply(db,[...history,road(time,closed),{completeAt:now}]
+      .map(row=>JSON.stringify(row)).join('\n'),now);
+    try {
+      assert.equal(snapshot(false,20000).issued,expected);
+      assert.equal(snapshot(true,25000).scored,expected);
+    } finally {db.close();}
+  }
+});
+
+test('late proof gates every dependent anchor until an independent epoch',()=>{
+  const b=road(26000,true);
+  const {samples,targets}=state(b);
+  assert.deepEqual(samples.map(s=>[s.start,s.availableAt,s.trainOnly]),[[11000,26000,false],[18000,26000,true]]);
+  assert.deepEqual(targets,[]);
+  for (const f of b.frames.slice(-2)) f.evidence.epoch='c'.repeat(32);
+  assert.deepEqual(state(b).targets.map(t=>t.start),[24000]);
+});
+
+test('non-minimum update preserves only a later complete end label, not a pair',()=>{
+  for (const knownStart of [false,true]) {
+    const b=block();
+    for (const [i,f] of b.frames.entries()) {
+      if (i===0 && knownStart) continue;
+      if (i<4) f.zones[0]=[98,98.31,i===3?98.42:98.57];
+      f.wear[0]=Math.min(...f.zones[0]);
+    }
+    evidence(b.frames);
+    const {samples,stats}=state(b);
+    assert.deepEqual([stats.evidence[0].candidates,stats.evidence[0].endLabels,samples],[1,1,[]]);
+    for (const f of b.frames.slice(4)) f.zones[0][2]=98.42;
+    evidence(b.frames);
+    assert.equal(state(b).stats.evidence[0].endLabels,0);
+  }
+});
+
 test('late drop after unknown service never becomes a road start',()=>{
   const b=block();
   b.frames[2].confirmation=null;
