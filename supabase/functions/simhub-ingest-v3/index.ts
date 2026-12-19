@@ -26,6 +26,7 @@ import {
   afterObservationProbe,
   initialObservationCapability,
   observationCaptureMode,
+  probeLineV1,
   probeObservationV1,
   shouldProbeObservation,
 } from "./observationCapability.ts";
@@ -85,6 +86,7 @@ const TYRE_SHADOW_SESSIONS_V2 = Deno.env.get("TYRE_SHADOW_SESSIONS_V2") === "tru
 let observationCapability = initialObservationCapability();
 
 const PIT_VISITS_ENABLED = Deno.env.get("SIMHUB_PIT_VISITS_V1_ENABLED") === "true";
+const LINE_V1_ENABLED = Deno.env.get("SIMHUB_LINE_V1_ENABLED") === "true";
 
 const clientAddress = (request: Request): string => (
   request.headers.get("cf-connecting-ip")
@@ -287,6 +289,12 @@ Deno.serve(async (request) => {
         (fn, args) => service.rpc(fn, args),
       );
       // Overlap the optional grant with history work. No cache across requests.
+      const pendingUpgrade = pendingPolicy.then(policy => observationUpgradeMetadata(observationMode, policy,
+        Deno.env.get("SIMHUB_OBSERVATION_V2_DEPLOYED") === "true", context.deviceId, context.ownerUserId));
+      const pendingLine = LINE_V1_ENABLED && pendingUpgrade.then(metadata =>
+        observationCapability.available && Array.isArray(metadata.observationSchemas) &&
+        metadata.observationSchemas.includes(2) &&
+        probeLineV1(signal => service.rpc("simhub_line_v1_ready", {}).abortSignal(signal)));
       const pendingVisit = PIT_VISITS_ENABLED && observationMode === "on" && observationCapability.available
         ? pendingPolicy.then(policy => pitVisitCapability(policy, context.deviceId, context.ownerUserId,
           signal => service.rpc("simhub_pit_visit_grant_v1", { p_token_hash: tokenHash }).abortSignal(signal)))
@@ -427,20 +435,22 @@ Deno.serve(async (request) => {
       // ongewijzigd (fail-closed).
       const policy = await pendingPolicy;
       const pitVisitsV1 = pendingVisit && await pendingVisit;
+      const upgrade = await pendingUpgrade;
+      const lineV1 = await pendingLine;
 
       return jsonResponse(request, {
         accepted: true,
         receivedAt: row.received_at,
         measurements,
         aggregates: aggregateStatus,
+        ...(lineV1 && observationCapability.available ? { lineV1: true } : {}),
         observation: {
           enabled: OBSERVATION_V1_ENABLED,
           mode: observationMode,
           available: observationCapability.available,
           ...(policy ? { policy } : {}),
           ...(pitVisitsV1 && observationCapability.available ? { pitVisitsV1 } : {}),
-          ...observationUpgradeMetadata(observationMode, policy,
-            Deno.env.get("SIMHUB_OBSERVATION_V2_DEPLOYED") === "true", context.deviceId, context.ownerUserId),
+          ...upgrade,
         },
       }, 202);
     }
