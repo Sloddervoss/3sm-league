@@ -65,7 +65,12 @@ internal static class LineWireTests
         long clock = 0;
         var cache = new ObservationReadinessCache(() => clock);
         var id = new ObservationProducerIdentity("synthetic", new ObservationPairingBinding(Device, Owner, 1, true));
-        var now = Start.AddMinutes(12);
+        // Optional isolated replay: keep the complete run inside the server's receipt window.
+        bool chain = Environment.GetEnvironmentVariable("LINE_V1_CHAIN") == mode;
+        var limits = new MeasurementLimits { MaxFrameBodyBytes = 24000 };
+        if (chain && Environment.GetEnvironmentVariable("LINE_V1_BATCH") != "1") limits.MaxLapsPerFrame = 1;
+        var now = chain ? DateTime.UtcNow : Start.AddMinutes(12);
+        var rideStart = chain ? now.AddSeconds(-361) : Start;
         MeasurementOutbox box = null;
         ObservationProducerHost Open()
         {
@@ -73,7 +78,7 @@ internal static class LineWireTests
             return new ObservationProducerHost(box, new MeasurementIdFactory(), id, () => optIn, () => false,
                 fence => new ObservationLedgerStore(path, fence),
                 new ObservationReadinessTransportObserver(new HttpObservationSendTransport(client, 16384), cache),
-                () => ConnectorCapabilities.Implemented().ToJson(), new MeasurementLimits { MaxFrameBodyBytes = 24000 }, () => now, null, cache);
+                () => ConnectorCapabilities.Implemented().ToJson(), limits, () => now, null, cache);
         }
         ObservationLedgerEntry[] Disk()
         {
@@ -83,7 +88,7 @@ internal static class LineWireTests
         }
         void Publish(string body, int status = 202) => cache.Publish(cache.BeginRequest(id), status, body);
         var type = mode == "practice" ? "Practice" : "Race";
-        int rounds = mode == "race" ? 6 : 3;
+        int rounds = mode == "race" && !chain ? 6 : 3;
         int rideId = 11 + Array.IndexOf(new[] { "race", "dry", "practice", "swap", "old", "legacy" }, mode);
         var session = "sim-sub" + rideId + "-s3";
         const int lapMs = 90000;
@@ -113,7 +118,7 @@ internal static class LineWireTests
                     var lap = 1 + ms / lapMs;
                     var sdk = LineMeasurementTests.Image(ms, lap, mode, lapMs);
                     bool swap = mode == "swap" && ms >= 225000;
-                    var s = new TelemetrySample { ObservedAtUtc = Start.AddMilliseconds(ms), SdkTick = sdk.TickCount,
+                    var s = new TelemetrySample { ObservedAtUtc = rideStart.AddMilliseconds(ms), SdkTick = sdk.TickCount,
                         SessionTimeSeconds = ms / 1000d, LapNumber = lap, CurrentDriverId = swap ? "driver-b" : "driver-a",
                         CurrentDriverName = swap ? "Driver B" : "Driver A", ObservedSessionId = session, OnPitRoad = false,
                         InPitStall = false, FuelLitres = mode == "dry" ? (double?)null : 60 - ms * 3d / lapMs,
@@ -177,6 +182,7 @@ internal static class LineWireTests
         using var restart = Open();
         int bypass = 0;
         var frame = V3PayloadFixtureTests.BuildMinimalFrame();
+        if (chain) frame.Source = new V3Source { ConnectorVersion = "0.7.6.12", SimHubVersion = "9.3.1" };
         frame.TransportSessionId = "simhub-" + rideId.ToString("x32");
         if (mode == "legacy") frame.Source = new V3Source { ConnectorVersion = "0.7.6.11" };
         frame.Identity.CurrentDriverId = mode == "swap" ? "driver-b" : "driver-a";
