@@ -34,7 +34,7 @@ const text = (v: unknown) =>
   v.length > 0 && !/[\p{Cc}\p{Cs}]/u.test(v);
 const range = (n: unknown, max: number): n is number =>
   typeof n === "number" && n >= 0 && n <= max;
-const scaled = (n: unknown, max: number, places: number): n is number =>
+export const scaled = (n: unknown, max: number, places: number): n is number =>
   range(n, max) && Number(n.toFixed(places)) === n;
 
 // Compare decimal coefficient and scale before and after the JSON number
@@ -51,7 +51,7 @@ function decimal(raw: string) {
 
 // JSON.parse checks grammar first. Scan valid tokens, not raw substrings:
 // braces in strings are inert and escaped keys compare by decoded value.
-function strictJson(raw: string): unknown {
+export function strictJson(raw: string): unknown {
   const value = JSON.parse(raw);
   const stack: Set<string>[] = [];
   let valid = true;
@@ -93,11 +93,7 @@ function boundary(v: unknown, entry: boolean): v is Boundary {
     scaled(v.lapDistancePct, 1, 5) && v.onPitRoad === entry;
 }
 
-// Throws only for invalid JSON. Retention and current authorization are
-// evaluated by the store transaction, never inferred from client metadata.
-export function parsePitVisit(raw: string, nowMs = Date.now()): Fields | null {
-  const v = strictJson(raw);
-  if (!exact(v, keys)) return null;
+export function validVisitContext(v: Fields) {
   const session = typeof v.observedSessionId === "string" &&
     /^sim-(?:sub|event|uid)([1-9]\d{0,9})-s(0|[1-9]\d{0,3})$/.exec(
       v.observedSessionId,
@@ -110,12 +106,22 @@ export function parsePitVisit(raw: string, nowMs = Date.now()): Fields | null {
     ) || v.revision !== 1 ||
     !matches(v.transportSessionId, /^simhub-[0-9a-f]{32}$/) ||
     !matches(v.segmentId, /^seg-[0-9a-f]{12}$/) ||
+    !matches(v.connectorVersion, versionPattern) ||
+    (v.policyVersion !== 1 && v.policyVersion !== 2) || !utc(v.policyUpdatedAt)
+  ) return false;
+  return true;
+}
+
+// Throws only for invalid JSON. Retention and current authorization are
+// evaluated by the store transaction, never inferred from client metadata.
+export function parsePitVisit(raw: string, nowMs = Date.now()): Fields | null {
+  const v = strictJson(raw);
+  if (!exact(v, keys) || !validVisitContext(v)) return null;
+  if (
     !text(v.currentDriverId) || !text(v.carId) ||
     (v.trackConfig !== null && !text(v.trackConfig)) ||
     !scaled(v.trackId, 2147483647, 0) || v.trackId === 0 ||
     !scaled(v.playerCarIdx, 127, 0) ||
-    !matches(v.connectorVersion, versionPattern) ||
-    (v.policyVersion !== 1 && v.policyVersion !== 2) ||
     !utc(v.policyUpdatedAt) || v.sessionType !== "Race" ||
     v.sessionState !== "racing" || v.isInCar !== true ||
     v.isStartSequence !== false || v.jumped !== false || v.skipped !== null

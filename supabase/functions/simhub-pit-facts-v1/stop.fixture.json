@@ -1,0 +1,20 @@
+{
+  "visitUid": "18a9a9ee-1b7c-4c7f-8d21-e97800cb72c1",
+  "revision": 1,
+  "kind": "stop",
+  "connectorVersion": "0.7.6.11",
+  "policyVersion": 1,
+  "policyUpdatedAt": "2026-10-30T00:00:00.123456Z",
+  "transportSessionId": "simhub-0123456789abcdef0123456789abcdef",
+  "observedSessionId": "sim-sub12345-s2",
+  "segmentId": "seg-0123456789ab",
+  "entryAt": "2026-10-31T09:14:10.000000Z",
+  "exitAt": "2026-10-31T09:15:00.000000Z",
+  "facts": {
+    "waitingSeconds": 1.125,
+    "stallStandingSeconds": 8.875,
+    "unknownStandingSeconds": 0,
+    "fuelBeforeLitres": 12.345,
+    "fuelAfterLitres": null
+  }
+}
