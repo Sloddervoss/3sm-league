@@ -96,6 +96,16 @@ async function exerciseOffline(page, route, cell) {
   await page.route('**/*', request => request.abort('internetdisconnected'));
   await page.context().setOffline(true);
   if (await page.evaluate(() => navigator.onLine)) throw Error('Browser still online');
+  // The spectator route must clear its frame and leave focus on a failed
+  // poll. Racing the next poll to click controls would test stale data.
+  if (route.id === 'share') {
+    await page.getByText('Verbinding verbroken', { exact: true }).waitFor({ timeout: 8000 });
+    if (await page.locator(route.marker + ', [data-pitwall-decision-band], ' + route.focusMarker).count())
+      throw Error('Shared telemetry or focus survived a failed poll');
+    await page.getByRole('button', { name: /opnieuw proberen|retry/i }).waitFor({ timeout: 4000 });
+    cell.offlineShareCleared = true;
+    return;
+  }
   const modes = page.locator('[aria-label="Pace-weergave"] button');
   if (await modes.count() !== 3) throw Error('Missing pace controls');
   cell.offlineModes = [];
