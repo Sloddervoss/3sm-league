@@ -20,7 +20,10 @@ function quiet() {
   expect(document.body).not.toHaveTextContent(/Loading|Groups|Visits|Scored|No |0.125|MAE|predictions|—/);
 }
 const select = () => screen.getByRole("combobox");
-const choose = (value: string) => fireEvent.change(select(), { target: { value } });
+function choose(name: string) {
+  fireEvent.keyDown(select(), { key: "Enter" });
+  fireEvent.keyDown(screen.getByRole("option", { name }), { key: "Enter" });
+}
 const refresh = () => fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
 const advance = (ms = 20) => act(() => vi.advanceTimersByTimeAsync(ms));
 
@@ -40,25 +43,25 @@ it("compares only a chosen scored context, never substitutes another after refre
   mount({ ...data, rows: [row, other] });
   await advance();
   quiet();
-  choose("GT 3:7:race");
+  choose("GT 3 · Track 7 · Race");
   expect(screen.getByText("0.125")).toBeVisible();
   expect(screen.getByText("0.25")).toBeVisible();
   expect(document.body).not.toHaveTextContent(/Visits|Scored|Blocks|Missing exit|Rejected/);
-  choose("GT 3:8:practice");
+  choose("GT 3 · Track 8 · Practice");
   expect(screen.getByText("0")).toBeVisible();
   expect(screen.queryByText("0.125")).toBeNull();
   rpc.mockResolvedValue({ data });
   refresh();
   await advance();
   quiet();
-  expect(select()).toHaveValue("");
+  expect(select()).toHaveTextContent("Choose car, track and session");
 });
 
 it("withdraws the comparison offline and until a successful retry", async () => {
   vi.useFakeTimers();
   mount(data);
   await advance();
-  choose("GT 3:7:race");
+  choose("GT 3 · Track 7 · Race");
   expect(screen.getByText("0.125")).toBeVisible();
   try {
     act(() => onlineManager.setOnline(false));
@@ -88,7 +91,7 @@ it("withdraws on expiry and restores only the same context after a new publicati
   vi.useFakeTimers();
   mount({ ...data, generatedAt: new Date(Date.now() - 899900).toISOString() });
   await advance();
-  choose("GT 3:7:race");
+  choose("GT 3 · Track 7 · Race");
   expect(screen.getByText("0.125")).toBeVisible();
   await advance(80);
   quiet();

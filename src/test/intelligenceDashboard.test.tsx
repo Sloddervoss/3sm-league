@@ -17,10 +17,32 @@ function mount(response: unknown) {
 }
 afterEach(() => { language = "en"; rpc.mockReset(); vi.useRealTimers(); });
 
+it.each(["nl", "en"])("shows the full chosen context once and allows clearing it (%s)", async locale => {
+  language = locale;
+  const car = "W".repeat(80);
+  mount({ ...data, rows: [{ ...row, car, trackId: 2147483647, kind: "offline testing" }] });
+  const box = await screen.findByRole("combobox", { name: locale === "nl" ? /Vergelijk/ : /Compare/ });
+  const prompt = locale === "nl" ? "Kies auto, circuit en sessie" : "Choose car, track and session";
+  const name = locale === "nl" ? `${car} · Circuit 2147483647 · Offline testen` : `${car} · Track 2147483647 · Offline testing`;
+  expect(box).toHaveTextContent(prompt);
+  choose(box, name);
+  expect(box).toHaveTextContent(name);
+  expect(screen.getAllByText(car)).toHaveLength(1);
+  expect(screen.getByRole("article")).toBeVisible();
+  choose(box, prompt);
+  expect(box).toHaveTextContent(prompt);
+  expect(screen.queryByRole("article")).toBeNull();
+});
+
+function choose(box: HTMLElement, name: string) {
+  fireEvent.keyDown(box, { key: "Enter" });
+  fireEvent.keyDown(screen.getByRole("option", { name }), { key: "Enter" });
+}
+
 it("uses only the aggregate RPC, filters evidence separately from scored comparisons", async () => {
   mount({ ...data, rows: [row, { ...row, car: "Test", kind: "practice", scored: 0, mae: null, baselineMae: null }] });
   expect(screen.queryByRole("status")).toBeNull();
-  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "GT 3:7:race" } });
+  choose(await screen.findByRole("combobox"), "GT 3 · Track 7 · Race");
   expect(await screen.findByText("0.125")).toBeVisible();
   expect(rpc.mock.calls).toEqual([["admin_intelligence_v1"]]);
   expect(screen.getByText("0.25")).toBeVisible();
@@ -38,7 +60,7 @@ it("uses only the aggregate RPC, filters evidence separately from scored compari
 it("shows Dutch labels, not backend messages, and removes previous results on failure", async () => {
   language = "nl";
   mount(data);
-  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "GT 3:7:race" } });
+  choose(await screen.findByRole("combobox"), "GT 3 · Circuit 7 · Race");
   expect(await screen.findByText("0,125")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Diagnostiek" }));
   expect(screen.getByText("Pituitgang ontbreekt")).toBeVisible();
@@ -53,7 +75,7 @@ it("expires the open report without requiring an interaction", async () => {
   vi.useFakeTimers();
   mount({ ...data, generatedAt: new Date(Date.now() - 899000).toISOString() });
   await act(() => vi.advanceTimersByTimeAsync(100));
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: "GT 3:7:race" } });
+  choose(screen.getByRole("combobox"), "GT 3 · Track 7 · Race");
   expect(screen.getByText("0.125")).toBeVisible();
   await act(() => vi.advanceTimersByTimeAsync(1000));
   expect(screen.queryByRole("combobox")).toBeNull();
