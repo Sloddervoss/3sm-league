@@ -340,9 +340,8 @@ afterEach(() => {
 });
 
 describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () => {
-  function race(id: string, owner = h.user.id) {
+  function race(id: string, owner = h.user.id, capturedAt = nowIso) {
     const detail = detailFor(id, id, owner);
-    const capturedAt = new Date().toISOString();
     const frame = { ...v3, capturedAt, identity: { ...v3.identity, currentDriverId: "123", carId: "77", trackId: 42, trackConfig: "" },
       session: { ...v3.session, sessionType: "Race", observedSessionId: "sim-sub123-s1" } };
     return { ...detail, telemetry: { ...detail.telemetry, captured_at: capturedAt, received_at: capturedAt, v3_normalized: frame } };
@@ -372,12 +371,13 @@ describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () =>
   it.each(["owner", "admin"])("%s: trekt pitresultaten in bij uitval en updateblokkade", async mode => {
     const personal = mode === "owner";
     const id = personal ? "device-owner" : "device-admin-a";
+    nowIso = new Date(Date.now() - 10).toISOString();
     const detail = race(id);
     h.ownerDetail = h.adminDetails[id] = detail;
     const view = personal ? renderPersonal() : await renderAdmin(/ADMIN-A/);
     const result = () => view.container.querySelector("[data-personal-pit-loss]");
-    const setHealth = async (game_connected: boolean) => {
-      h.ownerDetail = h.adminDetails[id] = { ...detail, health: { ...detail.health, game_connected } };
+    const setHealth = async (game_connected: boolean, frame = detail) => {
+      h.ownerDetail = h.adminDetails[id] = { ...frame, health: { ...frame.health, game_connected } };
       await act(async () => {
         await view.client.invalidateQueries({ queryKey: personal ? ["personal-pitwall", "detail"] : ["pitwall-test", "device"] });
       });
@@ -389,7 +389,12 @@ describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () =>
     expect(view.container.querySelector('[data-pit-duration]')).toBeNull();
     h.learned.mockResolvedValue({ source: "insufficient", samples: 0, lastLaneSeconds: 42 });
     await setHealth(true);
+    expect(result()).toBeNull();
+    expect(view.container.querySelector('[data-pit-duration]')).toBeNull();
+    const nextCapture = new Date(Date.parse(nowIso) + 1).toISOString();
+    await setHealth(true, race(id, h.user.id, nextCapture));
     await waitFor(() => expect(result()?.closest("figure")).toHaveTextContent(/^HistoriePitstraat42,0 s$/));
+    await waitForStop(view, "38.125");
     h.required = true;
     await act(async () => { await view.client.invalidateQueries({ queryKey: ["simhub", "updates"] }); });
     await waitFor(() => expect(result()).toBeNull());
