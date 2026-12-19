@@ -3,7 +3,7 @@ import { sourceInputFromV3, useSourceIdentity } from "@/features/endurance/pitwa
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { LanguageContext } from "@/i18n/languageContextCore";
 import { UpdateNotice } from "@/features/control-room/connectors/ConnectorUpdates";
-import { updatePaused, useOwnUpdates, type DeviceUpdate } from "@/features/control-room/connectors/updatePolicy";
+import { ingestDenied, updatePaused, useOwnUpdates, type DeviceUpdate } from "@/features/control-room/connectors/updatePolicy";
 import { Navigate, Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -367,6 +367,12 @@ export default function PersonalPitwallPage() {
   const live = Boolean(detail) && freshness.canDisplay;
   const canAdvise = live && freshness.canAdvise;
   const online = isHealthOnline(detail?.health?.received_at);
+  const health = detail?.health;
+  // owner_device_detail_v2 verifies the owner but omits the column in its projection.
+  const lossScope = canAdvise && online && health?.game_connected === true && health.telemetry_available === true &&
+    !detail.device.revoked_at && detail.device.device_status !== "revoked" && tele && tele.device_id === deviceId &&
+    !ingestDenied(health.diagnostic_code, health.client_last_ingest_http_status, health.received_at, tele.received_at)
+    ? pitLossScope(user?.id, tele.owner_user_id === undefined ? user?.id : tele.owner_user_id, v3, contextKey) : null;
 
   const eventId = ((detail?.endurance_event ?? {}) as Record<string, unknown>)["id"] as string | undefined;
   const teamId = ((detail?.endurance_team ?? {}) as Record<string, unknown>)["id"] as string | undefined;
@@ -683,9 +689,7 @@ export default function PersonalPitwallPage() {
                 tag="MIJN PITWALL"
                 pitDuration={<>
                   <PitDurationPanel deviceId={deviceId} enabled={live} load={readPersonalPitVisits} contextKey={contextKey} />
-                  {/* owner_device_detail_v2 controleert t.owner_user_id = auth.uid() en projecteert die kolom niet. */}
-                  <PersonalPitLoss scope={canAdvise && tele && tele.device_id === deviceId
-                    ? pitLossScope(user.id, tele.owner_user_id === undefined ? user.id : tele.owner_user_id, v3, contextKey) : null} />
+                  <PersonalPitLoss scope={lossScope} />
                 </>}
               />
             </>

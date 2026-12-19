@@ -27,6 +27,7 @@ const h = vi.hoisted(() => ({
   feeds: {} as Record<string, PersonalPitFeed | Promise<PersonalPitFeed> | { error: string }>,
   rpc: vi.fn(),
   learned: vi.fn(),
+  required: false,
 }));
 
 vi.mock("@/contexts/AuthContext", () => ({
@@ -245,7 +246,7 @@ const feedFor = (deviceId: string) => h.feeds[deviceId];
 const rpc = () => {
   h.rpc.mockImplementation(async (fn: string, args: Record<string, unknown> = {}) => {
     if (fn === "get_simhub_update_status") return { data: h.ownerDevice ? [{ device_id: h.ownerDevice.id,
-      installed: "0.7.6.5", minimum: null, recommended: null, required: false, available: false }] : [], error: null };
+      installed: "0.7.6.5", minimum: null, recommended: null, required: h.required, available: false }] : [], error: null };
     if (fn === "pitwall_pit_loss_learned_v2") return { data: await h.learned(args), error: null };
     if (fn === "pitwall_personal_pit_visits_v1") {
       const feed = feedFor(String(args.p_device_id));
@@ -254,7 +255,7 @@ const rpc = () => {
       }
       return { data: await feed, error: null };
     }
-    if (fn === "get_simhub_update_fleet") return { data: h.adminDevices.map(row => ({ device_id: row.device_id, installed: row.connector_version, minimum: null, recommended: null, required: false, available: false })), error: null };
+    if (fn === "get_simhub_update_fleet") return { data: h.adminDevices.map(row => ({ device_id: row.device_id, installed: row.connector_version, minimum: null, recommended: null, required: h.required, available: false })), error: null };
     if (fn === "get_simhub_fleet") return { data: h.adminDevices, error: null };
     if (fn === "get_simhub_device_details") {
       const id = String(args.p_device_id ?? "");
@@ -277,11 +278,12 @@ const rpc = () => {
 
 const renderWith = (node: React.ReactNode) => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>{node}</MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...view, client };
 };
 
 const renderPersonal = () => renderWith(<PersonalPitwallPage />);
@@ -315,6 +317,7 @@ const waitForStop = async (view: ReturnType<typeof render>, seconds: string) => 
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  h.required = false;
   h.ownerDevice = ownerDevice();
   h.ownerDetail = detailFor("device-owner", "MIJN-PC");
   h.adminDevices = [adminDevice("device-admin-a", "ADMIN-A"), adminDevice("device-admin-b", "ADMIN-B")];
@@ -339,16 +342,17 @@ afterEach(() => {
 describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () => {
   function race(id: string, owner = h.user.id) {
     const detail = detailFor(id, id, owner);
-    const frame = { ...v3, identity: { ...v3.identity, currentDriverId: "123", carId: "77", trackId: 42, trackConfig: "" },
+    const capturedAt = new Date().toISOString();
+    const frame = { ...v3, capturedAt, identity: { ...v3.identity, currentDriverId: "123", carId: "77", trackId: 42, trackConfig: "" },
       session: { ...v3.session, sessionType: "Race", observedSessionId: "sim-sub123-s1" } };
-    return { ...detail, telemetry: { ...detail.telemetry, v3_normalized: frame } };
+    return { ...detail, telemetry: { ...detail.telemetry, captured_at: capturedAt, received_at: capturedAt, v3_normalized: frame } };
   }
 
   it("gebruikt de eigenaarspoort van owner_device_detail_v2 zonder een owner-veld in de projectie", async () => {
     const detail = race("device-owner");
     h.ownerDetail = { ...detail, telemetry: { ...detail.telemetry, owner_user_id: undefined } };
     renderPersonal();
-    expect(await screen.findByText("33.0 s")).toBeVisible();
+    expect(await screen.findByText("33,0 s")).toBeVisible();
     expect(h.learned).toHaveBeenCalledWith({ p_car: "77", p_track_id: 42, p_driver: "123" });
   });
 
@@ -357,12 +361,36 @@ describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () =>
     const view = await renderAdmin(/ADMIN-A/);
     for (const classic of [false, true]) {
       if (classic) fireEvent.click(screen.getByRole("button", { name: /Klassiek/ }));
-      await waitFor(() => expect(screen.getByText("33.0 s")).toBeVisible());
+      await waitFor(() => expect(screen.getByText("33,0 s")).toBeVisible());
       const box = view.container.querySelector("[data-personal-pit-loss]");
-      expect(box).toHaveTextContent(/bruto.*51.0 s.*stilstand.*14.0 s.*netto.*33.0 s.*3 stops/i);
-      expect(box).not.toHaveTextContent("36.0 s");
+      expect(box).toHaveTextContent(/^Pitstraat51,0 sStilstand14,0 sNetto pitverlies≈ 33,0 s$/);
+      expect(box).not.toHaveTextContent("36,0 s");
     }
     expect(h.learned).toHaveBeenCalledWith({ p_car: "77", p_track_id: 42, p_driver: "123" });
+  });
+
+  it.each(["owner", "admin"])("%s: trekt pitresultaten in bij uitval en updateblokkade", async mode => {
+    const personal = mode === "owner";
+    const id = personal ? "device-owner" : "device-admin-a";
+    const detail = race(id);
+    h.ownerDetail = h.adminDetails[id] = detail;
+    const view = personal ? renderPersonal() : await renderAdmin(/ADMIN-A/);
+    const result = () => view.container.querySelector("[data-personal-pit-loss]");
+    const setHealth = async (game_connected: boolean) => {
+      h.ownerDetail = h.adminDetails[id] = { ...detail, health: { ...detail.health, game_connected } };
+      await act(async () => {
+        await view.client.invalidateQueries({ queryKey: personal ? ["personal-pitwall", "detail"] : ["pitwall-test", "device"] });
+      });
+    };
+    expect(await screen.findByText("33,0 s")).toBeVisible();
+    await setHealth(false);
+    await waitFor(() => expect(result()).toBeNull());
+    h.learned.mockResolvedValue({ source: "insufficient", samples: 0, lastLaneSeconds: 42 });
+    await setHealth(true);
+    await waitFor(() => expect(result()).toHaveTextContent(/^Pitstraat42,0 s$/));
+    h.required = true;
+    await act(async () => { await view.client.invalidateQueries({ queryKey: ["simhub", "updates"] }); });
+    await waitFor(() => expect(result()).toBeNull());
   });
 
   it("leest geen eigen historie bij een ander apparaataccount, ook niet als beheerder", async () => {

@@ -10,10 +10,12 @@ export function useLearnedPitLoss(scope: PitLossScope): LearnedPitLoss | null {
     queryFn: async ({ signal }) => {
       const started = Date.now();
       const result = await loadLearnedPitLoss(supabase, scope);
-      return signal.aborted || Date.now() - started >= refreshMs ? null : result;
+      const elapsed = Date.now() - started;
+      return signal.aborted || elapsed < 0 || elapsed >= refreshMs ? null : result;
     },
     refetchInterval: refreshMs,
     refetchOnMount: "always",
+    refetchOnReconnect: "always",
     staleTime: 2 * refreshMs,
     gcTime: 0,
     retry: false,

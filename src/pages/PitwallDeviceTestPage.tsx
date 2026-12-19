@@ -322,7 +322,8 @@ export default function PitwallDeviceTestPage() {
     </section>
   );
   const canAdvise = live && freshness.canAdvise;
-  const lossScope = canAdvise && tele && tele.device_id === deviceId && !detail?.device.revoked_at
+  const lossScope = canAdvise && online && detail?.health?.game_connected === true && detail.health.telemetry_available === true &&
+    tele && tele.device_id === deviceId
     ? pitLossScope(user?.id, tele.owner_user_id, v3, contextKey) : null;
   useLiveRowSizes(focus.shellRef, premium && detail ? contextKey : null, live, focusActive);
 
