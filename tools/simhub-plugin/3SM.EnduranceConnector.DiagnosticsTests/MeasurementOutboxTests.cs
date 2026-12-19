@@ -129,6 +129,18 @@ internal static class MeasurementOutboxTests
         var io = LegacyFixture.Open(path);
         Check("disk-write", io.Enqueue(unicode, out _), "committed before success");
         var original = File.ReadAllText(path);
+        var diskDto = MeasurementJson.Deserialize<OutboxFileDto>(original);
+        Check("disk-exact", File.ReadAllBytes(path).SequenceEqual(
+            System.Text.Encoding.UTF8.GetBytes(MeasurementJson.Serialize(diskDto))),
+            "canonical UTF8 snapshot without BOM");
+        var frozenEvent = unicode.ToJson();
+        unicode.SegmentId = "mutated";
+        io.Save();
+        var reopened = LegacyFixture.Open(path);
+        reopened.Load();
+        Check("disk-frozen", reopened.Due(T0, 1, 0).Events.Single().RowJson == frozenEvent
+            && File.ReadAllText(path) == original, "source mutations do not alter a subsequent snapshot");
+        unicode.SegmentId = "seg-test";
         var limit = new OutboxLimits { MaxStoredBytes = original.Length };
         var tight = LegacyFixture.Open(path + ".small", limit);
         Check("disk-utf8", new FileInfo(path).Length > limit.MaxStoredBytes && !tight.Enqueue(unicode, out var sizeError)

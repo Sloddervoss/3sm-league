@@ -191,6 +191,36 @@ internal static class MeasurementObservationLedgerTests
             && onDiskEntry["reason"] == null,
             "echte file bevat exact de eenmalige serializerbytes en de bevroren binding");
 
+        {
+            // Original DataContract snapshot is the disk oracle, not the new encoder.
+            var snapshotRows = new List<ObservationLedgerEntry>();
+            var dtos = new List<ObservationLedgerEntryDto>();
+            string Original() => MeasurementJson.Serialize(new ObservationLedgerSnapshotDto(1, T0,
+                new ObservationLedgerCountersDto(1, 2, 3), dtos));
+            string Snapshot() => ObservationLedgerSnapshotCodec.Serialize(snapshotRows, 1, 2, 3, T0);
+            var exactBytes = Original() == Snapshot();
+            foreach (var text in new[] { frozen, frozen, frozen, frozen, frozen, frozen, "\"\\/é\n\t\u2028🏁" })
+            {
+                var state = (ObservationLedgerState)(dtos.Count % 3);
+                var entry = new ObservationLedgerEntry(Uid(), 1, state, text,
+                    state == ObservationLedgerState.Pending ? null : ObservationLedgerReason.RowInvalid,
+                    Device, Owner, long.MaxValue, true, T0, dtos.Count, dtos.Count == 0 ? null : T0);
+                snapshotRows.Add(entry);
+                dtos.Add(new ObservationLedgerEntryDto(entry.Uid, 1, state, text, entry.ReasonCode,
+                    Device, Owner, long.MaxValue, true, T0, entry.Attempts, entry.NextAttemptUtc));
+                exactBytes &= Original() == Snapshot();
+            }
+            Check("OL-snapshot-exact", exactBytes, "empty, pending, deferred, quarantine, escapes and Unicode");
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var reference = Original();
+            var baseline = GC.GetAllocatedBytesForCurrentThread() - before;
+            before = GC.GetAllocatedBytesForCurrentThread();
+            var encoded = Snapshot();
+            var codecAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Check("OL-snapshot-allocation", reference == encoded && codecAllocated < baseline,
+                $"snapshot bytes allocated {codecAllocated} vs DataContract {baseline}");
+        }
+
         var idempotent = store.Capture(candidate);
         Check("OL02", idempotent.Status == ObservationLedgerCaptureStatus.AlreadyCaptured
             && store.EntryCount == 1 && store.ReservationCount == 0
@@ -217,6 +247,9 @@ internal static class MeasurementObservationLedgerTests
             && store.Capture(mutableCandidate).Captured
             && store.Find(mutableCandidate.Uid, 1).RowJson == mutableFrozen,
             "candidate is een defensieve freeze; een mutatie van de bronrij lekt niet door");
+
+        Check("OL-frozen-reopen", Store(dir).Find(mutableCandidate.Uid, 1).RowJson == mutableFrozen,
+            "frozen bytes survive reopening after source mutation");
 
         string diagnostic;
         var mismatch = ObservationLedgerCandidate.TryCreate(Row(Uid()), Binding(OtherDevice),

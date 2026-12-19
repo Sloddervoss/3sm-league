@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Text;
 
 namespace ThreeSM.EnduranceConnector
@@ -804,18 +806,28 @@ namespace ThreeSM.EnduranceConnector
         internal static string Serialize(IList<ObservationLedgerEntry> entries, int captureRefused,
             int quarantineTotal, int deliveredTotal, DateTime savedAtUtc)
         {
+            // Capacity hint only: frozen row text, escaping and entry metadata.
+            // Bound eager allocation; the store still checks the exact UTF8 length.
+            long capacity = 192;
             var dtos = new List<ObservationLedgerEntryDto>(entries.Count);
             for (var index = 0; index < entries.Count; index++)
             {
                 var entry = entries[index];
+                var length = entry.RowJson == null ? 0 : entry.RowJson.Length;
+                capacity += 512L + length + length / 4;
                 dtos.Add(new ObservationLedgerEntryDto(entry.Uid, entry.RecordRevision, entry.State,
                     entry.RowJson, entry.ReasonCode, entry.CaptureDeviceId, entry.CaptureOwnerUserId,
                     entry.PairingGeneration, entry.PairingGenerationKnown, entry.EnqueuedAtUtc,
                     entry.Attempts, entry.NextAttemptUtc));
             }
-            return MeasurementJson.Serialize(new ObservationLedgerSnapshotDto(
+            var snapshot = new ObservationLedgerSnapshotDto(
                 ObservationLedgerSnapshotDto.CurrentVersion, savedAtUtc,
-                new ObservationLedgerCountersDto(captureRefused, quarantineTotal, deliveredTotal), dtos));
+                new ObservationLedgerCountersDto(captureRefused, quarantineTotal, deliveredTotal), dtos);
+            using (var stream = new MemoryStream((int)Math.Min(capacity, 64 * 1024)))
+            {
+                new DataContractJsonSerializer(typeof(ObservationLedgerSnapshotDto)).WriteObject(stream, snapshot);
+                return Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
+            }
         }
     }
 
