@@ -2,6 +2,8 @@
 Linux, libseccomp, cached Deno dependencies, .NET 8 SDK. Never uses an existing cluster.
 Default: one lap per POST, draining between frames. --batch exercises the normal
 three-lap limit, all Race claim permutations, split leases and delayed materialization.
+--slow waits over ten seconds between first and last Race captures (also with --batch).
+--stale holds only the final serialized Race POST past the receipt window.
 """
 import ctypes as c
 import errno
@@ -110,16 +112,15 @@ def main(tmp):
         if batch == '1':
             cases.extend(('race', '1', order) for order in ('432', '423', '243', '234', '324', '342'))
             cases.extend(('race', '0', kind) for kind in ('backlog', 'mixed', 'late'))
+        if '--slow' in sys.argv or '--stale' in sys.argv:
+            if '--stale' in sys.argv and ('--slow' in sys.argv or batch == '1'):
+                raise ValueError('--stale is a separate single-lap test')
+            cases = [('race', batch, 'stale' if '--stale' in sys.argv else 'slow')]
         for mode, batch, scenario in cases:
             name = 'linechain_' + mode + scenario
             call(BIN/'createdb', '-T', DB, name)
-            fixtures = tmp/name
-            result = call('dotnet', dll, '--only-normal-observation', stdout=sp.PIPE,
-                          env=dict(os.environ, LINE_V1_FIXTURES=str(fixtures), LINE_V1_CHAIN=mode,
-                                   LINE_V1_BATCH=batch))
-            print(mode, result.stdout.splitlines()[-1], flush=True)
             call('deno', 'run', '--cached-only', '--deny-net', '--no-lock', '--allow-env', '--allow-read',
-                 '--allow-run=' + str(BIN/'psql') + ',deno', TESTS/'linechain/edge.ts', fixtures, mode, batch,
+                 '--allow-run=' + str(BIN/'psql') + ',deno,dotnet', TESTS/'linechain/edge.ts', dll, mode, batch,
                  scenario, env=dict(os.environ, PGDATABASE=name))
     finally:
         call(*ctl, '-m', 'fast', 'stop')

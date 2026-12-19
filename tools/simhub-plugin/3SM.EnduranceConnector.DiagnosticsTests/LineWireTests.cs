@@ -65,7 +65,7 @@ internal static class LineWireTests
         long clock = 0;
         var cache = new ObservationReadinessCache(() => clock);
         var id = new ObservationProducerIdentity("synthetic", new ObservationPairingBinding(Device, Owner, 1, true));
-        // Optional isolated replay: keep the complete run inside the server's receipt window.
+        // Freeze the ride once. Only the live envelope follows the wall clock.
         bool chain = Environment.GetEnvironmentVariable("LINE_V1_CHAIN") == mode;
         var limits = new MeasurementLimits { MaxFrameBodyBytes = 24000 };
         if (chain && Environment.GetEnvironmentVariable("LINE_V1_BATCH") != "1") limits.MaxLapsPerFrame = 1;
@@ -197,7 +197,12 @@ internal static class LineWireTests
         frame.Fuel = new V3Fuel { FuelLitres = mode == "dry" ? (double?)null : 60 - (rounds + 1) * 3 };
         frame.CapturedAt = now.ToString("o"); frame.Sequence = 0;
         var endpoint = new Uri("https://synthetic.invalid/ingest");
-        string Core() { frame.Sequence++; return V3PayloadFixtureTests.Serialize(frame); }
+        string Core()
+        {
+            frame.Sequence++;
+            if (chain) frame.CapturedAt = DateTime.UtcNow.ToString("o");
+            return V3PayloadFixtureTests.Serialize(frame);
+        }
         if (mode == "legacy")
         {
             var sender = new MeasurementSender(box, client, () => ConnectorCapabilities.Implemented().ToJson(), null);
@@ -216,13 +221,26 @@ internal static class LineWireTests
             Export();
             return;
         }
-        Task Send(Func<string,string> finalize = null) => restart.SendAsync(Core, endpoint, id, now, finalize,
-            () => { bypass++; return Task.CompletedTask; }, CancellationToken.None);
+        bool stream = false;
+        async Task Send(Func<string,string> finalize = null)
+        {
+            int before = receiver.Posts.Count;
+            await restart.SendAsync(Core, endpoint, id, now, finalize,
+                () => { bypass++; return Task.CompletedTask; }, CancellationToken.None);
+            // Wait outside the HTTP attempt, before building the next core.
+            if (stream && receiver.Posts.Count != before)
+            {
+                var post = receiver.Posts.Skip(before).Single();
+                Console.WriteLine("WIRE:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(post)));
+                if (Console.ReadLine() != "next") throw new EndOfStreamException("linechain stopped");
+            }
+        }
         Publish(Ready); optIn = false; await Send(); optIn = true;
         clock += ObservationReadinessCache.TtlMilliseconds; await Send();
         Publish(Ready.Replace("[1,2]", "[1]")); await Send();
         test(receiver.Posts.All(b => !b.Contains("\"observation\":")) && Disk().Select(e => e.RowJson).SequenceEqual(disk.Select(e => e.RowJson)), "opt-out TTL schema downgrade preserve bytes");
         receiver.Posts.Clear();
+        stream = chain && Environment.GetEnvironmentVariable("LINE_V1_STREAM") == "1";
         Publish(Ready);
         bool revoked = false;
         await Send(body => { revoked = true; Publish(Old); return body; });
