@@ -1,6 +1,7 @@
 // Executed by run.py. Replace Deno's listener and SDK fetch only, not the handler or serializer.
 import assert from "node:assert/strict";
-const [dir, mode, batch, scenario = ""] = Deno.args;
+const [dll, mode, batch, scenario = ""] = Deno.args;
+const stale = scenario === "stale", slow = scenario === "slow";
 const backlog = scenario === "backlog", late = scenario === "late";
 const mixed = scenario === "mixed";
 const delayed = late || mixed;
@@ -9,7 +10,7 @@ const decoder = new TextDecoder();
 const db = Deno.env.get("PGDATABASE");
 assert(
   ["race", "practice", "dry", "swap"].includes(mode) &&
-    /^(?:[234]{3}|backlog|mixed|late)?$/.test(scenario) &&
+    /^(?:[234]{3}|backlog|mixed|late|slow|stale)?$/.test(scenario) &&
     db === `linechain_${mode}${scenario}`,
 );
 assert(Deno.env.get("PGHOST")?.startsWith("/"));
@@ -126,15 +127,46 @@ function once() {
   ], [0, 0, 0, 0]);
   return stats;
 }
-const files = Array.from(Deno.readDirSync(dir)).map((f) => f.name).filter((n) =>
-  n.startsWith(mode + "-")
-).sort();
-assert.equal(files.length, batch === "1" ? 2 : 4);
+const frames = batch === "1" ? 2 : 4;
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+// Let one producer keep the original ledger and retry state. Do not release
+// its next send until the current POST and its worker cycles have completed.
+async function* posts() {
+  const child = new Deno.Command("dotnet", {
+    args: [dll, "--only-normal-observation"],
+    env: { LINE_V1_CHAIN: mode, LINE_V1_BATCH: batch, LINE_V1_STREAM: "1" },
+    stdin: "piped",
+    stdout: "piped",
+  }).spawn();
+  const input = child.stdin.getWriter();
+  let pending = "", last = "";
+  try {
+    for await (
+      const chunk of child.stdout.pipeThrough(new TextDecoderStream())
+    ) {
+      const lines = (pending + chunk).split("\n");
+      pending = lines.pop()!;
+      for (const line of lines) {
+        last = line;
+        if (!line.startsWith("WIRE:")) continue;
+        yield Uint8Array.from(atob(line.slice(5)), (c) => c.charCodeAt(0));
+        if (persists < frames) await wait(slow ? 10500 / (frames - 1) : 500);
+        await input.write(new TextEncoder().encode("next\n"));
+      }
+    }
+    console.log(mode, pending || last);
+    assert((await child.status).success, "connector diagnostics failed");
+  } finally {
+    await input.close();
+    await child.status;
+  }
+}
 let count = 0;
+let firstCapture = 0, previousCapture = 0;
 const expected = new Map<number, Record<string, unknown>>();
-for (const file of files) {
-  if (count) await new Promise((r) => setTimeout(r, 500));
-  const bytes = Deno.readFileSync(`${dir}/${file}`);
+for await (const bytes of posts()) {
+  const held = stale && count === 3;
+  if (held) await wait(10500);
   const req = new Request("http://lab.invalid", {
     method: "POST",
     headers: {
@@ -145,10 +177,15 @@ for (const file of files) {
   });
   assert.deepEqual(new Uint8Array(await req.clone().arrayBuffer()), bytes);
   const frame = JSON.parse(decoder.decode(bytes));
+  const capture = Date.parse(frame.capturedAt);
+  assert(capture > previousCapture);
+  firstCapture ||= capture;
+  previousCapture = capture;
   const res = await handler(req);
   const reply = await res.json();
   console.log(
-    file,
+    mode,
+    frame.sequence,
     res.status,
     "ACK",
     reply.measurements?.laps?.accepted?.length,
@@ -191,6 +228,13 @@ for (const file of files) {
     ),
     1,
   );
+  const [age, fresh] = query(`select json_build_array(
+    round(extract(epoch from received_at-captured_at)*1000),
+    captured_at between received_at-interval '10 seconds' and received_at+interval '1 second')
+    from simhub_telemetry_latest`);
+  console.log("capture span ms", capture - firstCapture, "receipt age ms", age);
+  assert.equal(fresh, !held);
+  if (held) assert(age > 10000);
   if ((backlog || delayed) && count > 1) {
     if (delayed && count === 2) {
       assert.equal(
@@ -203,7 +247,7 @@ for (const file of files) {
     if (count < 4) continue;
     assert.equal(once().materialized, delayed ? 2 : 3);
   } else assert.equal(once().materialized, 1);
-  if (scenario && count === 4) {
+  if (scenario && !slow && !stale && count === 4) {
     const order = delayed ? "43" : backlog ? "432" : scenario;
     // Schedule real jobs, not sorted worker responses. Split the backlog so
     // only lap 4 is leased and confirmed in the first validation cycle.
@@ -265,7 +309,8 @@ for (const file of files) {
     0,
   );
 }
-assert.equal(persists, files.length);
+assert.equal(persists, frames);
+if (slow) assert(previousCapture - firstCapture > 10000);
 assert.equal(count, 4);
 assert.equal(unexpected.size, 0);
 assert.deepEqual([...expected.keys()], mode === "swap" ? [2, 4] : [2, 3, 4]);
@@ -286,7 +331,7 @@ console.log(
 // Replayed after the swap: only driver B matches the delivering frame.
 assert.deepEqual(
   rows.map((r: { lap: number }) => r.lap),
-  mode === "swap" ? [4] : [2, 3, 4],
+  stale ? [2, 3] : mode === "swap" ? [4] : [2, 3, 4],
 );
 for (const row of rows) {
   assert(row.sealed_at && !row.closed_at && !row.attempt);
@@ -312,8 +357,17 @@ for (const row of rows) {
   if (mode === "swap" || row.lap !== 4) assert.equal(row.pace, null);
 }
 const last = rows.at(-1);
-assert(last.confirmed_at);
-if (late) assert.equal(last.pace, null);
+// The delivering frame reports completedLaps=4; laps 2 and 3 cannot confirm.
+if (!stale) assert(last.confirmed_at);
+if (stale) {
+  assert(rows.every((r: typeof last) => r.confirmed_at === null));
+  assert.equal(
+    query("select count(*) from pitwall_learning.line_current where lap=4"),
+    1,
+  );
+  assert(rows.every((r: typeof last) => !r.pace && !r.frozen?.features));
+  console.log("stale: lap 4 stored, no seal or prediction");
+} else if (late) assert.equal(last.pace, null);
 else if (mode !== "swap") {
   assert.equal(last.pace.seconds, 90);
   assert.equal(last.pace.targetLap, 6);
@@ -322,7 +376,7 @@ else if (mode !== "swap") {
     rows.map((r: { revision: string }) => r.revision),
   );
 }
-if (mode === "race" && !late) {
+if (mode === "race" && !late && !stale) {
   assert.equal(last.frozen.reason, "no-fit");
   assert.equal(last.frozen.features.baseline, 3);
   assert.deepEqual(last.frozen.features.forecast.baselineSamples, [3, 3, 3]);
