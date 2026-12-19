@@ -28,6 +28,8 @@ namespace ThreeSM.EnduranceConnector
                 + "/" + binding.PairingGeneration.ToString(CultureInfo.InvariantCulture);
         }
 
+        internal PitVisitTick Snapshot() { return (PitVisitTick)MemberwiseClone(); }
+
         internal bool SameAuthority(PitVisitTick prior)
         {
             return prior != null && Binding == prior.Binding && AuthorityEpoch == prior.AuthorityEpoch && VisitConsent == prior.VisitConsent
@@ -173,6 +175,7 @@ namespace ThreeSM.EnduranceConnector
         private const int MaxPoints = 8192;
         private const double MaxPendingSeconds = 10;
         private const double MaxDetailGap = .25;
+        private const int MaxCounterRepeats = 16;
 
         /// <summary>Een pitovergang die langer duurde dan dit is geen vloeiende overgang (tow/reset).</summary>
         public const double MaxJumpSeconds = 2.0;
@@ -199,10 +202,22 @@ namespace ThreeSM.EnduranceConnector
             public double Waiting, Stall;
             public bool? LastStall;
             public bool ContinuousRoll;
-            public bool MovingInLane, AdvancedWhileStill;
+            public bool LastStill, SpeedConflict;
             public double? FuelBefore, FuelAfter;
             public DateTime ExitUtc;
             public bool Jumped;
+        }
+
+        // Snapshot the original crossing, not a mutable callback or SDK buffer.
+        private sealed class CounterWait
+        {
+            public DateTime CrossingUtc, LastUtc;
+            public int Repeats, Completed;
+            public double Speed;
+            public bool? Stall, LapValid;
+            public double? Fuel, LastLap;
+            public bool Fallback;
+            public uint? Flags;
         }
 
         private sealed class CarState
@@ -214,7 +229,8 @@ namespace ThreeSM.EnduranceConnector
             public Visit Visit;
             public PitVisitTick Context;
             public PitVisitBody Reserved;
-            public bool AwaitCounter;
+            public CounterWait Counter;
+            public bool AwaitCounter { get { return Counter != null; } }
             public readonly List<Trace> Laps = new List<Trace>();
             public int? Incidents;
             public bool LastClean;
@@ -369,10 +385,10 @@ namespace ThreeSM.EnduranceConnector
             var position = raw.StopNumber("LapDistPct");
             var evidence = ObserveRaceCore(session.SessionType, Part(transport) + session.ObservedSessionId,
                 IdentityKey(id), session.SessionTimeSeconds, position, speed, pit,
-                (int)laps.Value, lapValid, incidents, rawTime ?? fallbackTime, !rawTime.HasValue, stall, fuel, utc);
+                (int)laps.Value, lapValid, incidents, rawTime ?? fallbackTime, !rawTime.HasValue, stall, fuel, utc, flags);
             _car.PlayerIndex = (int)player.Value;
             _car.PlayerRowName = playerRowName;
-            _car.Context = tick;
+            _car.Context = _car.AwaitCounter ? tick?.Snapshot() : tick;
             if (tick != null && tick.Dedicated && _car.Visit != null && previousVisit == null && !_car.Visit.Jumped)
             {
                 _car.Reserved = new PitVisitBody {
@@ -538,7 +554,7 @@ namespace ThreeSM.EnduranceConnector
 
         private PitVisitEvidence ObserveRaceCore(string sessionType, string sessionKey, string carTrackKey,
             double? sessionSeconds, double? lapDistance, double? speed, bool? onPitRoad,
-            int? completed, bool? lapValid, int? incidents, double? lastLap, bool fallback, bool? stall, double? fuel, DateTime utc)
+            int? completed, bool? lapValid, int? incidents, double? lastLap, bool fallback, bool? stall, double? fuel, DateTime utc, uint? flags = null)
         {
             var race = string.Equals(sessionType, "Race", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrEmpty(sessionKey) && !string.IsNullOrEmpty(carTrackKey);
@@ -569,6 +585,24 @@ namespace ThreeSM.EnduranceConnector
             // lap as dirty; neither calibration nor delivery may precede the +1.
             if (_car.AwaitCounter)
             {
+                var wait = _car.Counter;
+                // Repeated callbacks cannot extend either deadline. The count
+                // also bounds ObserveRace replays without a capture clock.
+                if (utc < wait.LastUtc || utc - wait.CrossingUtc > TimeSpan.FromSeconds(1))
+                {
+                    Interrupt();
+                    return null;
+                }
+                if (sessionSeconds == _car.SessionSeconds)
+                {
+                    if (++wait.Repeats > MaxCounterRepeats || completed != wait.Completed || lapDistance != _car.PositionPct
+                        || onPitRoad != _car.InLane || incidents != _car.Incidents || speed != wait.Speed
+                        || stall != wait.Stall || fuel != wait.Fuel || lapValid != wait.LapValid
+                        || lastLap != wait.LastLap || fallback != wait.Fallback || flags != wait.Flags)
+                        Interrupt();
+                    else wait.LastUtc = utc;
+                    return null;
+                }
                 var advance = lapDistance.Value - _car.PositionPct;
                 if (_car.Laps.Count == 0 || completed != _car.Laps[_car.Laps.Count - 1].Lap
                     || sessionSeconds <= _car.SessionSeconds || sessionSeconds - _car.SessionSeconds > MaxDetailGap
@@ -578,7 +612,7 @@ namespace ThreeSM.EnduranceConnector
                     Interrupt();
                     return null;
                 }
-                _car.AwaitCounter = false;
+                _car.Counter = null;
             }
             else if (completed.HasValue && _car.Laps.Count > 0)
             {
@@ -590,7 +624,10 @@ namespace ThreeSM.EnduranceConnector
                     && sessionSeconds > _car.SessionSeconds && sessionSeconds - _car.SessionSeconds <= MaxDetailGap
                     && incidents == _car.Incidents)
                 {
-                    _car.AwaitCounter = true;
+                    _car.Counter = new CounterWait {
+                        CrossingUtc = utc, LastUtc = utc, Completed = previous, Speed = speed.Value,
+                        Stall = stall, Fuel = fuel, LapValid = lapValid, LastLap = lastLap, Fallback = fallback, Flags = flags
+                    };
                     completed = previous + 1;
                 }
                 else if (completed.Value != previous + (wrap ? 1 : 0))
@@ -676,7 +713,8 @@ namespace ThreeSM.EnduranceConnector
                     LastStall = stall,
                     FuelBefore = fuel,
                     ContinuousRoll = stall == false && speedKph >= StillSpeedKph && elapsed <= MaxDetailGap,
-                    MovingInLane = speedKph >= StillSpeedKph,
+
+                    LastStill = speedKph < StillSpeedKph,
                     Jumped = jumped
                 };
             }
@@ -688,14 +726,18 @@ namespace ThreeSM.EnduranceConnector
                 if (speedKph < StillSpeedKph)
                 {
                     visit.StillSeconds += elapsed;
-                    visit.AdvancedWhileStill |= progress > 0;
+
+                    // The braking edge can still advance. Two stationary
+                    // endpoints with forward travel contradict each other.
+                    visit.SpeedConflict |= visit.LastStill && progress > 0;
                     if (elapsed <= MaxDetailGap && progress == 0 && visit.LastStall == stall)
                     {
                         if (stall == false) visit.Waiting += elapsed;
                         if (stall == true) visit.Stall += elapsed;
                     }
                 }
-                else visit.MovingInLane = true;
+
+                visit.LastStill = speedKph < StillSpeedKph;
                 visit.LastStall = stall;
                 visit.ContinuousRoll &= stall == false && speedKph >= StillSpeedKph && progress > 0 && elapsed <= MaxDetailGap;
                 if (jumped) car.Visit.Jumped = true;
@@ -706,7 +748,7 @@ namespace ThreeSM.EnduranceConnector
                 car.Visit.FuelAfter = fuel;
                 car.Visit.ExitUtc = utc;
                 car.Visit.ContinuousRoll &= stall == false && speedKph >= StillSpeedKph && progress > 0 && elapsed <= MaxDetailGap
-                    && !(fuel > car.Visit.FuelBefore);
+                    && fuel <= car.Visit.FuelBefore;
                 if (!car.AwaitCounter) finished = Finish(car.Visit, sessionTimeSeconds, lapDistancePct);
             }
             else if (!car.InLane && !onPitRoad && car.Visit != null && !car.AwaitCounter)
@@ -761,7 +803,7 @@ namespace ThreeSM.EnduranceConnector
                 evidence.Skipped = "jumped";
                 return evidence;
             }
-            if (!visit.MovingInLane && visit.AdvancedWhileStill)
+            if (visit.SpeedConflict)
             {
                 evidence.Skipped = "speed_conflict";
                 return evidence;

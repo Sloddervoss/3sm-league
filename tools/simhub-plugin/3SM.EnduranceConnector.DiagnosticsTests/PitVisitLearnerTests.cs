@@ -373,7 +373,7 @@ internal static class PitVisitLearnerTests
         var grant = System.Text.Json.JsonSerializer.Serialize(new { accepted = true, observation = new { enabled = true, available = true, mode = "on",
             policy = new { captureAllowed = true, policyVersion = 1 }, identity = new { deviceId = device, ownerUserId = owner }, pitVisitsV1 = new { policyUpdatedAt = policy } } });
         var start = new DateTime(2026, 10, 31, 10, 0, 0, DateTimeKind.Utc).AddTicks(1234567);
-        foreach (var mode in new[] { "ok", "traffic", "no-grant", "failed", "epoch", "gap", "interrupt", "tow", "wet", "clock", "driver", "no-sdk", "caution", "revoked", "late-grant", "counter", "sdk-clock" })
+        foreach (var mode in new[] { "ok", "traffic", "no-grant", "failed", "epoch", "gap", "interrupt", "tow", "wet", "clock", "driver", "no-sdk", "caution", "revoked", "late-grant", "counter", "counter-repeat", "sdk-clock" })
         {
             var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N"));
             try
@@ -403,7 +403,7 @@ internal static class PitVisitLearnerTests
                     if (mode != "no-grant" && i % 100 == 0 && (mode != "late-grant" || i >= 6000)
                         || mode == "late-grant" && i == 5945) journal.ObserveResponse(key, grant);
                     if (mode == "revoked" && pulse) journal.ObserveResponse(key, null);
-                    if (mode == "counter" && i == 6010) lap--;
+                    if ((mode == "counter" || mode == "counter-repeat") && i == 6010) lap--;
                     var position = (motion % 1000 + .31) / 1000;
                     var sdk = GateImage(ms, lap, (float)position, pit, still, pulse || mode == "traffic" && i < 5000 ? mode : "");
                     var s = new TelemetrySample { SdkTick = sdk.TickCount, SessionTimeSeconds = ms / 1000d, LapNumber = lap + 1,
@@ -429,6 +429,13 @@ internal static class PitVisitLearnerTests
                         Utc = pulse && mode == "clock" ? now.AddSeconds(-1) : now, InPitStall = still, FuelLitres = i < 5990 ? 20 : 25 };
                     var capture = new PitVisitCapture(s, mode == "no-sdk" ? null : PitGateSdk.Read(sdk), body => mode != "failed" && journal.Enqueue(key, body));
                     learner.ObserveTick(f.TransportSessionId, f.Identity, f.Session, raw, still ? 0 : 80, true, 4, 0, null, "A", tick, capture);
+                    if (mode == "counter-repeat" && i == 6010)
+                    {
+                        tick.Utc = now.AddMilliseconds(10);
+                        var repeat = new PitVisitCapture(s, PitGateSdk.Read(sdk), body => journal.Enqueue(key, body));
+                        check("pitlag/gate-repeat", learner.ObserveTick(f.TransportSessionId, f.Identity, f.Session, raw, 80, true, 4, 0, null, "A", tick, repeat) == null
+                            && repeat.Stop == null && repeat.Gate == null && journal.Pending == 0, "geen vroege overdracht");
+                    }
                     if (capture.Stop != null)
                     {
                         if (i != 6060 || stop != null || journal.Pending != 1) throw new Exception("stop timing");
@@ -446,7 +453,7 @@ internal static class PitVisitLearnerTests
                 bool saved = mode != "no-grant" && mode != "failed";
                 check("pitcaller/stop-" + mode, saved ? acked && stop.FuelBeforeLitres == 20 && stop.FuelAfterLitres == 25 : stop == null, "F2 ACK en peilen");
                 var g = gate?.Result;
-                check("pitcaller/gate-" + mode, mode == "ok" || mode == "traffic" || mode == "counter" ? g != null && gate.ParentJson == relay.Body
+                check("pitcaller/gate-" + mode, mode == "ok" || mode == "traffic" || mode == "counter" || mode == "counter-repeat" ? g != null && gate.ParentJson == relay.Body
                     && g.VisitUid.ToString("D") == stop.VisitUid && g.Provisional && g.NetMedianSeconds == null
                     && (mode != "ok" ? g.NormalSegmentSeconds == null : g.ReferenceCount >= 3 && Math.Abs(g.PitSegmentSeconds - g.NormalSegmentSeconds.Value - 1) < .001)
                     && g.A.Lo.Utc == start.AddMilliseconds(593931) && g.A.Lo.Seconds == 593.931 && g.A.Lo.Pct == .93931
@@ -494,9 +501,26 @@ internal static class PitVisitLearnerTests
                     FuelLitres = i == 1 ? 20 : i == 41 ? (mode == "missing" ? null : mode == "invalid" ? double.NaN : rolling ? 20 : 24) : 33 };
                 if (mode == "no-entry" && i == 1) tick.FuelLitres = null;
                 if (mode == "drive-gain" && i == 41) tick.FuelLitres = 30;
+                if (mode == "drive-no-entry" && i == 1 || mode == "drive-no-exit" && i == 41) tick.FuelLitres = null;
+                if (mode == "drive-frozen" && i > 1 && pit) still = true;
+                if (mode == "confirm-timeout" && i > wrap) tick.Utc = tick.Utc.AddSeconds(2);
                 if (mode == "epoch" && i == wrap + 1) tick.AuthorityEpoch++;
                 var json = learner.ObserveTick(frame.TransportSessionId, frame.Identity, frame.Session, raw, still ? 0 : 50, true, 32, 0, null, "A", tick);
                 if (json != null) bodies.Add(json);
+                if (i == wrap && mode.StartsWith("repeat"))
+                {
+                    if (mode == "repeat-fuel") tick.FuelLitres++;
+                    if (mode == "repeat-stall") tick.InPitStall = true;
+                    if (mode == "repeat-epoch") tick.AuthorityEpoch++;
+                    for (int n = 0; n < (mode == "repeat-limit" ? 100 : 2); n++)
+                    {
+                        tick.Utc = tick.Utc.AddMilliseconds(mode == "repeat-timeout" ? 600 : 1);
+                        var duplicate = learner.ObserveTick(frame.TransportSessionId, frame.Identity, frame.Session, raw,
+                            mode == "repeat-speed" ? 51 : 50, mode != "repeat-valid", mode == "repeat-flags" ? 4u : 32u, 0, null, "A", tick);
+                        if (duplicate != null || learner.AttachPending(frame) != null) throw new Exception("premature repeat");
+                        if (mode == "repeat-epoch") tick.AuthorityEpoch = 0;
+                    }
+                }
                 if (i == wrap && mode != "sync" && (learner.Visits != 0 || bodies.Count != 0)) throw new Exception("premature visit");
             }
             var result = learner.AttachPending(frame);
@@ -512,6 +536,17 @@ internal static class PitVisitLearnerTests
             check("pitwait/" + mode, stop?.LaneSeconds == 4 && stop.FuelDeltaLitres == null && stop.FuelAfterLitres == null, "geen laatste peil hergebruiken");
         }
         check("pitwait/drive", Run("drive") is { DriveThrough: true, FuelDeltaLitres: 0, StandingSeconds: 0 }, "doorrit met dekking");
+        foreach (var mode in new[] { "drive-no-entry", "drive-no-exit" })
+            check("pitlag/" + mode, Run(mode) is { DriveThrough: null, FuelDeltaLitres: null, LaneSeconds: 4 }, "onbekende serviceklasse");
+        foreach (var mode in new[] { "drive-frozen", "repeat-speed", "repeat-valid", "repeat-flags", "repeat-stall", "repeat-fuel", "repeat-epoch", "repeat-limit", "repeat-timeout", "confirm-timeout" })
+            check("pitlag/" + mode, Run(mode, 41) == null && bodies.Count == 0, "geen conflicterend bewijs");
+        foreach (int wrap in new[] { 1, 25, 41 })
+        {
+            var repeated = Run("repeat", wrap);
+            check("pitlag/repeat-" + wrap, repeated is { LaneSeconds: 4, StandingSeconds: 1, FuelDeltaLitres: 4 }
+                && repeated.ExitUtc == utc.AddMilliseconds(4100) && bodies.Count == 1
+                && MeasurementJson.Deserialize<PitVisitBody>(bodies[0]).visitUid == repeated.VisitUid, "eerste flank en één UID");
+        }
         check("pitwait/no-entry", Run("no-entry") is { FuelBeforeLitres: null, FuelAfterLitres: 24, FuelDeltaLitres: null }, "geen startpeil");
         check("pitwait/unknown", Run("unknown") is { UnknownStandingSeconds: 1, StallStandingSeconds: 0, WaitingSeconds: 0 }, "geen vakbewijs");
         check("pitwait/drive-gap", Run("drive-gap") is { DriveThrough: null, LaneSeconds: 4.4 }, "geen doorrit bij meetgat");
