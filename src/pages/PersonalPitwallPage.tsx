@@ -1,4 +1,4 @@
-import { useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
+import { deviceHealthLost, useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
 import { sourceInputFromV3, useSourceIdentity } from "@/features/endurance/pitwall/sourceIdentity";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { LanguageContext } from "@/i18n/languageContextCore";
@@ -359,19 +359,21 @@ export default function PersonalPitwallPage() {
     driver: tele?.current_driver_id ?? null,
   }));
   const contextKey = source.key;
+  const health = detail?.health;
+  const interrupted = deviceHealthLost(health, tele?.received_at) ||
+    ingestDenied(health?.diagnostic_code, health?.client_last_ingest_http_status, health?.received_at, tele?.received_at);
   const freshness = useTelemetryState({
     scope: JSON.stringify(["personal", user?.id ?? "", deviceId ?? ""]), identity: contextKey, received:tele?.received_at,
     captured:v3?.capturedAt ?? tele?.captured_at,
-    failed:Boolean(detailQuery.error),wrongSource:Boolean(detail?.device?.id && detail.device.id !== deviceId),
+    failed: Boolean(detailQuery.error) || interrupted, failedAt: interrupted ? health?.received_at : null,
+    wrongSource: Boolean((detail?.device?.id && detail.device.id !== deviceId) || (tele?.device_id && tele.device_id !== deviceId)),
   });
   const live = Boolean(detail) && freshness.canDisplay;
   const canAdvise = live && freshness.canAdvise;
   const online = isHealthOnline(detail?.health?.received_at);
-  const health = detail?.health;
   // owner_device_detail_v2 verifies the owner but omits the column in its projection.
   const lossScope = canAdvise && online && health?.game_connected === true && health.telemetry_available === true &&
-    !detail.device.revoked_at && detail.device.device_status !== "revoked" && tele && tele.device_id === deviceId &&
-    !ingestDenied(health.diagnostic_code, health.client_last_ingest_http_status, health.received_at, tele.received_at)
+    !detail.device.revoked_at && detail.device.device_status !== "revoked" && tele && tele.device_id === deviceId
     ? pitLossScope(user?.id, tele.owner_user_id === undefined ? user?.id : tele.owner_user_id, v3, contextKey) : null;
 
   const eventId = ((detail?.endurance_event ?? {}) as Record<string, unknown>)["id"] as string | undefined;

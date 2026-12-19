@@ -1,7 +1,7 @@
 import { ingestDenied, updatePaused, useFleetUpdates } from "@/features/control-room/connectors/updatePolicy";
 import { UpdateNotice } from "@/features/control-room/connectors/ConnectorUpdates";
 import { useLiveRowSizes } from "@/features/endurance/pitwall/test-premium/useLiveRowSizes";
-import { useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
+import { deviceHealthLost, useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
 import { sourceInputFromV3, useSourceIdentity } from "@/features/endurance/pitwall/sourceIdentity";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { LanguageContext } from "@/i18n/languageContextCore";
@@ -298,10 +298,12 @@ export default function PitwallDeviceTestPage() {
     driver: tele?.current_driver_id ?? null,
   }));
   const contextKey = source.key;
+  const interrupted = denied || deviceHealthLost(detail?.health, tele?.received_at);
   const freshness = useTelemetryState({
     scope: JSON.stringify(["device", user?.id ?? "", deviceId ?? ""]), identity: contextKey, received:tele?.received_at,
     captured:v3?.capturedAt ?? tele?.captured_at,
-    failed:Boolean(detailQuery.error),wrongSource:Boolean((detail?.device?.id && detail.device.id !== deviceId) || (tele?.device_id && tele.device_id !== deviceId)),
+    failed: Boolean(detailQuery.error) || interrupted, failedAt: interrupted ? detail?.health?.received_at : null,
+    wrongSource: Boolean((detail?.device?.id && detail.device.id !== deviceId) || (tele?.device_id && tele.device_id !== deviceId)),
   });
   const en = useContext(LanguageContext)?.language === "en";
   const statusNote = en ? {

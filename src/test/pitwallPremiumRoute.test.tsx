@@ -1,3 +1,4 @@
+import { checkDeviceHealth } from "./deviceHealthTransitions";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -270,6 +271,11 @@ describe("pitwall-test premium — alleen op de testroute, klassiek blijft klass
       release();
       await polls;
     }
+  });
+
+  it.each(["", "?pitwallView=classic"])("requires a new frame after health loss and expires fuel before lap times %s", async suffix => {
+    const { view, client } = await renderPage(`/admin/pitwall-test${suffix}`);
+    await checkDeviceHealth(view.container, client, ["pitwall-test", "device", "device-1", "user-1"]);
   });
 
   it("gebruikt bij uitval het vrijgekomen stopvak voor de melding, zonder oud advies", async () => {
