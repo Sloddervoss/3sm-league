@@ -42,7 +42,8 @@ const modules = new Map([
         const id = args.p_device_id;
         const row = rows.find(r => r.device_id===id);
         return {data:{device:{id,...row},health:{received_at:now,connector_version:row.connector_version},diagnostic_events:[],
-          telemetry:{device_id:id,received_at:now,captured_at:now,v3_normalized:{...fixtureV3,capturedAt:now}}}};
+          telemetry:{device_id:id,received_at:now,captured_at:now,v3_normalized:{...fixtureV3,capturedAt:now,
+            fuel:{...fixtureV3.fuel,fuelPerLapLitres:3.1}}}}};
       }
       return {data:null,error:null};
     };
@@ -72,12 +73,12 @@ const browser = await chromium.launch({args:['--disable-background-networking']}
 try {
   await db.exec(`SET ROLE authenticated; SET test.uid='${admin}'; SET test.manage=true;
     SELECT public.set_simhub_update_hold('${held}','0.4.2.2')`);
-  for (const mode of ['admin','premium','classic','owner','owner-empty-nl','owner-empty-en']) {
+  for (const width of [390,1440]) for (const language of ['nl','en']) for (const mode of ['admin','premium','classic','owner','owner-empty']) {
     const owner = mode.startsWith('owner');
-    const language = mode.endsWith('-en') ? 'en' : 'nl';
-    if (owner) await db.exec(`SET test.uid='${user}'; SET test.manage=false`);
+    const required = language==='en' ? /Update required/i : /Update verplicht/i;
+    await db.exec(`SET test.uid='${owner?user:admin}'; SET test.manage=${!owner}`);
     await db.exec('RESET ROLE; DELETE FROM public.simhub_telemetry_latest; SET ROLE authenticated');
-    const page = await browser.newPage({offline:true,viewport:{width:1440,height:900}});
+    const page = await browser.newPage({offline:true,viewport:{width,height:width===390?844:900}});
     page.setDefaultTimeout(6000);
     page.on('pageerror', e => { throw e; });
     await page.route('**/*', route => route.abort());
@@ -96,14 +97,15 @@ try {
     await page.addScriptTag({type:'module',content:output.find(o => o.isEntry).code});
     const a = page.getByRole('button',{name:/Rig A/});
     const b = page.getByRole('button',{name:/Rig B/});
+    const band = page.locator('[data-pitwall-decision-band]');
+    const action = band.locator('[role="status"]').filter({hasText:language==='en'?/PIT IN \d+ LAPS · Fuel · Estimate/:/PIT OVER \d+ RONDES · Brandstof · Schatting/});
     if (owner) {
-      const band = page.locator('[data-pitwall-decision-band]');
       const count = page.locator('.ptp-dock-status');
-      const required = language==='en' ? /Update required/i : /Update verplicht/i;
+
       await a.getByText(required).waitFor();
       assert.doesNotMatch(await a.innerText(),/\bLIVE\b/i);
       if (mode==='owner') {
-        await band.waitFor();
+        await action.waitFor();
         assert.equal(await b.getAttribute('aria-pressed'),'true');
         assert.match(await count.innerText(),/1 live/i);
         await a.click();
@@ -116,24 +118,24 @@ try {
       assert.equal(await band.count(),0);
       if (mode==='owner') {
         await b.click();
-        await band.waitFor();
+        await action.waitFor();
         await a.click();
         await notice.waitFor();
         await db.exec(`RESET ROLE; INSERT INTO public.simhub_telemetry_latest(device_id,connector_version)
           VALUES ('${held}','0.4.2.3'); SET ROLE authenticated`);
         await page.evaluate(() => window.refresh());
-        await band.waitFor();
+        await action.waitFor();
         assert.equal(await a.getAttribute('aria-pressed'),'true');
         assert.match(await count.innerText(),/2 live/i);
         assert.doesNotMatch(await a.innerText(),required);
       }
       assert.equal(await page.evaluate(() => window.unexpected),undefined);
-      console.log(mode,'PASS: owner-only status, hold, live count and selection');
+      console.log(width,language,mode,'PASS: owner-only status, hold, live count and selection');
       await page.close();
       continue;
     }
-    await a.getByText(/Update verplicht/).waitFor();
-    assert.doesNotMatch(await b.innerText(),/Update verplicht/);
+    await a.getByText(required).waitFor();
+    assert.doesNotMatch(await b.innerText(),required);
     const live = mode==='admin' ? page.getByText('Live',{exact:true}) : page.locator('[data-pitwall-slot="standings"]');
     if (mode==='admin') {
       await b.getByText('Live',{exact:true}).waitFor();
@@ -141,6 +143,7 @@ try {
     } else {
       await b.click();
       await live.waitFor();
+      await action.waitFor();
     }
     await a.click();
     await page.locator('section').filter({hasText:'Minimum: 0.4.2.2'}).first().waitFor();
@@ -150,9 +153,10 @@ try {
       VALUES ('${held}','0.4.2.3'); SET ROLE authenticated`);
     await page.evaluate(() => window.refresh());
     await live.waitFor();
-    assert.doesNotMatch(await page.locator('body').innerText(),/Update verplicht/);
+    if (mode!=='admin') await action.waitFor();
+    assert.doesNotMatch(await page.locator('body').innerText(),required);
     await page.getByText('0.4.2.3',{exact:true}).first().waitFor();
-    console.log(mode,'PASS: same-version sibling live, held device paused, newer SQL frame released');
+    console.log(width,language,mode,'PASS: same-version sibling live, held device paused, newer SQL frame released');
     await page.close();
   }
 } finally { await browser.close(); await db.close(); }
