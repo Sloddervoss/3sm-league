@@ -1094,7 +1094,12 @@ namespace ThreeSM.EnduranceConnector
                 _tyreTracker.Reset();
                 _tyreGate.Reset();
             }
-            if (_measurementPipeline == null || !running || !isInCar || data.NewData == null) return;
+            if (_measurementPipeline == null) return;
+            if (!running || !isInCar || data.NewData == null)
+            {
+                _measurementPipeline.Sampler.InterruptLine();
+                return;
+            }
             try
             {
                 TelemetrySample observed = null;
@@ -1108,6 +1113,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 // Eén onleesbaar kanaal mag de tick niet kosten: dit monster valt weg, de
                 // rest van de plugin merkt er niets van.
+                _measurementPipeline.Sampler.InterruptLine();
                 SimHub.Logging.Current.Warn("3SM meetlaag: monster overgeslagen: " + error.Message);
             }
         }
@@ -1217,6 +1223,14 @@ namespace ThreeSM.EnduranceConnector
                 FirstNonEmpty(snapshot.TrackConfig, GetNullableString(manager, Settings.TrackConfigProperty)),
                 GetNullableInt(manager, "DataCorePlugin.GameRawData.SessionData.WeekendInfo.SessionUniqueID"),
                 channels.ReadInt("SessionNum", 0, 1000)));
+            if (sample.LineV1Enabled)
+            {
+                IrSdkImage.PopulateLineEvidence(sample, sdk, ReadSessionType(snapshot.SessionTypeName, channels),
+                    player != null && snapshot.Opponents.Count(o => o != null && o.IsPlayer) == 1
+                        && PaceBool(player, "LapValid") != false,
+                    GetNullableInt(manager, Settings.CompletedLapsProperty), channels.StopNumber("DriverCarIdx", true),
+                    ReadSessionFlagsBitmask(manager), channels.StopFlag("DriverCarIsElectric", true));
+            }
             return sample;
         }
 

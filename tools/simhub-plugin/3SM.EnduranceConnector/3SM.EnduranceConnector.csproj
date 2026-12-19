@@ -79,6 +79,7 @@
     <!-- T13-S2B: opt-in brug van echte sampler/accumulator naar de core. -->
     <Compile Include="ObservationSampling.cs" />
     <Compile Include="TelemetrySampler.cs" />
+    <Compile Include="LineMeasurement.cs" />
     <!-- T13-S2C1: aparte duurzame observation-ledger (version 1, 64/1 MiB). -->
     <Compile Include="ObservationLedger.cs" />
     <Compile Include="ObservationLedgerStore.cs" />

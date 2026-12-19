@@ -87,6 +87,8 @@ namespace ThreeSM.EnduranceConnector
         private readonly List<LapAggregate> _completed = new List<LapAggregate>();
 
         private LapAccumulator _current;
+        private readonly LineMeasurement _line = new LineMeasurement();
+        internal void InterruptLine() { _line.Reset(); }
         private int? _currentLapNumber;
         private string _segmentId;
         private string _observedSessionId;
@@ -118,6 +120,9 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         public SamplerOutcome Offer(TelemetrySample sample)
         {
+            // Safety and passage evidence belong to raw callbacks, not the 20 Hz subset.
+            if (_options.ObservationCaptureEnabled) _line.Observe(sample);
+            else InterruptLine();
             if (sample == null) return Reject("sample_null");
 
             // De identiteitsfence hoort bij elke tick, ook bij een duplicate of
@@ -211,6 +216,7 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         public IList<LapAggregate> Close(string reason)
         {
+            InterruptLine();
             if (_current == null) return new LapAggregate[0];
             var code = string.IsNullOrEmpty(reason) ? "lap_closed" : reason;
             CloseCurrent(_lastAcceptedUtc ?? _current.StartedAtUtc, new[] { code });
@@ -220,6 +226,7 @@ namespace ThreeSM.EnduranceConnector
         /// <summary>Gooit de lopende ronde weg zonder hem te publiceren (bijv. bij een full reset).</summary>
         public void Reset()
         {
+            InterruptLine();
             _current = null;
             _currentLapNumber = null;
             _segmentId = null;
@@ -292,7 +299,14 @@ namespace ThreeSM.EnduranceConnector
         {
             if (_current == null) return;
             // Een ronde zonder één meetbare tick is geen aggregaat maar een leegte.
-            if (_current.HasSamples) _completed.Add(_current.Close(endedAtUtc, reasons));
+            if (_current.HasSamples)
+            {
+                var row = _current.Close(endedAtUtc, reasons);
+                var line = _line.Take(row.LapNumber);
+                if (line != null && reasons == null && row.ObservationResult != null && row.ObservationResult.HasObservation)
+                    row.ObservationResult = row.ObservationResult.WithLine(row, line);
+                _completed.Add(row);
+            }
             _current = null;
         }
 
