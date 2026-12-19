@@ -9,9 +9,7 @@ function inject(before, after) {
   harness = harness.replace(before, () => after);
 }
 if (quiet) inject('sessionState: "racing",', 'sessionState: "cool_down",');
-inject('    case "get_simhub_fleet":', `    case "get_simhub_update_fleet":
-      return [{ device_id: DEVICE_ID, installed: fleetRow(now).connector_version, minimum: null, recommended: null, required: false, available: false }];
-    case "get_simhub_fleet":`);
+
 inject('const ALL_VIEWPORTS = [', 'const ALL_VIEWPORTS = [\n  { id: "390", width: 390, height: 844, deviceScaleFactor: 1 },\n  { id: "2560", width: 2560, height: 1440, deviceScaleFactor: 1 },');
 inject('const LANGS = ["nl"]', 'const LANGS = ["nl", "en"]');
 inject('  const page = await context.newPage();', `

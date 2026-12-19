@@ -326,6 +326,9 @@ function rpcFixture(name, now) {
     case "pitwall_owner_device_detail_v2":
     case "get_simhub_device_details":
       return deviceDetail(now);
+    case "get_simhub_update_status":
+    case "get_simhub_update_fleet":
+      return [{ device_id: DEVICE_ID, installed: fleetRow(now).connector_version, minimum: null, recommended: null, required: false, available: false }];
     case "get_simhub_fleet":
       return [fleetRow(now)];
     case "pitwall_sandbox_v1":
