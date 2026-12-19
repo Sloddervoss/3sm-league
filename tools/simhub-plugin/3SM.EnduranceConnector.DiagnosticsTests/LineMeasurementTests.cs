@@ -72,6 +72,7 @@ internal static class LineMeasurementTests
     }
 
     private sealed class MutableTelemetry { public int PlayerCarIdx { get; set; } }
+    private sealed class MutableSnapshot { public object RawData { get; set; } }
 
     private sealed class Session
     {
@@ -171,6 +172,41 @@ internal static class LineMeasurementTests
                 && (sample.Line.FieldLow & (1UL << (mode == "invalid-position" ? 1 : 63))) != 0,
                 "incomplete field does not imply free running or hide known traffic: " + mode);
         }
+        var changing = new MutableSnapshot { RawData = snapshot.RawData };
+        var live = new RawChannelReader(changing, null);
+        Test(live.StopNumber("PlayerCarIdx") == 0 && live.PlayerElectric(0) == false, "initial typed roots");
+        changing.RawData = new { Telemetry = new { PlayerCarIdx = 2 }, SessionData = new { DriverInfo = new { DriverCarIsElectric = true } } };
+        Test(live.StopNumber("PlayerCarIdx") == 2 && live.PlayerElectric(2) == true, "replace intermediate types on the same reader");
+        changing.RawData = new Dictionary<string, object> { ["Telemetry"] = new { PlayerCarIdx = 3 } };
+        Test(live.StopNumber("PlayerCarIdx") == 3 && live.PlayerElectric(3) == null, "dictionary and missing roots after typed roots");
+
+        var chain = new LineMeasurement();
+        sample.ObservationSchemaVersion = 2;
+        sample.ObservationPairingBinding = Binding;
+        sample.CurrentDriverId = "A";
+        sample.ObservedSessionId = "sim-sub11-s3";
+        sample.SegmentId = "seg-000000000001";
+        sample.OnPitRoad = sample.InPitStall = false;
+        var origin = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        void Step(int i)
+        {
+            sample.SdkTick = i;
+            sample.ResetSourceTime = sample.SessionTimeSeconds = i / 10d;
+            sample.ObservedAtUtc = origin.AddMilliseconds(100 * i);
+            sample.LapNumber = 1 + i / 100;
+            sample.ResetSourceLap = sample.LapNumber;
+            sample.Line.Distance = i % 100 / 100d;
+            chain.Observe(sample);
+        }
+        ReadLine();
+        for (int i = 0; i < 110; i++) Step(i);
+        var startChain = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 110; i < 200; i++) Step(i);
+        var chainBytes = GC.GetAllocatedBytesForCurrentThread() - startChain;
+        Step(200);
+        var result = chain.Take(2);
+        Test(result?.StartMs == 10000 && result.EndMs == 20000, "snapshot isolates reused sample and mutable signals");
+        Test(chainBytes == 0, "steady line integration without per-tick snapshots on heap: " + chainBytes + " B");
         var latest = Image(20000, 3, "rotating");
         Test(latest?.TickCount == 2005 && latest.ReadScalar("Lap", IrSdkImage.TypeInt) == 3
             && latest.ReadScalar("SessionTime", IrSdkImage.TypeDouble) == 20, "latest SDK tick and values from same slot");

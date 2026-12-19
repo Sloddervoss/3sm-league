@@ -32,6 +32,32 @@ namespace ThreeSM.EnduranceConnector
             channel => TelemetryPropertyPrefix + channel;
         private static readonly object MemberCacheGate = new object();
 
+        // Every scalar traverses the same few roots. Cache one metadata lookup
+        // per hop on this thread, not the result: getters may change mid-tick.
+        private struct RootMember
+        {
+            private Type _type;
+            private PropertyInfo _property;
+
+            internal object Read(object target, string name)
+            {
+                if (target == null) return null;
+                if (target is IDictionary) return GetMember(target, name);
+                var type = target.GetType();
+                if (type != _type)
+                {
+                    _property = type.GetProperty(name, MemberFlags);
+                    _type = type;
+                }
+                return ReadProperty(target, _property);
+            }
+        }
+
+        [ThreadStatic] private static RootMember _raw, _telemetry, _session, _driver;
+
+        private object RawData() { return _raw.Read(_newData, "RawData"); }
+        private object SessionData() { return _session.Read(RawData(), "SessionData"); }
+
         private readonly object _newData;
         private readonly Func<string, object> _getProperty;
 
@@ -571,7 +597,7 @@ namespace ThreeSM.EnduranceConnector
         // nested shape as a compatibility fallback, never as the preferred source.
         private object DriverRoot()
         {
-            return GetMember(GetMember(GetMember(_newData, "RawData"), "SessionData"), "DriverInfo")
+            return _driver.Read(SessionData(), "DriverInfo")
                 ?? GetMember(SessionRoot(), "DriverInfo");
         }
 
@@ -591,9 +617,7 @@ namespace ThreeSM.EnduranceConnector
             }
             // Route B: reflectie op het vaste pad.
             if (_newData == null) return null;
-            var rawData = GetMember(_newData, "RawData");
-            if (rawData == null) return null;
-            var telemetry = GetMember(rawData, "Telemetry");
+            var telemetry = _telemetry.Read(RawData(), "Telemetry");
             if (telemetry == null) return null;
             return GetMember(telemetry, channel);
         }
@@ -616,6 +640,11 @@ namespace ThreeSM.EnduranceConnector
                     members[member] = property; // null ook cachen: ontbrekend blijft ontbrekend
                 }
             }
+            return ReadProperty(target, property);
+        }
+
+        private static object ReadProperty(object target, PropertyInfo property)
+        {
             if (property == null || !property.CanRead) return null;
             try { return property.GetValue(target, null); }
             catch { return null; }

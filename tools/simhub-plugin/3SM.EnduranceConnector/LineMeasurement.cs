@@ -64,8 +64,7 @@ namespace ThreeSM.EnduranceConnector
         {
             if (s == null || !s.LineV1Enabled || s.ObservationSchemaVersion != 2 || s.Line == null
                 || s.ObservationPairingBinding == null || !s.ObservationPairingBinding.IsComplete
-                || !Strong(s.ObservedSessionId, s.ObservationLapContext) || string.IsNullOrEmpty(s.SegmentId)
-                || !Known(s.CurrentDriverId) || !ObservationRules.IsText(s.CurrentDriverId, 128) || s.ObservedAtUtc.Kind != DateTimeKind.Utc
+                || s.ObservationLapContext == null || s.ObservedAtUtc.Kind != DateTimeKind.Utc
                 || s.OnPitRoad != false || s.InPitStall != false || s.ResetOrTow != false
                 || !(s.SdkTick >= 0) || !(s.ResetSourceTime >= 0 && s.ResetSourceTime <= int.MaxValue / 1000d)
                 || !(s.SessionTimeSeconds >= 0 && s.SessionTimeSeconds <= int.MaxValue / 1000d)
@@ -88,15 +87,48 @@ namespace ThreeSM.EnduranceConnector
                 && a.Line.Incidents == b.Line.Incidents;
         }
 
+        // Keep a private copy, including the mutable signals. Run identity was
+        // validated at entry and SameRun compares all its fields on every tick.
+        private void Remember(TelemetrySample s)
+        {
+            if (_last == null)
+            {
+                _last = s.LineSnapshot();
+                _last.Line = new LineSignals();
+            }
+            _last.SdkTick = s.SdkTick;
+            _last.ObservedAtUtc = s.ObservedAtUtc;
+            _last.SessionTimeSeconds = s.SessionTimeSeconds;
+            _last.ResetSourceTime = s.ResetSourceTime;
+            _last.LapNumber = s.LapNumber;
+            _last.FuelLitres = s.FuelLitres;
+            var from = s.Line;
+            var to = _last.Line;
+            to.SessionType = from.SessionType;
+            to.Incidents = from.Incidents;
+            to.Player = from.Player;
+            to.Distance = from.Distance;
+            to.Flags = from.Flags;
+            to.Fuel = from.Fuel;
+            to.Throttle = from.Throttle;
+            to.Brake = from.Brake;
+            to.Traffic = from.Traffic;
+            to.FieldLow = from.FieldLow;
+            to.FieldHigh = from.FieldHigh;
+        }
+
         internal void Observe(TelemetrySample s)
         {
             if (!Safe(s)) { Reset(); return; }
             var a = _last;
             if (a == null)
             {
+                if (!Strong(s.ObservedSessionId, s.ObservationLapContext) || string.IsNullOrEmpty(s.SegmentId)
+                    || !Known(s.CurrentDriverId) || !ObservationRules.IsText(s.CurrentDriverId, 128))
+                { Reset(); return; }
                 _seenLow = s.Line.FieldLow;
                 _seenHigh = s.Line.FieldHigh;
-                _last = s.LineSnapshot();
+                Remember(s);
                 return;
             }
             var before = a.Line;
@@ -126,10 +158,10 @@ namespace ThreeSM.EnduranceConnector
             _unknown |= after.FieldLow != _seenLow || after.FieldHigh != _seenHigh;
             _seenLow |= after.FieldLow;
             _seenHigh |= after.FieldHigh;
-            _last = s.LineSnapshot();
             if (change == 0)
             {
                 if (_start != null) { Include(s); Integrate(before, dt); }
+                Remember(s);
                 return;
             }
 
@@ -151,6 +183,7 @@ namespace ThreeSM.EnduranceConnector
             Include(a);
             Include(s);
             Integrate(before, dt * (1 - fraction));
+            Remember(s);
         }
 
         private static int Round(double n) { return (int)Math.Round(n, MidpointRounding.AwayFromZero); }
