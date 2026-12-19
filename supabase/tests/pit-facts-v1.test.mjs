@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
-import { createRoles, loadProductionClone } from './support/production-clone.mjs';
+import { createRoles, loadProductionClone, splitStatements } from './support/production-clone.mjs';
 
 const file = path => readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const migration = '20261219213000_pit_facts_v1';
@@ -32,15 +32,23 @@ test('private supplemental receipts', async t => {
   const disable = () => exec(file(`rollbacks/${migration}.sql`));
   await createRoles(db);
   await loadProductionClone(db,new URL('./fixtures/simhub-production-schema-20261121.sql.gz',import.meta.url));
-  await exec('create role pitwall_learning_worker');
+  // Rehearse the combined learning migrations as the disposable schema owner.
+  await exec('create role pitwall_learning_worker; alter role supabase_admin superuser');
   for (const m of [
     '20261121121000_personal_pit_visits','20261121122000_persist_pace_identity_guard',
+    '20261122134500_pitwall_learning_fleet_eligibility',
+    '20261124213000_pitwall_learning_server_fuel_evidence','20261124224500_pitwall_learning_server_fuel_record',
     '20261125090000_pitwall_learning_pit_visits','20261125093000_pitwall_pit_loss_learned_read',
-    '20261125093000_pitwall_pit_loss_read','20261125101500_pitwall_circuit_prior',
-    '20261125113000_pitwall_learning_race_only','20261216143500_personal_pit_loss_v2',
+    '20261125093000_pitwall_pit_loss_read','20261125094500_pitwall_learning_session_gate',
+    '20261125101500_pitwall_circuit_prior','20261125113000_pitwall_learning_race_only',
+    '20261215223905_pitwall_learning_recent_personal_source','20261216143500_personal_pit_loss_v2',
     '20261216150000_admin_intelligence_v1','20261219022000_personal_pit_loss_source',
     '20261219030000_simhub_update_policy','20261219163000_pit_visit_v1',
   ]) await exec(file(`migrations/${m}.sql`));
+  await exec(`begin; set local role supabase_admin; ${file('migrations/20261219184500_line_v1.sql')}\ncommit;`);
+  await exec(file('migrations/20261219184600_fuel_source_guard.sql'));
+  await exec(file('migrations/20261219190500_line_shadow.sql'));
+  await exec('alter role supabase_admin nosuperuser; grant select on auth.users to supabase_admin');
   const now = Date.now();
   const v = JSON.parse(file('functions/simhub-pit-visits-v1/visit.fixture.json'));
   v.connectorVersion='0.8.0.0'; v.policyUpdatedAt=stamp(now-200*86400000);
@@ -68,10 +76,15 @@ test('private supplemental receipts', async t => {
   const [before] = await rows();
   const projection = () => one('select to_jsonb(v) as body from pitwall_learning.pit_visit_read_v1 v');
   const projected = await projection();
+  const sibling='22222222-2222-4222-8222-222222222222';
+  const hash='c'.repeat(64);
+  await exec(`insert into public.simhub_devices(id,owner_user_id,token_hash,connector_id,device_name,device_status)
+    values ('${sibling}','${owner}','${hash}','second','Sibling','active_unbound')`);
   await apply();
   await t.test('ACL including indirect defaults; claim and device checks',async()=>{
     for (const role of ['anon','authenticated','indirect','pitwall_learning_worker','service_role']) {
       if(role!=='service_role') await assert.rejects(fact(stop,role),{code:'42501'});
+      assert.equal((await one(`select has_table_privilege($1,'pitwall_learning.pit_fact_cutoff_v1','select,insert,update,delete,truncate') allowed`,[role])).allowed,false);
       assert.deepEqual(await one(`select has_column_privilege($1,'pitwall_learning.pit_loss_v2','stop_v1','select,update') s,
         has_column_privilege($1,'pitwall_learning.pit_loss_v2','gate_v1','select,update') g`,[role]),{s:false,g:false});
     }
@@ -142,6 +155,64 @@ test('private supplemental receipts', async t => {
     assert.deepEqual(await fact(stop),{error:'connector_update_required'});
     await exec('rollback');
   });
+  await t.test('device withdrawal never rotates sibling grants or invalidates other learning',async()=>{
+    await exec('begin');
+    try {
+      assert.equal((await call('simhub_store_pit_visit_v1',v,'service_role',hash)).result,'inserted');
+      assert.deepEqual(await fact(stop,'service_role',hash),ack(stop));
+      await exec(`update public.simhub_devices set token_hash=repeat('d',64) where id='${owner}'`);
+      assert.equal((await call('simhub_pit_visit_grant_v1',null,'service_role',hash)).policyUpdatedAt,v.policyUpdatedAt);
+      assert.deepEqual(await one('select count(*)::int n from pitwall_learning.pit_visit_read_v1'),{n:2});
+      assert.deepEqual(await fact(stop,'service_role',hash),ack(stop,'duplicate'));
+      assert.deepEqual(await fact(stop,'service_role','d'.repeat(64)),denied);
+    } finally { await exec('rollback'); }
+  });
+  await t.test('sibling revocation preserves real fuel and line selection',async()=>{
+    await exec('begin');
+    try {
+      // Reuse only the two synthetic seed functions, not their standalone psql harnesses.
+      for (const [fixture,signature] of [['line-shadow','public.fixture_line('],['fuel-source-guard','pg_temp.seed(']]) {
+        const sql=splitStatements(file(`tests/pitwall-learning-${fixture}.sql`)).find(s=>s.includes(`FUNCTION ${signature}`));
+        assert.ok(sql);
+        await exec(sql);
+      }
+      // Older seed helpers omit pooling; use explicit opt-out by default for this transaction only.
+      await exec(`alter table pitwall_learning.account_policy alter column pooling_enabled set default false;
+        grant usage on schema pitwall_learning to pitwall_learning_worker;
+        update pitwall_learning.runtime_settings set worker_enabled=true,shadow_enabled=true,
+          fuel_collection_started_at=now()-interval '1 day';
+        select public.fixture_line(1,1,1,date_trunc('second',now())-interval '1 second');
+        select pg_temp.seed(2,'0.7.6.11',true,'clean');
+        set local role pitwall_learning_worker;
+        do $$ declare j jsonb; begin
+          for j in select value from jsonb_array_elements(pitwall_learning.claim_jobs(20,60)) loop
+            assert pitwall_learning.materialize_capture_batch((j->>'job_id')::uuid,(j->>'lease_token')::uuid)->>'ok'='true';
+          end loop;
+        end $$;`);
+      await exec('reset role');
+      const selected=()=>one(`select (select count(*)::int from pitwall_learning.line_current) lines,
+        (select count(*)::int from pitwall_learning.source_revisions r where pitwall_learning.fuel_bound_route(r)='v2') fuel`);
+      assert.deepEqual(await selected(),{lines:1,fuel:1});
+      await exec(`insert into public.simhub_devices(id,owner_user_id,token_hash,connector_id,device_name,device_status)
+        select gen_random_uuid(),owner_user_id,repeat(md5(owner_user_id::text),2),'other-'||owner_user_id,'Other','active_unbound'
+        from pitwall_learning.account_policy where owner_user_id<>'${owner}';
+        update public.simhub_devices set revoked_at=now(),device_status='revoked' where device_name='Other'`);
+      assert.deepEqual(await selected(),{lines:1,fuel:1});
+    } finally { await exec('rollback'); }
+  });
+  await t.test('a pending fact cannot return via a late F2 parent after runtime reset',async()=>{
+    const visitUid='18a9a9ee-1b7c-4c7f-8d21-e97800cb72c4';
+    const late={...stop,visitUid};
+    await exec('begin');
+    try {
+      assert.deepEqual(await fact(late),{error:'parent_pending'});
+      await exec(`delete from pitwall_learning.runtime_settings;
+        insert into pitwall_learning.runtime_settings(id,capture_enabled,observation_enabled) values (1,true,true)`);
+      assert.equal((await store({...v,visitUid})).result,'inserted');
+      assert.deepEqual(await fact(late),denied);
+      assert.deepEqual(await fact(stop),denied);
+    } finally { await exec('rollback'); }
+  });
   await t.test('withdraw and re-enrol without client epoch update, stale replay refused',async()=>{
     for(const [table,off,on] of [
       ['pitwall_learning.account_policy','serving_enabled=false',`serving_enabled=true,updated_at='${v.policyUpdatedAt}'`],
@@ -153,13 +224,26 @@ test('private supplemental receipts', async t => {
       assert.deepEqual(await rows(),[{...before,stop_v1:null,gate_v1:null}]);
       await exec(`update ${table} set ${on}`);
       const fresh=(await grant()).policyUpdatedAt;
-      assert.notEqual(fresh,v.policyUpdatedAt);
+      assert.equal(fresh,v.policyUpdatedAt);
+      assert.deepEqual(await projection(),projected);
+      assert.deepEqual(await store(v),parentAck);
       assert.deepEqual(await fact(stop),denied);
+      assert.deepEqual(await fact(gate),denied);
+      const start=Date.now();
       const next={...v,policyUpdatedAt:fresh,visitUid:'18a9a9ee-1b7c-4c7f-8d21-e97800cb72c3',
-        entry:{...v.entry,capturedAt:stamp(Date.now()+1000)},exit:{...v.exit,capturedAt:stamp(Date.now()+51000)}};
+        entry:{...v.entry,capturedAt:stamp(start+2000)},exit:{...v.exit,capturedAt:stamp(start+52000)}};
       assert.equal((await store(next)).result,'inserted');
       const freshStop={...stop,visitUid:next.visitUid,policyUpdatedAt:fresh,entryAt:next.entry.capturedAt,exitAt:next.exit.capturedAt};
       assert.deepEqual(await fact(freshStop),ack(freshStop));
+      const staleGate={...freshStop,kind:'gate',facts:{...gate.facts,
+        b:{lo:tick(start-now+52900,641.9,.069),hi:tick(start-now+53100,642.1,.071)}}};
+      assert.deepEqual(await fact(staleGate),denied);
+      const freshGate={...staleGate,facts:{...staleGate.facts,
+        a:{lo:tick(start-now+900,589.9,.899),hi:tick(start-now+1100,590.1,.901)}}};
+      assert.deepEqual(await fact(freshGate),ack(freshGate));
+      // F2 accepts modest positive clock skew. Even that already-received parent must stay retired for facts.
+      await exec(`update ${table} set ${off}; update ${table} set ${on}`);
+      assert.deepEqual(await fact(freshStop),denied);
       await exec('rollback');
     }
   });
@@ -170,13 +254,24 @@ test('private supplemental receipts', async t => {
     assert.deepEqual(await rows(),[{...before,stop_v1:stop,gate_v1:gate}]);
     await exec('begin; update pitwall_learning.account_policy set capture_enabled=false');
     assert.deepEqual(await rows(),[{...before,stop_v1:null,gate_v1:null}]);
+    assert.deepEqual(await projection(),projected);
     await exec('rollback');
     await apply();
+    assert.deepEqual(await fact(stop),ack(stop,'duplicate'));
+    assert.equal((await call('simhub_store_pit_visit_v1',v,'service_role',hash)).result,'inserted');
+    assert.deepEqual(await fact(stop,'service_role',hash),ack(stop));
+    await disable();
+    await exec(`update public.simhub_devices set revoked_at=now(),device_status='revoked' where id='${sibling}';
+      update public.simhub_devices set revoked_at=null,device_status='active_unbound' where id='${sibling}'`);
+    assert.equal((await grant()).policyUpdatedAt,v.policyUpdatedAt);
+    assert.deepEqual(await store(v),parentAck);
+    await apply();
+    assert.deepEqual(await fact(stop,'service_role',hash),denied);
     assert.deepEqual(await fact(stop),ack(stop,'duplicate'));
     await disable();
     await exec(`update pitwall_learning.pit_loss_v2 set visit_body=jsonb_set(visit_body,'{entry,capturedAt}',to_jsonb('${stamp(now-181*86400000)}'::text));
       select pitwall_learning.fuel_worker_retention(1)`);
-    const [remaining]=await rows();
+    const remaining=(await rows()).find(row=>row.device_id===owner);
     assert.equal(remaining.stop_v1,null); assert.equal(remaining.gate_v1,null);
   });
 });

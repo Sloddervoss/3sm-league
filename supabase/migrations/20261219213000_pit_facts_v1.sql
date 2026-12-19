@@ -9,19 +9,27 @@ ALTER TABLE pitwall_learning.pit_loss_v2 DROP CONSTRAINT IF EXISTS pit_facts_par
 ALTER TABLE pitwall_learning.pit_loss_v2 ADD CONSTRAINT pit_facts_parent
   CHECK (visit_uid IS NOT NULL OR (stop_v1 IS NULL AND gate_v1 IS NULL));
 
--- F2 issues one account-wide epoch. Rotate even if a writer omitted updated_at
--- or tried to restore an old timestamp. Never infer revocation from pooling.
-CREATE OR REPLACE FUNCTION pitwall_learning.pit_fact_epoch_v1() RETURNS trigger
-LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
+-- Never rotate the shared F2/fuel/line policy clock. Remove the earlier draft
+-- trigger on reapply. Watermarks survive safe disable and empty fact slots.
+DROP TRIGGER IF EXISTS pit_fact_epoch_v1 ON pitwall_learning.account_policy;
+DROP FUNCTION IF EXISTS pitwall_learning.pit_fact_epoch_v1();
+CREATE TABLE IF NOT EXISTS pitwall_learning.pit_fact_cutoff_v1 (
+  owner_id uuid UNIQUE REFERENCES pitwall_learning.account_policy(owner_user_id) ON DELETE CASCADE,
+  device_id uuid UNIQUE REFERENCES public.simhub_devices(id) ON DELETE CASCADE,
+  runtime boolean UNIQUE CHECK (runtime),
+  since_at timestamptz NOT NULL,
+  CHECK (num_nonnulls(owner_id,device_id,runtime)=1)
+);
+ALTER TABLE pitwall_learning.pit_fact_cutoff_v1 ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON pitwall_learning.pit_fact_cutoff_v1 FROM PUBLIC,anon,authenticated,service_role;
+DO $$
+DECLARE grantee_role regrole;
 BEGIN
-  NEW.updated_at := greatest(NEW.updated_at,OLD.updated_at+interval '1 microsecond',clock_timestamp());
-  RETURN NEW;
+  FOR grantee_role IN SELECT DISTINCT a.grantee::regrole FROM pg_class c,LATERAL aclexplode(c.relacl) a
+    WHERE c.oid='pitwall_learning.pit_fact_cutoff_v1'::regclass AND a.grantee<>c.relowner LOOP
+    EXECUTE format('REVOKE ALL ON pitwall_learning.pit_fact_cutoff_v1 FROM %s',grantee_role);
+  END LOOP;
 END $$;
-CREATE OR REPLACE TRIGGER pit_fact_epoch_v1 BEFORE UPDATE ON pitwall_learning.account_policy
-FOR EACH ROW WHEN (OLD.updated_at IS DISTINCT FROM NEW.updated_at OR OLD.policy_version<>NEW.policy_version
-  OR OLD.capture_enabled<>NEW.capture_enabled OR OLD.personal_fit_enabled<>NEW.personal_fit_enabled
-  OR OLD.serving_enabled<>NEW.serving_enabled OR NEW.retention_source_days<OLD.retention_source_days)
-EXECUTE FUNCTION pitwall_learning.pit_fact_epoch_v1();
 
 -- Lock order follows the grant. Device re-pair/renewal after expiry and global
 -- stop/start also invalidate pending receipts. Parent bodies remain immutable;
@@ -30,19 +38,32 @@ CREATE OR REPLACE FUNCTION pitwall_learning.pit_fact_withdraw_v1() RETURNS trigg
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
   IF TG_RELID='pitwall_learning.account_policy'::regclass THEN
+    INSERT INTO pitwall_learning.pit_fact_cutoff_v1 AS c(owner_id,since_at) VALUES(NEW.owner_user_id,clock_timestamp())
+      ON CONFLICT(owner_id) DO UPDATE SET since_at=greatest(c.since_at,excluded.since_at);
     UPDATE pitwall_learning.pit_loss_v2 SET stop_v1=NULL,gate_v1=NULL
-      WHERE owner_user_id=OLD.owner_user_id AND (stop_v1 IS NOT NULL OR gate_v1 IS NOT NULL);
+      WHERE owner_user_id=NEW.owner_user_id AND (stop_v1 IS NOT NULL OR gate_v1 IS NOT NULL);
   ELSIF TG_RELID='public.simhub_devices'::regclass THEN
-    UPDATE pitwall_learning.account_policy SET updated_at=updated_at+interval '1 microsecond'
-      WHERE owner_user_id IN (OLD.owner_user_id,NEW.owner_user_id);
+    INSERT INTO pitwall_learning.pit_fact_cutoff_v1 AS c(device_id,since_at) VALUES(NEW.id,clock_timestamp())
+      ON CONFLICT(device_id) DO UPDATE SET since_at=greatest(c.since_at,excluded.since_at);
+    UPDATE pitwall_learning.pit_loss_v2 SET stop_v1=NULL,gate_v1=NULL
+      WHERE device_id=NEW.id AND visit_uid IS NOT NULL AND (stop_v1 IS NOT NULL OR gate_v1 IS NOT NULL);
   ELSE
-    UPDATE pitwall_learning.account_policy SET updated_at=updated_at+interval '1 microsecond';
+    INSERT INTO pitwall_learning.pit_fact_cutoff_v1 AS c(runtime,since_at) VALUES(true,clock_timestamp())
+      ON CONFLICT(runtime) DO UPDATE SET since_at=greatest(c.since_at,excluded.since_at);
+    UPDATE pitwall_learning.pit_loss_v2 SET stop_v1=NULL,gate_v1=NULL WHERE stop_v1 IS NOT NULL OR gate_v1 IS NOT NULL;
   END IF;
   RETURN NULL;
 END $$;
 CREATE OR REPLACE TRIGGER pit_fact_policy_v1 AFTER UPDATE ON pitwall_learning.account_policy
-  FOR EACH ROW WHEN (OLD.updated_at IS DISTINCT FROM NEW.updated_at)
+  FOR EACH ROW WHEN (OLD.updated_at IS DISTINCT FROM NEW.updated_at OR OLD.policy_version<>NEW.policy_version
+    OR OLD.capture_enabled<>NEW.capture_enabled OR OLD.personal_fit_enabled<>NEW.personal_fit_enabled
+    OR OLD.serving_enabled<>NEW.serving_enabled OR NEW.retention_source_days<OLD.retention_source_days)
   EXECUTE FUNCTION pitwall_learning.pit_fact_withdraw_v1();
+-- Also cover delete/recreate with the same identifiers and policy timestamp.
+CREATE OR REPLACE TRIGGER pit_fact_policy_start_v1 AFTER INSERT ON pitwall_learning.account_policy
+  FOR EACH ROW EXECUTE FUNCTION pitwall_learning.pit_fact_withdraw_v1();
+CREATE OR REPLACE TRIGGER pit_fact_device_start_v1 AFTER INSERT ON public.simhub_devices
+  FOR EACH ROW EXECUTE FUNCTION pitwall_learning.pit_fact_withdraw_v1();
 CREATE OR REPLACE TRIGGER pit_fact_device_v1 AFTER UPDATE OF owner_user_id,paired_at,revoked_at,expires_at,token_hash
   ON public.simhub_devices FOR EACH ROW WHEN (OLD.owner_user_id IS DISTINCT FROM NEW.owner_user_id
     OR OLD.paired_at IS DISTINCT FROM NEW.paired_at OR OLD.revoked_at IS DISTINCT FROM NEW.revoked_at
@@ -52,7 +73,9 @@ CREATE OR REPLACE TRIGGER pit_fact_device_v1 AFTER UPDATE OF owner_user_id,paire
 CREATE OR REPLACE TRIGGER pit_fact_runtime_v1 AFTER UPDATE ON pitwall_learning.runtime_settings
   FOR EACH ROW WHEN (OLD.capture_enabled<>NEW.capture_enabled OR OLD.observation_enabled<>NEW.observation_enabled)
   EXECUTE FUNCTION pitwall_learning.pit_fact_withdraw_v1();
-CREATE OR REPLACE TRIGGER pit_fact_runtime_reset_v1 AFTER DELETE OR TRUNCATE ON pitwall_learning.runtime_settings
+CREATE OR REPLACE TRIGGER pit_fact_runtime_start_v1 AFTER INSERT OR DELETE ON pitwall_learning.runtime_settings
+  FOR EACH ROW EXECUTE FUNCTION pitwall_learning.pit_fact_withdraw_v1();
+CREATE OR REPLACE TRIGGER pit_fact_runtime_reset_v1 AFTER TRUNCATE ON pitwall_learning.runtime_settings
   FOR EACH STATEMENT EXECUTE FUNCTION pitwall_learning.pit_fact_withdraw_v1();
 
 -- Existing periodic worker, including idle cohorts. Keep its signature, output,
@@ -174,7 +197,7 @@ DECLARE
   d public.simhub_devices%ROWTYPE; g pitwall_learning.pit_visit_grants%ROWTYPE;
   saved pitwall_learning.pit_loss_v2%ROWTYPE; actual pitwall_learning.pit_loss_v2%ROWTYPE;
   uid uuid; kind text:=p_fact->>'kind'; measured numeric[]; minimum_version text; entered timestamptz;
-  slot jsonb; result text:='duplicate';
+  slot jsonb; result text:='duplicate'; cutoff timestamptz;
 BEGIN
   IF auth.role() IS DISTINCT FROM 'service_role' THEN RAISE insufficient_privilege; END IF;
   SELECT * INTO d FROM public.simhub_devices WHERE token_hash=p_token_hash
@@ -195,6 +218,12 @@ BEGIN
   IF simhub_updates.parts(p_fact->>'connectorVersion')<simhub_updates.parts(minimum_version)
   THEN RETURN '{"error":"connector_update_required"}'; END IF;
   entered:=(p_fact->>'entryAt')::timestamptz;
+  -- Read after locking all grant sources. A gate starts at its first sample,
+  -- not entry. Reject a late parent too, even when policyUpdatedAt was reused.
+  SELECT max(since_at) INTO cutoff FROM pitwall_learning.pit_fact_cutoff_v1
+    WHERE owner_id=d.owner_user_id OR device_id=d.id OR runtime=true;
+  IF entered<=cutoff OR (p_fact#>>'{facts,a,lo,capturedAt}')::timestamptz<=cutoff
+  THEN RETURN '{"error":"policy_denied"}'; END IF;
   IF entered<clock_timestamp()-make_interval(days=>g.retention_source_days) THEN RETURN '{"error":"visit_out_of_window"}'; END IF;
   IF NOT pg_try_advisory_xact_lock(143500,hashtext(d.owner_user_id::text)) THEN RETURN '{"error":"unavailable"}'; END IF;
   uid:=(p_fact->>'visitUid')::uuid;
@@ -204,6 +233,8 @@ BEGIN
     THEN RETURN '{"error":"visit_out_of_window"}'; END IF;
     RETURN '{"error":"parent_pending"}';
   END IF;
+  -- An already accepted parent can be clock-skewed into the future.
+  IF saved.received_at<=cutoff THEN RETURN '{"error":"policy_denied"}'; END IF;
   IF saved.owner_user_id IS DISTINCT FROM d.owner_user_id OR saved.visit_epoch IS DISTINCT FROM g.updated_at
     OR saved.policy_version IS DISTINCT FROM g.policy_version OR saved.visit_exit_at IS DISTINCT FROM (p_fact->>'exitAt')::timestamptz
     OR saved.visit_body#>'{entry,capturedAt}' IS DISTINCT FROM p_fact->'entryAt'
@@ -244,7 +275,7 @@ DECLARE fn regprocedure; grantee_role regrole;
 BEGIN
   FOREACH fn IN ARRAY ARRAY['public.simhub_store_pit_fact_v1(text,jsonb)'::regprocedure,
     'pitwall_learning.pit_fact_measure_v1(jsonb)'::regprocedure,'pitwall_learning.pit_fact_stamp_v1(text)'::regprocedure,
-    'pitwall_learning.pit_fact_number_v1(jsonb,numeric,integer)'::regprocedure,'pitwall_learning.pit_fact_epoch_v1()'::regprocedure,
+    'pitwall_learning.pit_fact_number_v1(jsonb,numeric,integer)'::regprocedure,
     'pitwall_learning.pit_fact_withdraw_v1()'::regprocedure,'pitwall_learning.prune_pit_facts_v1(integer)'::regprocedure] LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC,anon,authenticated,service_role',fn);
     FOR grantee_role IN SELECT DISTINCT a.grantee::regrole FROM pg_proc p,LATERAL aclexplode(p.proacl) a
