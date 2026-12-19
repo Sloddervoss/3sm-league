@@ -68,7 +68,8 @@ namespace ThreeSM.EnduranceConnector
         private long? _tick;
         private double? _time;
         private DateTime _utc;
-        private ObservationLapContext _context;
+        private string _carId, _trackConfig;
+        private int? _trackId, _sessionNumber, _sessionUniqueId;
         private string _driver;
 
         // Never flush an open local/previous epoch into a newly authorized queue.
@@ -227,7 +228,8 @@ namespace ThreeSM.EnduranceConnector
         private void ClearIdentity()
         {
             _interruptedSession = _candidate = _driver = null;
-            _context = null;
+            _carId = _trackConfig = null;
+            _trackId = _sessionNumber = _sessionUniqueId = null;
             _lap = null;
             _skipPartialLap = false;
             _tick = null;
@@ -249,8 +251,25 @@ namespace ThreeSM.EnduranceConnector
         {
             if (!StrongSession(session)) return false;
             int split = session.LastIndexOf("-s", StringComparison.Ordinal);
-            return observed == null || observed == session.Substring(0, split)
-                || observed == "sim" + session.Substring(split);
+            if (observed == null || observed == session.Substring(0, split)
+                || observed == "sim" + session.Substring(split)) return true;
+
+            // The SDK exposes only the first available key (sub > event > uid).
+            // A downgrade cannot prove continuity, nor does it prove a new run.
+            // A different number or a different key of the same kind still can.
+            int suffix = observed.LastIndexOf("-s", StringComparison.Ordinal);
+            if (suffix > 4 && observed.Substring(suffix) != session.Substring(split)) return false;
+            bool sub = session.StartsWith("sim-sub", StringComparison.Ordinal);
+            return (sub && observed.StartsWith("sim-event", StringComparison.Ordinal))
+                || ((sub || session.StartsWith("sim-event", StringComparison.Ordinal))
+                    && observed.StartsWith("sim-uid", StringComparison.Ordinal));
+        }
+
+        private static string FallbackKey(string id, string prefix)
+        {
+            if (id == null || !id.StartsWith(prefix, StringComparison.Ordinal)) return null;
+            int suffix = id.LastIndexOf("-s", StringComparison.Ordinal);
+            return suffix > 4 ? id.Substring(0, suffix) : id;
         }
 
         private bool Conflict(TelemetrySample sample)
@@ -259,10 +278,9 @@ namespace ThreeSM.EnduranceConnector
             return sample.SdkTick < _tick || sample.SessionTimeSeconds < _time
                 || sample.LapNumber < _lap || sample.ObservedAtUtc < _utc
                 || (_driver != null && sample.CurrentDriverId != null && sample.CurrentDriverId != _driver)
-                || (_context != null && c != null && (
-                    Changed(_context.CarId, c.CarId) || Changed(_context.TrackConfig, c.TrackConfig)
-                    || Changed(_context.TrackId, c.TrackId) || Changed(_context.SessionNumber, c.SessionNumber)
-                    || Changed(_context.SessionUniqueId, c.SessionUniqueId)));
+                || (c != null && (Changed(_carId, c.CarId) || Changed(_trackConfig, c.TrackConfig)
+                    || Changed(_trackId, c.TrackId) || Changed(_sessionNumber, c.SessionNumber)
+                    || Changed(_sessionUniqueId, c.SessionUniqueId)));
         }
 
         private static bool Changed<T>(T previous, T current)
@@ -278,6 +296,13 @@ namespace ThreeSM.EnduranceConnector
             // Normal intra-lap driver/context changes belong to the accumulator;
             // only use them as a veto when handling an identity interruption.
             bool conflict = (missing || _interruptedSession != null) && Conflict(sample);
+            bool repeatedFallback = missing && _interruptedSession != null && observed == _candidate
+                && StrongSession(observed);
+            if (missing && _interruptedSession != null && observed != _candidate)
+            {
+                conflict |= Changed(FallbackKey(_candidate, "sim-event"), FallbackKey(observed, "sim-event"))
+                    || Changed(FallbackKey(_candidate, "sim-uid"), FallbackKey(observed, "sim-uid"));
+            }
             if (sample.LapNumber > _lap) _skipPartialLap = false;
             if (!_ended && _interruptedSession == null && missing && !conflict)
             {
@@ -301,7 +326,9 @@ namespace ThreeSM.EnduranceConnector
                 }
                 // One second of stable identity lets trackers restart mid-lap.
                 // Never integrate a partial tail as a complete lap.
-                bool boundary = observed == session && sample.LapNumber > _lap;
+                // A full fallback seen on both sides of the line can start a
+                // fresh lap there, not a continuation of the discarded lap.
+                bool boundary = (observed == session || repeatedFallback) && sample.LapNumber > _lap;
                 waiting = !conflict && (missing || observed == session) && !boundary
                     && (sample.ObservedAtUtc - _candidateSince).TotalSeconds < 1;
                 if (!waiting)
@@ -320,7 +347,17 @@ namespace ThreeSM.EnduranceConnector
             _lap = sample.LapNumber ?? _lap;
             _utc = sample.ObservedAtUtc;
             _driver = sample.CurrentDriverId ?? _driver;
-            _context = sample.ObservationLapContext ?? _context;
+            // Keep last known evidence for conflict checks only. A partial tick
+            // must not erase a veto or backfill any field of the actual sample.
+            var context = sample.ObservationLapContext;
+            if (context != null)
+            {
+                _carId = context.CarId ?? _carId;
+                _trackConfig = context.TrackConfig ?? _trackConfig;
+                _trackId = context.TrackId ?? _trackId;
+                _sessionNumber = context.SessionNumber ?? _sessionNumber;
+                _sessionUniqueId = context.SessionUniqueId ?? _sessionUniqueId;
+            }
             if (waiting) return false;
             sample.SegmentId = _segmentId;
             sample.ObservedSessionId = _observedSessionId;
