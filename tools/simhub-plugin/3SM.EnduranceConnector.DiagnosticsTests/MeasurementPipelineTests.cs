@@ -266,7 +266,91 @@ internal static class MeasurementPipelineTests
             && x.ObservedSessionId == null && x.FuelStartLitres == 60),
             "recovering the Race ID does not backfill the anonymous lap");
         IdentityGaps(Check);
+        HostFallbacks(Check);
         return count;
+    }
+
+    private static void HostFallbacks(Action<string, bool, string> check)
+    {
+        const string sub = "sim-sub11-s1";
+        using var client = new System.Net.Http.HttpClient();
+        ObservationProducerHost Host(out MeasurementOutbox box)
+        {
+            box = new MeasurementOutbox(Path.Combine(NewDirectory(), "q"));
+            var binding = new ObservationPairingBinding("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                "11111111-2222-4333-8444-555555555555", 7, true);
+            return new ObservationProducerHost(box, new MeasurementIdFactory(),
+                new ObservationProducerIdentity("synthetic", binding), () => false, () => false,
+                _ => throw new InvalidOperationException(), new HttpObservationSendTransport(client, 16384),
+                () => "{}", null, () => T0);
+        }
+        string Tick(ObservationProducerHost host, int i, string id, int? uid = 42, string car = "car")
+        {
+            var sample = new TelemetrySample { ObservedAtUtc = T0.AddMilliseconds(i*50), SdkTick = i,
+                SessionTimeSeconds = i*.05, LapNumber = i < 220 ? 1 : i < 2200 ? 2 : 3,
+                ObservedSessionId = id, FuelLitres = 50-i*.001, CurrentDriverId = "driver",
+                TrackTempC = 30, LatAccelG = 1, OnPitRoad = false };
+            host.BindSample(sample, new ObservationLapContext(car, 123, "Track", "GP", uid,
+                id.EndsWith("-s1") ? 1 : (int?)null));
+            host.Observe(sample);
+            return sample.SegmentId;
+        }
+
+        foreach (var alt in new[] { "sim-event99-s1", "sim-uid42-s1", "sim-event99", "sim-uid42", "sim-sub11" })
+        {
+            using var host = Host(out var box);
+            var first = Tick(host, 0, sub);
+            bool isolated = true;
+            for (int i = 1; i < 200; i++)
+            {
+                var segment = Tick(host, i, i%10 == 9 ? alt : sub);
+                if (i >= 9 && segment != null) isolated = false;
+            }
+            check("L42-" + alt, first != null && isolated && box.LapCount == 0 && box.DroppedLaps == 0,
+                $"fallback {alt}: queued={box.LapCount} dropped={box.DroppedLaps}");
+            for (int i = 200; i <= 2200; i++) Tick(host, i, sub);
+            var rows = box.Due(T0.AddHours(1), 5, 32).Laps.Select(Summary).ToList();
+            check("L43-" + alt, rows.Count == 1 && rows[0].Complete == true && rows[0].LapNumber == 2
+                && rows[0].ObservedSessionId == sub && rows[0].SegmentId != first
+                && rows[0].FuelStartLitres == 49.78 && box.DroppedLaps == 0,
+                $"99s intact after {alt}: queued={box.LapCount} dropped={box.DroppedLaps}");
+        }
+        foreach (var id in new[] { "sim-event99-s1", "sim-uid42-s1" })
+        {
+            using var host = Host(out var box);
+            var first = Tick(host, 0, id);
+            for (int i = 1; i <= 220; i++) Tick(host, i, id);
+            var rows = box.Due(T0.AddHours(1), 5, 5).Laps.Select(Summary).ToList();
+            check("L44-" + id, first != null && rows.Count == 1 && rows[0].Complete == true
+                && rows[0].SegmentId == first && rows[0].ObservedSessionId == id,
+                "stable fallback remains measurable");
+            using var switched = Host(out var history);
+            var old = Tick(switched, 218, sub);
+            Tick(switched, 219, id);
+            for (int i = 220; i <= 2200; i++) Tick(switched, i, id);
+            var recovered = history.Due(T0.AddHours(1), 5, 5).Laps.Select(Summary).ToList();
+            check("L46-" + id, recovered.Count == 1 && recovered[0].Complete == true
+                && recovered[0].SegmentId != old && recovered[0].ObservedSessionId == id
+                && recovered[0].LapNumber == 2 && recovered[0].FuelStartLitres == 49.78,
+                "stable fallback across the line starts its own clean lap");
+        }
+        using (var host = Host(out _))
+        {
+            var first = Tick(host, 0, sub);
+            var gap = Tick(host, 1, "sim-event99-s1");
+            var changed = Tick(host, 2, "sim-event100-s1");
+            check("L47", gap == null && changed != null && changed != first,
+                "contradictory event during quarantine is a hard boundary");
+        }
+        foreach (var change in new[] { "number", "uid", "car", "return" })
+        {
+            using var host = Host(out _);
+            var first = Tick(host, 0, sub);
+            if (change == "return") Tick(host, 1, "sim-event99", null);
+            var next = Tick(host, 2, change == "number" ? "sim-event99-s2" : change == "return" ? sub : "sim-event99-s1",
+                change == "uid" || change == "return" ? 43 : 42, change == "car" ? "other" : "car");
+            check("L45-" + change, next != null && next != first, "hard context boundary: " + change);
+        }
     }
 
     private static void IdentityGaps(Action<string, bool, string> check)
