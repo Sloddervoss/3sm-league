@@ -99,7 +99,7 @@ export function RaceTelemetryStrip({ v3, live, plannedLaps, plannedDurationMinut
         const band = root?.querySelector<HTMLElement>("[data-pitwall-decision-band]");
         band?.focus({ preventScroll: true });
         band?.scrollIntoView({ block: "start" });
-      }}>{english ? "Pit advice ↑" : "Pitadvies ↑"}</button></>} group="sectoren" className={`${sectorCount>3 ? "pitwall-many-sectors" : ""}${(previous || (sectors != null && !usingSectorUpdates && !live)) ? " opacity-60" : ""}`} dimmed={sectors != null && !usingSectorUpdates && (!live || previous)}>
+      }}>{english ? "Pit advice ↓" : "Pitadvies ↓"}</button></>} group="sectoren" className={`${sectorCount>3 ? "pitwall-many-sectors" : ""}${(previous || (sectors != null && !usingSectorUpdates && !live)) ? " opacity-60" : ""}`} dimmed={sectors != null && !usingSectorUpdates && (!live || previous)}>
         {sectorCount === 0 && <Cell label="Sectorindeling onbekend" value="—" compact />}
         {usingSectorUpdates && Array.from({length:sectorCount},(_,i)=>(
           <SectorKpi key={i} label={`S${i+1}`} stableLayout={stableLayout} slot={playerTiming?.slots[i] ?? null} compact={sectorCount>3} />

@@ -209,7 +209,7 @@ export const PitwallTab = ({ event }: Props) => {
   const ownBestLap = (isDemo ? null : real.v3?.timing?.bestLapTimeSeconds) ?? pace?.bestLapSeconds ?? null;
 
   const connectionState = isLive ? "live" : real.telemetryState?.status === "delayed" || real.context?.status === "stale_telemetry" ? "stale" : "offline";
-  const statusNote = isLive && !canAdvise ? "Alleen telemetrie · geen raceadvies" : isLive ? (strategy?.strategy_status === "low_sample" ? "Advies in opbouw" : undefined)
+  const statusNote = isLive ? undefined
     : isDemo ? "Planning blijft beschikbaar" : real.telemetryState?.message;
   const sourceKey = isDemo ? `demo:${demoScenario}` : real.sourceKey;
 
@@ -221,10 +221,6 @@ export const PitwallTab = ({ event }: Props) => {
       data-pitwall-focus={isFocusMode ? "true" : undefined}
       data-pitwall-mode="endurance"
     >
-      {strategy ? <DecisionBand advice={canAdvise ? advice : withoutLiveTelemetry(advice)}
-              live={isDemo ? undefined : isLive} capturedAt={isDemo ? null : real.v3?.capturedAt}
-              currentDriver={isDemo ? null : real.v3?.identity?.currentDriverName} nextDriver={nextDriverName} /> : undefined}
-
       {/* === CONTEXTREGEL — race, team, rijder, verbindingsstatus === */}
       <PitwallContextBar
         eyebrow="3SM · Endurance"
@@ -356,6 +352,9 @@ export const PitwallTab = ({ event }: Props) => {
 
         <div className="min-w-0 space-y-3 2xl:col-start-1 2xl:row-start-1">
           <PitwallDashboard key={sourceKey}
+            decision={strategy ? <DecisionBand advice={canAdvise ? advice : withoutLiveTelemetry(advice)}
+              live={isDemo ? undefined : isLive} capturedAt={isDemo ? null : real.v3?.capturedAt}
+              currentDriver={isDemo ? null : real.v3?.identity?.currentDriverName} nextDriver={nextDriverName} /> : undefined}
             kpi={<RaceTelemetryStrip contextKey={isLive || real.telemetryState?.status === "delayed" ? sourceKey : undefined} plannedLaps={event.plannedLaps} plannedDurationMinutes={event.plannedDurationMinutes} v3={isDemo ? null : real.v3 ?? null} live={isLive} />}
 
             notice={isLive && !canAdvise ? <PitSectorClockLine raw={real.v3?.sectorProgress} /> :
