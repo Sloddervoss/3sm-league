@@ -61,7 +61,11 @@ namespace ThreeSM.EnduranceConnector.Updater
                 ValidatePaths(target, staged, simHubPath);
                 ValidatePayload(staged, expectedHash, expectedVersion, expectedLength);
                 simHubProcess = AcquireSimHubProcess(pid, startedUtcTicks, simHubPath, noRestart);
-                SignalReady(readyEventName, pid);
+                if (!SignalReady(readyEventName, pid))
+                {
+                    Log("Automatische sluiting niet bevestigd; staging blijft behouden.");
+                    return 0;
+                }
                 bool waiting = false;
                 try
                 {
@@ -373,17 +377,31 @@ namespace ThreeSM.EnduranceConnector.Updater
             }
         }
 
-        private static void SignalReady(string readyEventName, int pid)
+        private static bool SignalReady(string readyEventName, int pid)
         {
-            if (pid <= 0 && string.IsNullOrWhiteSpace(readyEventName)) return;
+            if (pid <= 0 && string.IsNullOrWhiteSpace(readyEventName)) return true;
             if (string.IsNullOrWhiteSpace(readyEventName) ||
-                !Regex.IsMatch(readyEventName, @"^Local\\3SM\.EnduranceConnector\.Updater\.Ready\.[0-9a-f]{32}$", RegexOptions.CultureInvariant))
+                !Regex.IsMatch(readyEventName, @"^Local\\3SM\.EnduranceConnector\.Updater\.(Auto)?Ready\.[0-9a-f]{32}\z", RegexOptions.CultureInvariant))
                 throw new InvalidDataException("Ongeldige updater ready-eventnaam.");
-            using (var readyEvent = EventWaitHandle.OpenExisting(readyEventName))
+            // Open beide antwoorden vóór Ready. Alleen een bevestigde automatische
+            // sluiting mag door naar de exit-wacht (en eventueel WAITING_FOR_RESTART).
+            var automatic = readyEventName.Contains(".AutoReady.");
+            try
             {
-                readyEvent.Set();
+                using (var readyEvent = EventWaitHandle.OpenExisting(readyEventName))
+                using (var cancel = automatic ? EventWaitHandle.OpenExisting(readyEventName + ".Cancel") : null)
+                using (var closed = automatic ? EventWaitHandle.OpenExisting(readyEventName + ".Closed") : null)
+                {
+                    readyEvent.Set();
+                    Log("Procesidentiteit bevestigd; plugin mag SimHub nu afsluiten.");
+                    return !automatic || WaitHandle.WaitAny(new WaitHandle[] { cancel, closed }, TimeSpan.FromMinutes(2)) == 1;
+                }
             }
-            Log("Procesidentiteit bevestigd; plugin mag SimHub nu afsluiten.");
+            catch (WaitHandleCannotBeOpenedException) when (automatic)
+            {
+                // De plugin heeft de handshake al afgebroken (bijvoorbeeld na een timeout).
+                return false;
+            }
         }
 
         private static void WaitForSimHubExit(Process process, bool noRestart, TimeSpan timeout)
