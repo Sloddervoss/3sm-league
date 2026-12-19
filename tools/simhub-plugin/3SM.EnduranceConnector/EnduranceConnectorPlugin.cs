@@ -2437,7 +2437,7 @@ namespace ThreeSM.EnduranceConnector
                 {
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                     request.Content = new StringContent(body, Encoding.UTF8, "application/json");
-                    using (var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false))
+                    using (var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false))
                     {
                         if (diagnosticsAtAttempt != null) diagnosticsAtAttempt.RecordIngestResult(attemptUtc, (int)response.StatusCode, response.IsSuccessStatusCode);
                         ingestResultRecorded = true;
@@ -2758,19 +2758,8 @@ namespace ThreeSM.EnduranceConnector
 
         private static async Task<string> ReadBoundedResponseAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
         {
-            using (var input = await content.ReadAsStreamAsync().ConfigureAwait(false))
-            using (var output = new MemoryStream())
-            {
-                var buffer = new byte[4096];
-                while (true)
-                {
-                    var read = await input.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
-                    if (read == 0) break;
-                    if (output.Length + read > maxBytes) throw new HttpRequestException("response is te groot");
-                    output.Write(buffer, 0, read);
-                }
-                return Encoding.UTF8.GetString(output.ToArray());
-            }
+            var bytes = await BoundedResponse.ReadAsync(content, maxBytes, TimeSpan.FromSeconds(4), cancellationToken).ConfigureAwait(false);
+            return Encoding.UTF8.GetString(bytes);
         }
 
         private static async Task DownloadUpdateAsync(Uri downloadUri, string destination, int maxBytes, CancellationToken cancellationToken)
@@ -2782,23 +2771,14 @@ namespace ThreeSM.EnduranceConnector
                 using (var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false))
                 {
                     if (!response.IsSuccessStatusCode) throw new HttpRequestException("download HTTP " + (int)response.StatusCode);
-                    if (response.Content.Headers.ContentLength.HasValue && response.Content.Headers.ContentLength.Value > maxBytes)
-                        throw new HttpRequestException("updatebestand is te groot");
-
-                    using (var input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                    // Only a complete download (at most MaxUpdateBytes) may open the
+                    // staging file. A late read cannot overwrite a subsequent retry.
+                    var bytes = await BoundedResponse.ReadAsync(response.Content, maxBytes, client.Timeout, cancellationToken).ConfigureAwait(false);
+                    if (bytes.Length == 0) throw new HttpRequestException("updatebestand is leeg");
+                    cancellationToken.ThrowIfCancellationRequested();
                     using (var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None))
                     {
-                        var buffer = new byte[81920];
-                        var total = 0;
-                        while (true)
-                        {
-                            var read = await input.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
-                            if (read == 0) break;
-                            total += read;
-                            if (total > maxBytes) throw new HttpRequestException("updatebestand is te groot");
-                            await output.WriteAsync(buffer, 0, read, cancellationToken).ConfigureAwait(false);
-                        }
-                        if (total == 0) throw new HttpRequestException("updatebestand is leeg");
+                        await output.WriteAsync(bytes, 0, bytes.Length, cancellationToken).ConfigureAwait(false);
                         await output.FlushAsync(cancellationToken).ConfigureAwait(false);
                     }
                 }
