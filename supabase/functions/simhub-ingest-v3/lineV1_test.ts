@@ -98,18 +98,27 @@ Deno.test("real ingest: scoped top-level lineV1 only; in-flight rows stay privat
       if (flag === null) Deno.env.delete(env[4]); else Deno.env.set(env[4], flag);
       await import(new URL(`./index.ts?line=${++isolate}`, import.meta.url).href);
     };
-    const send = async (ready: boolean, queried: boolean, mode = "on", bootstrap = false) => {
+    const source = { connectorVersion: "0.7.6.12" };
+    const capabilities = { revision: 1, lapSummaries: 1 };
+    const send = async (ready: boolean, queried: boolean, mode = "on", bootstrap = false,
+      client: { source?: unknown; capabilities?: unknown } = { source, capabilities }) => {
       probes = []; writes = [];
       const response = await handler(new Request("http://line.invalid/functions/v1/simhub-ingest-v3", {
         method: "POST", headers: { Authorization: "Bearer synthetic-device-token-000000000000000000", "Content-Type": "application/json" },
-        body: JSON.stringify({ ...fixture, capturedAt: new Date().toISOString(), sequence: 1, lineV1: true,
+        body: JSON.stringify({ ...fixture, source: client.source, capabilities: client.capabilities,
+          capturedAt: new Date().toISOString(), sequence: 1, lineV1: true,
           lapSummaries: bootstrap ? undefined : [{ ...row, observation }, { ...row, summaryUid: ownerUserId, observation: { ...base, lineV1: null } }] }),
       }));
       const json = await response.json();
       equal(response.status, 202);
       equal(writes.length, 1);
       const { p_laps, p_v3_normalized } = writes[0];
-      ok(!/lineV1|lapSummaries|fuelQuality|coastMs/.test(JSON.stringify(p_v3_normalized)));
+      // Only a numeric capability may share the private lap array's name.
+      ok(!/lineV1|fuelQuality|coastMs/.test(JSON.stringify(p_v3_normalized)));
+      const publicFrame = structuredClone(p_v3_normalized);
+      const supported = (publicFrame.capabilities as { supported?: Record<string, unknown> } | null)?.supported;
+      if (typeof supported?.lapSummaries === "number") delete supported.lapSummaries;
+      ok(!JSON.stringify(publicFrame).includes("lapSummaries"));
       equal(p_laps?.map(l => l.observation), !bootstrap && mode === "on" ? [observation] : undefined);
       if (p_laps) {
         equal(p_laps[0].fuelStartLitres, row.fuelStartLitres);
@@ -125,12 +134,25 @@ Deno.test("real ingest: scoped top-level lineV1 only; in-flight rows stay privat
         equal(json.observation, { enabled: true, available: true, mode, policy, identity: { deviceId, ownerUserId }, observationSchemas: [1, 2] });
       }
       equal(probes, queried ? [{}] : []);
+      return json.observation;
     };
     for (const flag of [null, "false", "TRUE", " true"]) { await start(flag); await send(false, false); }
     await start("true", false); await send(false, false);
     await start("true", true, false); await send(false, false, "off");
     available = false; await start("true"); await send(false, false, "unavailable");
     available = true; await start("true"); await send(true, true, "on", true); await send(true, true);
+    // Same isolate and authenticated device: no sticky upgrade after a downgrade.
+    for (const client of [
+      ...["0.7.6.11", "0.7.6.13", "0.8.0.0", " 0.7.6.12", "0.7.6.12-beta", null, undefined].map(
+        connectorVersion => ({ source: { connectorVersion, simHubVersion: "0.7.6.12" }, capabilities })),
+      { capabilities }, { source }, { source, capabilities: { revision: 1, lapSummary: 1 } },
+      { source, capabilities: { ...capabilities, revision: 2 } },
+      ...[0, 2, "1", true].map(lapSummaries => ({ source, capabilities: { revision: 1, lapSummaries } })),
+    ]) {
+      equal(await send(false, false, "on", false, client),
+        { enabled: true, available: true, mode: "on", policy, identity: { deviceId, ownerUserId } });
+    }
+    await send(true, true, "on", true, { source, capabilities: { revision: 1, supported: { lapSummaries: 1 } } });
     for (policy of [null, { ...allow, captureAllowed: false }, { ...allow, policyVersion: 3 }]) await send(false, false);
     policy = { ...allow, policyVersion: 1 };
     for (probe of [false, null, "true", [true], { available: true }, "error", "timeout"]) await send(false, true);

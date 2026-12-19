@@ -16,6 +16,8 @@
  * - cachet niets (geen isolate- of globaal geheugen van accountrechten).
  */
 
+import type { SimHubCapabilities } from "./simhubExtensions.ts";
+
 export const ObservationPolicyRpc = "simhub_observation_policy_v1";
 
 /** Bovengrens op één policy-lookup; daarna valt de 202 terug op "geen policy". */
@@ -41,13 +43,19 @@ export type ObservationPolicyV1 = {
 export const observationUpgradeMetadata = (
   mode: string, policy: ObservationPolicyV1 | undefined, v2Deployed: boolean,
   deviceId: string | null, ownerUserId: string | null,
+  source?: unknown, capabilities?: SimHubCapabilities | null,
 ): Record<string, unknown> => {
   if (mode !== "on" || policy?.captureAllowed !== true
       || (policy.policyVersion !== 1 && policy.policyVersion !== 2)
       || !deviceId?.trim() || !ownerUserId?.trim()) return {};
+  // .11 advertises lapSummaries too, but quarantines its own v2 rows.
+  // Match only replay-tested wire versions, without trimming or assuming
+  // newer builds work. This narrows the offer; it never grants consent.
+  const compatible = isRecord(source) && source.connectorVersion === "0.7.6.12"
+    && capabilities?.revision === 1 && capabilities.supported.lapSummaries === 1;
   return {
     identity: { deviceId, ownerUserId },
-    ...(v2Deployed ? { observationSchemas: [1, 2] } : {}),
+    ...(v2Deployed && compatible ? { observationSchemas: [1, 2] } : {}),
   };
 };
 

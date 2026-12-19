@@ -297,7 +297,8 @@ Deno.serve(async (request) => {
       );
       // Overlap the optional grant with history work. No cache across requests.
       const pendingUpgrade = pendingPolicy.then(policy => observationUpgradeMetadata(observationMode, policy,
-        Deno.env.get("SIMHUB_OBSERVATION_V2_DEPLOYED") === "true", context.deviceId, context.ownerUserId));
+        Deno.env.get("SIMHUB_OBSERVATION_V2_DEPLOYED") === "true", context.deviceId, context.ownerUserId,
+        root.source, context.normalized?.capabilities));
       const pendingLine = LINE_V1_ENABLED && pendingUpgrade.then(metadata =>
         observationCapability.available && Array.isArray(metadata.observationSchemas) &&
         metadata.observationSchemas.includes(2) &&
