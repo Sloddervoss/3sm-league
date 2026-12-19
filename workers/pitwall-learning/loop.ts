@@ -18,6 +18,9 @@ export interface CycleResult { jobs: number; materialized: number; observations:
 export async function runFuelCycle(db: FuelDatabase): Promise<CycleResult> {
   const result: CycleResult = { jobs: 0, materialized: 0, observations: 0, examples: 0, candidates: 0, retries: 0 };
   const jobs = await db.call<Job[]>("claim_jobs", [5, 60]);
+  // Make every capture in this lease visible before any prospective seal.
+  // Preserve validation order: line_source also covers other leases.
+  jobs.sort((a, b) => Number(b.kind === "materialize_capture_batch") - Number(a.kind === "materialize_capture_batch"));
   for (const job of jobs) {
     result.jobs++;
     try {
