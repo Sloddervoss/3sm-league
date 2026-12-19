@@ -4,7 +4,6 @@
  * nooit overschrijven.
  */
 
-// deno-lint-ignore-file no-explicit-any -- synthetische Supabase-stub
 
 import { resolveTelemetryContext } from "../simhub-ingest-v3/context.ts";
 
@@ -90,7 +89,7 @@ function fakeSupabase(row: Record<string, unknown>) {
         rpcCalls += 1;
         return { data: null, error: null };
       },
-    } as any,
+    },
     rpcCalls: () => rpcCalls,
   };
 }
@@ -120,7 +119,7 @@ Deno.test("T13S1-107 context uses the token device and overrides caller auth inp
       observationCapture: "on",
       // Een kwaadwillende/verwarde caller mag dit niet kunnen zetten.
       authenticatedDeviceId: ATTACKER,
-    } as any,
+    },
   );
   assert(context.result === "accepted_device_context", `result ${context.result}`);
   const laps = context.normalized!.measurementReport!.laps;
@@ -140,7 +139,7 @@ Deno.test("T13S1-108 context rejects a payload device that differs from the toke
     body(ATTACKER),
     fake.client,
     async () => "token-hash",
-    { observationCapture: "on", authenticatedDeviceId: TOKEN_DEVICE } as any,
+    { observationCapture: "on", authenticatedDeviceId: TOKEN_DEVICE },
   );
   assert(context.result === "accepted_device_context", `result ${context.result}`);
   const laps = context.normalized!.measurementReport!.laps;

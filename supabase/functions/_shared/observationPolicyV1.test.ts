@@ -6,7 +6,6 @@
  * `simhub-ingest-v3`-route de composer in het geaccepteerde 202-pad gebruikt.
  */
 
-// deno-lint-ignore-file no-explicit-any -- fixtures zijn bewust JSON-vormig
 
 import {
   composeObservationPolicy,
@@ -38,8 +37,8 @@ function assertEqual(actual: unknown, expected: unknown, label = ""): void {
 type Call = { fn: string; args: Record<string, unknown> };
 
 function fakeRpc(
-  result: { data?: unknown; error?: unknown } | (() => any),
-): { rpc: (fn: string, args: Record<string, unknown>) => any; calls: Call[] } {
+  result: { data?: unknown; error?: unknown } | (() => Promise<never>),
+) {
   const calls: Call[] = [];
   const rpc = (fn: string, args: Record<string, unknown>) => {
     calls.push({ fn, args });
@@ -140,12 +139,12 @@ Deno.test("RPC error, throw, missing function and malformed data omit policy", a
   const missing = fakeRpc({ error: { code: "PGRST202", message: "missing" } });
   assertEqual(await maybeComposeObservationPolicy("on", TOKEN_HASH, missing.rpc), undefined);
 
-  const thrown = fakeRpc((): any => {
+  const thrown = fakeRpc(() => {
     throw new Error("network down");
   });
   assertEqual(await maybeComposeObservationPolicy("on", TOKEN_HASH, thrown.rpc), undefined);
 
-  const rejected = fakeRpc((): any => Promise.reject(new Error("boom")));
+  const rejected = fakeRpc(() => Promise.reject(new Error("boom")));
   assertEqual(await maybeComposeObservationPolicy("on", TOKEN_HASH, rejected.rpc), undefined);
 
   const malformed = fakeRpc({ data: "<html>" });
