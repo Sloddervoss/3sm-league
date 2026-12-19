@@ -302,7 +302,8 @@ Deno.test("actual facts handler: streams, device floor, exact RPC and ACK", asyn
     Deno.serve = serve;
     globalThis.fetch = original;
     for (const [k, v] of before) {
-      v === undefined ? Deno.env.delete(k) : Deno.env.set(k, v);
+      if (v === undefined) Deno.env.delete(k);
+      else Deno.env.set(k, v);
     }
   }
 });

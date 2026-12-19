@@ -410,7 +410,8 @@ Deno.test("both real handlers: .11, grant, disabled, holds, bounded input, exact
     globalThis.fetch = oldFetch;
     Deno.serve = oldServe;
     for (const [k, v] of previous) {
-      v === undefined ? Deno.env.delete(k) : Deno.env.set(k, v);
+      if (v === undefined) Deno.env.delete(k);
+      else Deno.env.set(k, v);
     }
   }
 });
