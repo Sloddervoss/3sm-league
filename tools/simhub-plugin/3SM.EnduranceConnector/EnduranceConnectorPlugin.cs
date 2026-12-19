@@ -63,9 +63,15 @@ namespace ThreeSM.EnduranceConnector
         private readonly SessionTelemetryReader _sessionTime = new SessionTelemetryReader();
         // 0.7.0: onthoudt de laatst gezien wear/karkas en bevriest die op de pit-entry-flank.
         private readonly TyreSnapshotTracker _tyreTracker = new TyreSnapshotTracker();
-        // Leert per circuit de pitpunten en de stretch; elke afgeronde bezoek gaat
-        // één keer mee in het eerstvolgende frame.
+        // De inrit kiest één route. Stopbewijs blijft ook bij aparte aflevering beschikbaar.
         private readonly PitVisitLearner _pitVisits = new PitVisitLearner();
+        private readonly object _visitGate = new object();
+        private PitVisitDelivery _visitDelivery;
+        private string _visitBinding;
+        private bool _visitInitialized, _visitHadGrant;
+        private long _visitRequest, _visitEpoch;
+        private string _visitVersion;
+        private string _visitSegment;
         private readonly PitwallWire _pitwallWire = new PitwallWire();
         private readonly SectorProgressMonitor _sectorProgress = new SectorProgressMonitor();
         private long _lastSectorLayoutProbeMs = -3000;
@@ -794,6 +800,7 @@ namespace ThreeSM.EnduranceConnector
                 // Meetlaag: elke tick een monster, vóór de pairing- en intervalpoort. Of er
                 // gemeten wordt hangt niet van IsPaired of _sendBusy af; dat was precies de
                 // fout waardoor de bandentracker pas na de poorten werd bijgewerkt.
+                _visitSegment = null;
                 ObserveMeasurements(pluginManager, data, running, isInCar);
                 ObservePace(pluginManager, data, running && isInCar);
                 // Vlaggen elke tick oplossen/publiceren (los van het verzendinterval),
@@ -850,10 +857,13 @@ namespace ThreeSM.EnduranceConnector
                 TelemetryEnvelopeV3 envelope;
                 TelemetryEnvelope localEnvelope = null;
                 ObservationProducerIdentity producerIdentity = null;
+                var visitIdentity = _observationHost?.Snapshot();
                 lock (_settingsGate)
                 {
                     var central = Settings.UseCentralRelay;
-                    if (central && IsPaired && isInCar && PitVisitLearner.RacingFlags(_pitRaceFlags))
+                    RefreshVisitAuthority(visitIdentity);
+                    if (central && IsPaired && Settings.ObservationOptIn && Volatile.Read(ref _pairingBusy) == 0
+                        && !UpdateRequired && isInCar && PitVisitLearner.RacingFlags(_pitRaceFlags))
                         ObservePitTick(pluginManager, data, isInCar);
                     else _pitVisits.Interrupt();
                     if (central && !IsPaired)
@@ -879,6 +889,7 @@ namespace ThreeSM.EnduranceConnector
                         endpoint = BuildRelayEndpoint(V3IngestFunction);
                         token = _deviceToken;
                         if (_observationHost != null) producerIdentity = _observationHost.Snapshot();
+                        PumpVisits();
                     }
                     else
                     {
@@ -927,6 +938,7 @@ namespace ThreeSM.EnduranceConnector
             catch (Exception error)
             {
                 if (ownsSendSlot) Volatile.Write(ref _sendBusy, 0);
+                _pitVisits.Interrupt();
                 Status = "Capturefout · " + error.Message;
                 SimHub.Logging.Current.Warn("3SM Endurance capturefout: " + error);
             }
@@ -941,6 +953,14 @@ namespace ThreeSM.EnduranceConnector
                 Interlocked.Exchange(ref _ending, 1);
                 activeSend = _activeSend;
                 activePairing = _activePairing;
+            }
+            lock (_visitGate)
+            {
+                _visitRequest++;
+                _visitBinding = null;
+                try { if (_visitDelivery != null) _visitDelivery.Dispose(); }
+                catch (Exception) { SimHub.Logging.Current.Warn("3SM pit visits: shutdown failed"); }
+                _visitDelivery = null;
             }
             DisposeDiagnostics();
             // Meetlaag eerst afsluiten: de laatste ronde en een open pitbezoek worden nog
@@ -1003,8 +1023,8 @@ namespace ThreeSM.EnduranceConnector
                     () => Settings.ObservationOptIn,
                     () => false, // historical fallback; the binding-aware cache predicate supersedes it
                     fence => new ObservationLedgerStore(Path.Combine(dataDirectory, "observation-ledger-v1.json"), fence),
-                    new ObservationReadinessTransportObserver(
-                        new HttpObservationSendTransport(_http, 16384), _observationReadiness),
+                    new VisitTransport(this, new ObservationReadinessTransportObserver(
+                        new HttpObservationSendTransport(_http, 16384), _observationReadiness)),
                     () => ConnectorCapabilities.Implemented().ToJson(),
                     new MeasurementLimits { MaxFrameBodyBytes = MaxPayloadBytes }, () => DateTime.UtcNow,
                     null, _observationReadiness);
@@ -1014,6 +1034,14 @@ namespace ThreeSM.EnduranceConnector
                 _controlClient = new ConnectorControlClient(new Uri(ProductionRelayBaseUrl), _http, string.Empty,
                     () => DateTime.UtcNow);
                 _controlClient.LoadCache(Path.Combine(dataDirectory, "connector-control.json"));
+                try
+                {
+                    _visitVersion = VersionText(typeof(EnduranceConnectorPlugin).Assembly, 60);
+                    _visitDelivery = new PitVisitDelivery(dataDirectory);
+                    var identity = _observationHost.Snapshot();
+                    lock (_settingsGate) RefreshVisitAuthority(identity);
+                }
+                catch (Exception) { SimHub.Logging.Current.Warn("3SM pit visits: unavailable"); }
             }
             catch (Exception error)
             {
@@ -1060,7 +1088,11 @@ namespace ThreeSM.EnduranceConnector
             if (_measurementPipeline == null || !running || !isInCar || data.NewData == null) return;
             try
             {
-                if (_observationHost != null) _observationHost.Observe(() => BuildMeasurementSample(manager, data));
+                TelemetrySample observed = null;
+                if (_observationHost != null) _observationHost.Observe(() => observed = BuildMeasurementSample(manager, data));
+                // End retains the last segment for diagnostics. Require this tick's assignment.
+                if (observed != null && observed.SegmentId == _measurementPipeline.SegmentId)
+                    _visitSegment = _measurementPipeline.SegmentId;
                 ReportObservationCaptureStatus();
             }
             catch (Exception error)
@@ -1269,7 +1301,19 @@ namespace ThreeSM.EnduranceConnector
         internal void UpdateSettings(Action<ConnectorSettings> update)
         {
             if (update == null) return;
-            lock (_settingsGate) _wearLaunch.Update(Settings, update);
+            var identity = _observationHost?.Snapshot();
+            lock (_settingsGate)
+            {
+                // An arbitrary settings callback can revoke consent. Fence queued
+                // HTTP starts before invoking it, without deleting completed visits.
+                // A fresh ingest must re-authorize even if this edit was unrelated.
+                lock (_visitGate)
+                {
+                    if (_visitBinding != null) ObserveVisitResponse(++_visitRequest, 0, null);
+                }
+                try { _wearLaunch.Update(Settings, update); }
+                finally { RefreshVisitAuthority(identity); }
+            }
         }
 
         internal void ApplyDiagnosticsSettings()
@@ -1338,6 +1382,7 @@ namespace ThreeSM.EnduranceConnector
             lock (_sendGate)
             {
                 if (Volatile.Read(ref _ending) != 0 || Interlocked.CompareExchange(ref _pairingBusy, 1, 0) != 0) return Task.FromResult(false);
+                SuspendVisits();
                 _activePairing = Task.Run(async () => await PairWithHostAsync(code, _shutdown.Token).ConfigureAwait(false));
                 return _activePairing;
             }
@@ -1448,6 +1493,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 if (_observationHost == null || Volatile.Read(ref _ending) != 0
                     || Interlocked.CompareExchange(ref _pairingBusy, 1, 0) != 0) return Task.FromResult(false);
+                SuspendVisits();
                 _activePairing = Task.Run(async () =>
                 {
                     var result = await _observationHost.TransitionAsync(cancel =>
@@ -1653,25 +1699,158 @@ namespace ThreeSM.EnduranceConnector
             };
         }
 
+        // Host snapshot before settings -> visit gate. Transport callbacks take only
+        // the last lock: the host may still own its lease when HTTP completes.
+        private void RefreshVisitAuthority(ObservationProducerIdentity identity)
+        {
+            var binding = Settings?.ObservationBinding();
+            lock (_visitGate)
+            {
+                if (_visitDelivery == null) return;
+                var allowed = Volatile.Read(ref _ending) == 0 && Volatile.Read(ref _pairingBusy) == 0
+                    && Settings != null && Settings.UseCentralRelay && Settings.ObservationOptIn
+                    && identity != null && identity.HasAuthorization && identity.Token == _deviceToken
+                    && ObservationBindingRules.SamePairing(identity.Binding, binding);
+                var key = allowed ? PitVisitTick.Key(binding) : null;
+                if (_visitInitialized && _visitBinding == key) return;
+                if (!allowed) { SuspendVisits(PitVisitTick.Key(binding)); return; }
+                try
+                {
+                    _visitDelivery.UpdateAuthority(key, true, BuildRelayEndpoint(V3IngestFunction).AbsoluteUri, _deviceToken);
+                    _visitBinding = key;
+                    _visitInitialized = true;
+                    _visitHadGrant = false;
+                    _visitRequest++;
+                    _visitEpoch++;
+                }
+                catch (Exception) { SuspendVisits(); }
+            }
+        }
+
+        private void SuspendVisits(string revokedBinding = null)
+        {
+            lock (_visitGate)
+            {
+                _visitRequest++;
+                _visitEpoch++;
+                _visitBinding = null;
+                _visitInitialized = false;
+                try { _visitDelivery?.UpdateAuthority(revokedBinding, false, null, null); _visitInitialized = true; }
+                catch (Exception) { SimHub.Logging.Current.Warn("3SM pit visits: authority unavailable"); }
+            }
+        }
+
+        private void PumpVisits()
+        {
+            lock (_visitGate)
+            {
+                if (_visitBinding == null || UpdateRequired || Volatile.Read(ref _ending) != 0 || Volatile.Read(ref _pairingBusy) != 0) return;
+                try { _visitDelivery.Pump(); }
+                catch (Exception) { SimHub.Logging.Current.Warn("3SM pit visits: pump failed"); }
+            }
+        }
+
+        private long BeginVisitRequest(ObservationPairingBinding binding)
+        {
+            lock (_visitGate)
+                return _visitBinding != null && _visitBinding == PitVisitTick.Key(binding) ? ++_visitRequest : 0;
+        }
+
+        private void ObserveVisitResponse(long request, int status, string json)
+        {
+            lock (_visitGate)
+            {
+                if (request == 0 || request != _visitRequest || _visitBinding == null
+                    || Volatile.Read(ref _ending) != 0 || Volatile.Read(ref _pairingBusy) != 0) return;
+                _visitRequest++;
+                try
+                {
+                    var before = _visitDelivery.PolicyUpdatedAt;
+                    var version = _visitDelivery.PolicyVersion;
+                    // Delivery validates server identity against the original key.
+                    // A non-202 or transport error can only withdraw the capability.
+                    _visitDelivery.ObserveResponse(_visitBinding, status == 202 ? json : null);
+                    var after = _visitDelivery.PolicyUpdatedAt;
+                    if (_visitHadGrant && (before == null || before != after || version != _visitDelivery.PolicyVersion))
+                        _visitEpoch++;
+                    _visitHadGrant = after != null;
+                }
+                catch (Exception) { SuspendVisits(); }
+            }
+        }
+
+        private sealed class VisitTransport : IObservationSendTransport
+        {
+            private readonly EnduranceConnectorPlugin _plugin;
+            private readonly IObservationSendTransport _inner;
+            internal VisitTransport(EnduranceConnectorPlugin plugin, IObservationSendTransport inner)
+            { _plugin = plugin; _inner = inner; }
+
+            public async Task<ObservationTransportResponse> SendAsync(SendEnvelope envelope, Func<bool> guard, CancellationToken cancel)
+            {
+                var request = _plugin.BeginVisitRequest(envelope?.Binding);
+                ObservationTransportResponse response = null;
+                try
+                {
+                    response = await _inner.SendAsync(envelope, guard, cancel).ConfigureAwait(false);
+                    return response;
+                }
+                finally
+                {
+                    if (response == null || response.Status == ObservationTransportStatus.Response)
+                        _plugin.ObserveVisitResponse(request, cancel.IsCancellationRequested ? 0 : response?.HttpStatus ?? 0, response?.Body);
+                }
+            }
+        }
+
         private void ObservePitTick(PluginManager manager, GameData data, bool isInCar)
         {
             try
             {
+                var utc = DateTime.UtcNow;
                 var snapshot = data.NewData;
                 var raw = new RawChannelReader(snapshot, property => GetRaw(manager, property));
                 var player = snapshot.Opponents?.FirstOrDefault(o => o != null && o.IsPlayer);
+                int? lights;
+                bool start;
+                StartLightsFor(manager, out lights, out start);
                 var session = new V3Session
                 {
+                    IsStartSequence = start,
+                    StartLights = lights,
                     IsInCar = isInCar,
                     SessionTimeSeconds = _sessionTime.Read(snapshot),
                     SessionState = raw.ReadSessionPhase(),
                     SessionType = ReadSessionType(snapshot.SessionTypeName, raw),
                     ObservedSessionId = BuildObservedSessionId(raw, requireStrong: true)
                 };
-                _pitVisits.ObserveTick(_sessionId, ReadPitIdentity(manager, snapshot, player?.Id, player?.Name), session, raw,
+                PitVisitTick tick;
+                lock (_visitGate)
+                {
+                    if (Volatile.Read(ref _ending) != 0 || Volatile.Read(ref _pairingBusy) != 0) { _pitVisits.Interrupt(); return; }
+                    tick = new PitVisitTick {
+                        Utc = utc, StartSequence = PitVisitLearner.RacingFlags(_pitRaceFlags) ? (bool?)start : null,
+                        Binding = _visitBinding, AuthorityEpoch = _visitEpoch, Version = _visitVersion,
+                        Segment = _measurementPipeline?.ObservedSessionId == session.ObservedSessionId ? _visitSegment : null,
+                        PolicyTime = _visitDelivery?.PolicyUpdatedAt, PolicyVersion = _visitDelivery?.PolicyVersion ?? 0
+                    };
+                }
+                var body = _pitVisits.ObserveTick(_sessionId, ReadPitIdentity(manager, snapshot, player?.Id, player?.Name), session, raw,
                     GetNullableDouble(manager, Settings.SpeedProperty, false), player == null ? null : PaceBool(player, "LapValid"),
                     _pitRaceFlags, NonNegativeOrNull(GetNullableInt(manager, Settings.IncidentsProperty)),
-                    GetNullableSeconds(manager, Settings.LastLapTimeProperty), player?.Name);
+                    GetNullableSeconds(manager, Settings.LastLapTimeProperty), player?.Name, tick);
+                if (body == null) return;
+                lock (_visitGate)
+                {
+                    var bindingKey = tick.Binding;
+                    if (bindingKey != _visitBinding || tick.AuthorityEpoch != _visitEpoch || Volatile.Read(ref _ending) != 0
+                        || Volatile.Read(ref _pairingBusy) != 0 || UpdateRequired || !Settings.ObservationOptIn) return;
+                    try
+                    {
+                        if (!_visitDelivery.Enqueue(bindingKey, body)) SimHub.Logging.Current.Warn("3SM pit visits: not queued");
+                    }
+                    catch (Exception) { SimHub.Logging.Current.Warn("3SM pit visits: journal unavailable"); }
+                }
             }
             catch { _pitVisits.Interrupt(); }
         }
@@ -2575,6 +2754,7 @@ namespace ThreeSM.EnduranceConnector
             var attemptUtc = DateTime.UtcNow;
             var ingestResultRecorded = false;
             var readinessRequest = BeginObservationReadiness(identity);
+            var visitRequest = BeginVisitRequest(identity?.Binding);
             var readinessHttpStatus = 0;
             DiagnosticsClient diagnosticsAtAttempt;
             lock (_diagnosticsGate) diagnosticsAtAttempt = _diagnostics;
@@ -2605,6 +2785,7 @@ namespace ThreeSM.EnduranceConnector
                         // Alleen een echt gelezen antwoord kan een bevestiging per rij bevatten.
                         responseBody = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                         readinessHttpStatus = (int)response.StatusCode;
+                        ObserveVisitResponse(visitRequest, cancellationToken.IsCancellationRequested ? 0 : readinessHttpStatus, responseBody);
                         ObserveObservationReadiness(readinessRequest, (int)response.StatusCode, responseBody);
                     }
                 }
@@ -2633,6 +2814,7 @@ namespace ThreeSM.EnduranceConnector
                 MarkMeasurementAttempt(measurementPlan);
                 if (Volatile.Read(ref _ending) == 0) Status = "Relayfout · " + error.Message;
             }
+            finally { if (readinessHttpStatus == 0) ObserveVisitResponse(visitRequest, 0, null); }
             // SendV3Async owns the single-flight slot, including the legacy callback.
         }
 

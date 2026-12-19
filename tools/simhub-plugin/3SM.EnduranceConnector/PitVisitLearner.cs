@@ -2,6 +2,88 @@ namespace ThreeSM.EnduranceConnector
 {
     using System;
     using System.Collections.Generic;
+    using System.Globalization;
+    using System.Runtime.Serialization;
+    using System.Text.RegularExpressions;
+
+    // Per callback, nooit uit het latere uploadframe. Alleen de policytijd van
+    // de onderhandelde capability mag een afzonderlijke route reserveren.
+    internal sealed class PitVisitTick
+    {
+        internal string Binding, Segment, Version, PolicyTime;
+        internal int PolicyVersion;
+        internal long AuthorityEpoch;
+        internal DateTime Utc;
+        internal bool? StartSequence;
+        internal bool Dedicated { get { return PolicyTime != null || PolicyVersion != 0; } }
+        internal const string Stamp = "yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'";
+
+        internal static string Key(ObservationPairingBinding binding)
+        {
+            if (binding == null || !binding.IsComplete) return null;
+            return binding.CaptureDeviceId.ToLowerInvariant() + "/" + binding.CaptureOwnerUserId.ToLowerInvariant()
+                + "/" + binding.PairingGeneration.ToString(CultureInfo.InvariantCulture);
+        }
+
+        internal bool SameAuthority(PitVisitTick prior)
+        {
+            return prior != null && Binding == prior.Binding && AuthorityEpoch == prior.AuthorityEpoch
+                && Segment == prior.Segment && Version == prior.Version
+                && PolicyTime == prior.PolicyTime && PolicyVersion == prior.PolicyVersion;
+        }
+
+        internal bool Valid(string transport, V3Session session, V3Identity id)
+        {
+            DateTime policy;
+            int number;
+            var race = Regex.Match(session.ObservedSessionId, @"\Asim-(?:sub|event|uid)([1-9][0-9]{0,9})-s(?:0|[1-9][0-9]{0,2}|1000)\z");
+            return !string.IsNullOrEmpty(Binding) && StartSequence == false && Utc.Kind == DateTimeKind.Utc
+                && (PolicyVersion == 1 || PolicyVersion == 2)
+                && DateTime.TryParseExact(PolicyTime, Stamp, CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out policy) && policy <= Utc
+                && Regex.IsMatch(Segment ?? "", @"\Aseg-[0-9a-f]{12}\z")
+                && Regex.IsMatch(Version ?? "", @"\A[0-9]{1,5}(?:\.[0-9]{1,5}){3}\z")
+                && Regex.IsMatch(transport, @"\Asimhub-[0-9a-f]{32}\z")
+                && race.Success && int.TryParse(race.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out number)
+                && session.SessionType == "Race" && session.SessionTimeSeconds <= 604800
+                && Text(id.CurrentDriverId) && Text(id.CarId) && (id.TrackConfig == null || Text(id.TrackConfig));
+        }
+
+        private static bool Text(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.Length > 240 || value != value.Trim()) return false;
+            int count = 0;
+            for (int i = 0; i < value.Length; i++)
+            {
+                if (++count > 120 || char.IsControl(value[i])) return false;
+                if (!char.IsSurrogate(value[i])) continue;
+                if (!char.IsSurrogatePair(value, i)) return false;
+                i++;
+            }
+            return true;
+        }
+    }
+
+    [DataContract]
+    internal sealed class PitVisitBoundary
+    {
+        [DataMember] public string capturedAt;
+        [DataMember] public double sessionTimeSeconds, lapDistancePct;
+        [DataMember] public bool onPitRoad;
+    }
+
+    [DataContract]
+    internal sealed class PitVisitBody
+    {
+        [DataMember] public string visitUid, transportSessionId, observedSessionId, segmentId;
+        [DataMember] public string currentDriverId, carId, trackConfig, connectorVersion, policyUpdatedAt;
+        [DataMember] public int revision, trackId, playerCarIdx, policyVersion;
+        [DataMember] public string sessionType, sessionState, skipped;
+        [DataMember] public bool isInCar, isStartSequence, jumped;
+        [DataMember] public PitVisitBoundary entry, exit;
+        [DataMember] public double laneSeconds, standingSeconds;
+        [DataMember] public double? stretchSeconds;
+    }
 
     /// <summary>
     /// Leert per circuit waar de pitstraat begint en eindigt, en hoe lang dat stuk
@@ -59,6 +141,8 @@ namespace ThreeSM.EnduranceConnector
             public double PositionPct;
             public double SessionSeconds;
             public Visit Visit;
+            public PitVisitTick Context;
+            public PitVisitBody Reserved;
             public readonly List<Trace> Laps = new List<Trace>();
             public int? Incidents;
             public bool LastClean;
@@ -143,8 +227,9 @@ namespace ThreeSM.EnduranceConnector
             return id.TrackId + "|" + Part(id.TrackConfig) + Part(id.CarId) + Part(id.CurrentDriverId) + Part(id.CurrentDriverName);
         }
 
-        internal void ObserveTick(string transport, V3Identity id, V3Session session, RawChannelReader raw,
-            double? speed, bool? lapValid, uint? flags, int? incidents, double? fallbackTime, string playerRowName)
+        internal string ObserveTick(string transport, V3Identity id, V3Session session, RawChannelReader raw,
+            double? speed, bool? lapValid, uint? flags, int? incidents, double? fallbackTime, string playerRowName,
+            PitVisitTick tick = null)
         {
             var pit = raw.StopFlag("OnPitRoad");
             var laps = raw.StopNumber("LapCompleted");
@@ -157,20 +242,75 @@ namespace ThreeSM.EnduranceConnector
                 || string.IsNullOrWhiteSpace(id.CurrentDriverId) || string.IsNullOrWhiteSpace(id.CarId) || !(id.TrackId > 0)
                 || raw.StopFlag("IsOnTrackCar") != true || raw.StopFlag("IsOnTrack") != true
                 || raw.StopNumber("PlayerCarTowTime") != 0 || !pit.HasValue
-                || !(laps >= 0 && laps <= 100000) || laps != Math.Truncate(laps.Value))
+                || !(laps >= 0 && laps <= 100000) || laps != Math.Truncate(laps.Value)
+                || (tick != null && tick.Dedicated && (player > 127 || !tick.Valid(transport, session, id))))
             {
                 Interrupt();
-                return;
+                return null;
+            }
+            // A legacy entry stays legacy on upgrade; the next free tick starts
+            // a new trace. A reserved entry can never fall back on downgrade.
+            if (_car.Valid && (tick == null ? _car.Context != null : !tick.SameAuthority(_car.Context)))
+            {
+                var sameSource = tick != null && _car.Context != null && _car.Context.Binding == tick.Binding
+                    && _car.Context.Segment == tick.Segment && _car.Context.Version == tick.Version;
+                if (sameSource && _car.Visit != null && !_car.Context.Dedicated && tick.Dedicated
+                    && _car.Context.AuthorityEpoch == tick.AuthorityEpoch) tick = _car.Context;
+                else
+                {
+                    // Closed evidence still feeds the stop detector while the policy
+                    // changes. Keep continuity checks but discard all reference laps.
+                    if (sameSource && !pit.Value && _car.Pending != null && _car.Visit == null
+                        && (_car.Pending.Dedicated || _car.Context.AuthorityEpoch == tick.AuthorityEpoch))
+                    {
+                        _car.Laps.Clear();
+                        _car.LastClean = false;
+                    }
+                    else Interrupt();
+                }
             }
             // De spelersrij kan al gewisseld zijn terwijl snapshot.PlayerName nog gelijk is.
             if (_car.Valid && (_car.PlayerIndex != player || _car.PlayerRowName != playerRowName)) Interrupt();
             var rawTime = raw.StopNumber("LapLastLapTime");
+            var previousVisit = _car.Visit;
+            var position = raw.StopNumber("LapDistPct");
             var evidence = ObserveRace(session.SessionType, Part(transport) + session.ObservedSessionId,
-                IdentityKey(id), session.SessionTimeSeconds, raw.StopNumber("LapDistPct"), speed, pit,
+                IdentityKey(id), session.SessionTimeSeconds, position, speed, pit,
                 (int)laps.Value, lapValid, incidents, rawTime ?? fallbackTime, !rawTime.HasValue);
             _car.PlayerIndex = (int)player.Value;
             _car.PlayerRowName = playerRowName;
-            if (evidence != null && evidence.Accepted) _car.Pending = evidence;
+            _car.Context = tick;
+            if (tick != null && tick.Dedicated && _car.Visit != null && previousVisit == null && !_car.Visit.Jumped)
+            {
+                _car.Reserved = new PitVisitBody {
+                    visitUid = Guid.NewGuid().ToString("D"), revision = 1, transportSessionId = transport,
+                    observedSessionId = session.ObservedSessionId, segmentId = tick.Segment,
+                    currentDriverId = id.CurrentDriverId, carId = id.CarId, trackId = id.TrackId.Value,
+                    trackConfig = id.TrackConfig, playerCarIdx = (int)player.Value, connectorVersion = tick.Version,
+                    policyVersion = tick.PolicyVersion, policyUpdatedAt = tick.PolicyTime,
+                    sessionType = session.SessionType, sessionState = session.SessionState,
+                    isInCar = session.IsInCar, isStartSequence = tick.StartSequence.Value,
+                    entry = new PitVisitBoundary { capturedAt = tick.Utc.ToString(PitVisitTick.Stamp, CultureInfo.InvariantCulture),
+                        sessionTimeSeconds = session.SessionTimeSeconds.Value, lapDistancePct = Round(position.Value, 5), onPitRoad = pit.Value }
+                };
+            }
+            if (evidence == null) return null;
+            var body = _car.Reserved;
+            _car.Reserved = null;
+            if (!evidence.Accepted) return null;
+            evidence.Dedicated = tick != null && tick.Dedicated;
+            _car.Pending = evidence; // PitwallWire still needs this even on journal failure.
+            if (!evidence.Dedicated || body == null || evidence.StandingSeconds >= evidence.LaneSeconds) return null;
+            body.exit = new PitVisitBoundary { capturedAt = tick.Utc.ToString(PitVisitTick.Stamp, CultureInfo.InvariantCulture),
+                sessionTimeSeconds = evidence.ExitSeconds, lapDistancePct = evidence.ExitPct, onPitRoad = pit.Value };
+            if (string.CompareOrdinal(body.entry.capturedAt, body.exit.capturedAt) >= 0) return null;
+            body.laneSeconds = evidence.LaneSeconds;
+            body.standingSeconds = evidence.StandingSeconds;
+            body.stretchSeconds = evidence.StretchSeconds;
+            body.jumped = evidence.Jumped;
+            body.skipped = evidence.Skipped;
+            var json = MeasurementJson.Serialize(body);
+            return System.Text.Encoding.UTF8.GetByteCount(json) <= 4096 ? json : null;
         }
 
         // Eén overdracht op de DataUpdate-thread. Geen herhaling bij een latere verzending.
@@ -188,6 +328,7 @@ namespace ThreeSM.EnduranceConnector
                 Interrupt();
                 return null;
             }
+            if (evidence.Dedicated) return evidence;
             frame.PitVisits = new List<V3PitVisit> { new V3PitVisit {
                     EntryPct = evidence.EntryPct, ExitPct = evidence.ExitPct, LaneSeconds = evidence.LaneSeconds,
                     StandingSeconds = evidence.StandingSeconds, StretchSeconds = evidence.StretchSeconds,
@@ -540,6 +681,7 @@ namespace ThreeSM.EnduranceConnector
     public sealed class PitVisitEvidence
     {
         internal double EntrySeconds, ExitSeconds;
+        internal bool Dedicated;
         public double EntryPct { get; set; }
         public double ExitPct { get; set; }
         public double LaneSeconds { get; set; }
