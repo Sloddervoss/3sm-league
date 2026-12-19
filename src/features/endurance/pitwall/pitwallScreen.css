@@ -79,3 +79,132 @@ main:has([data-pitwall-mode="endurance"]) > .relative { order: 2; }
   padding-inline: 0;
   border-left: 0;
 }
+
+/* Phone: one row per instrument, with room for a second line of labels.
+   Keep the entire strip in flow above the optional decision. */
+@media (max-width: 720px) {
+  /* Keep the selector and introduction, but spend less height on chrome. */
+  div:has(> [data-pitwall-mode="endurance"]) > div:first-child:has(h1) {
+    padding: 10px 12px;
+    margin-bottom: 6px;
+    gap: 8px;
+    & h1 { margin-top: 4px; }
+  }
+  div:has(> #race-workspace-menu):has(~ [data-pitwall-mode="endurance"]) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    padding: 4px;
+    margin-bottom: 6px;
+    & label { margin: 0; }
+  }
+  [data-pitwall-test-controls] + section:has(h1) {
+    padding: 6px 8px;
+    margin-bottom: 8px;
+    gap: 4px;
+    & svg { flex-shrink: 0; }
+  }
+  /* Let the sharing state and action share a line; keep the privacy note. */
+  [data-pitwall-personal]:not([data-ptp-focus]) .pp-share:has(.pp-share-primary) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 6px 8px;
+    margin: 4px 0 6px;
+    & .pp-share-head { display: contents; }
+    & .pp-share-head > div { flex-basis: 100%; }
+    & :is(.ptp-kicker, h2) { display: inline; margin-right: 8px; }
+    & .pp-share-note { line-height: 1.25; }
+    & .pp-share-actions { margin: 0; }
+    & :is(.pp-share-state, .pp-share-primary) { letter-spacing: normal; padding-inline: 6px; }
+  }
+  [data-pitwall-test-premium] .ptp-root .ptp-masthead {
+    padding: 5px 8px;
+    gap: 3px;
+    & .ptp-mast-track { font-size: 17px; }
+    & .ptp-mast-sub { font-size: 14px; }
+    & .ptp-mast-side { flex-direction: row; align-items: center; gap: 8px; }
+    & .ptp-mast-side .ptp-meta {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 84px), 1fr));
+      flex: 1;
+      min-width: 0;
+      gap: 4px 8px;
+    }
+    & .ptp-meta > div:not(.ptp-meta-legacy) { flex-direction: column; gap: 0; }
+    & .ptp-meta :is(dt, dd) { width: auto; font-size: 14px; line-height: 17px; overflow-wrap: anywhere; }
+  }
+  [data-pitwall-context][data-pitwall-connection] {
+    padding: 5px 8px;
+    gap: 4px 8px;
+    & > div:not(.ml-auto) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; }
+    & .truncate { white-space: normal; overflow-wrap: anywhere; }
+    & > .ml-auto { gap: 4px 8px; }
+  }
+  [data-pitwall-look].space-y-3 > :is([data-pitwall-kpi], [data-pitwall-decision-band]):not([hidden]) {
+    margin-block: 5px 0;
+  }
+
+  :is(.ptp-root .ptp-kpi, [data-pitwall-look]) [data-pitwall-kpi][data-sector-count] {
+    gap: 4px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :is(.ptp-root .ptp-kpi, [data-pitwall-look]) [data-pitwall-kpi][data-sector-count] [data-pitwall-kpi-group] {
+    padding: 4px 8px;
+    min-height: 0;
+    & > p:first-child {
+      font-size: 14px;
+      line-height: 16px;
+      letter-spacing: .04em;
+      color: #a1afc2;
+    }
+    & > div {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr));
+      gap: 4px;
+      margin-top: 2px;
+      align-items: end;
+      min-height: 0;
+    }
+    &[data-pitwall-kpi-group="positie"] > div {
+      grid-template-columns: auto auto 1fr auto;
+      column-gap: 10px;
+    }
+    &[data-pitwall-kpi-group="positie"] > div:has(> :nth-child(5)) {
+      grid-template-columns: auto auto 1fr 1.6fr auto;
+    }
+    & > div > div {
+      min-width: 0;
+      padding-inline: 0;
+      border-left: 0;
+    }
+    & > div > div > p {
+      display: block;
+      min-width: 0;
+      margin: 0;
+      letter-spacing: normal;
+      text-transform: none;
+    }
+    & > div > div > p:first-child,
+    & > div > div > p:nth-child(3) {
+      font-size: 14px;
+      line-height: 16px;
+      color: #a1afc2;
+    }
+    & > div > div > p:nth-child(2) {
+      font-size: 17px;
+      line-height: 21px;
+    }
+    &[data-pitwall-kpi-group="rondetijd"] > div {
+      grid-template-columns: 1fr 1fr 1.5fr;
+    }
+    @media (max-width: 364px) {
+      &:not([data-pitwall-kpi-group="sectoren"]) > div:nth-child(2) {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+  }
+}

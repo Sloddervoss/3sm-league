@@ -32,7 +32,8 @@
   /* The shortcut cannot change the wrapping of a long sector label. */
   [data-pitwall-kpi] [data-pitwall-kpi-group="sectoren"] > p:first-child:has(.pitwall-jump-call) {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 84px;
+    grid-template-columns: minmax(0, 1fr) 96px;
+    min-height: 24px;
     align-items: start;
     white-space: normal;
     overflow-wrap: anywhere;
@@ -41,11 +42,22 @@
     display: inline-block;
     vertical-align: top;
     margin-inline-start: 8px;
-    font: 700 12px/1 sans-serif;
+    font: 700 12px/24px sans-serif;
+    white-space: nowrap;
     text-transform: none;
     letter-spacing: normal;
     color: #ffcb99;
     text-decoration: underline;
   }
   [data-pitwall-decision-band] { scroll-margin-block-start: 72px; }
+}
+@media (max-width: 720px) {
+  :is([data-pitwall-look], .ptp-root) > [data-pitwall-decision-band][data-pitwall-call].pitwall-call-layout {
+    align-items: center;
+    padding: 5px 8px;
+    gap: 4px;
+    & > [role="status"] { flex: 1 1 200px; text-wrap: balance; }
+    & .pitwall-call-reason { white-space: nowrap; }
+    & summary { padding-block: 4px; }
+  }
 }
