@@ -225,22 +225,18 @@ describe("central SimHub relay", () => {
     expect(plugin).toContain('central ? "unassigned"');
   });
 
-  it("exposes pairing and RLS telemetry without opening the Endurance MVP", () => {
+  it("exposes pairing and owner RPC telemetry without opening the Endurance MVP", () => {
     expect(app).toContain('<Route path="/simhub-koppelen" element={<SimHubPairingPage />} />');
     expect(pairingPage).toContain('to="/auth?redirect=/simhub-koppelen"');
     expect(pairingPage).toContain("createCentralSimHubPairingCode");
     expect(pairingPage).toContain("revokeCentralSimHubDevice");
-    expect(pairingPage).toContain('table: "simhub_telemetry_latest"');
-    // Device-only connection-test: de pairing-pagina leest de laatste snapshot
-    // rechtstreeks device-scoped (RLS-gated) i.p.v. via de event/team-RPC — die
-    // is gereserveerd voor Race Control en vereist een endurance-binding.
-    expect(pairingPage).toContain('.from("simhub_telemetry_latest")');
-    expect(pairingPage).toContain("centralRowToBridgeResponse");
+    expect(pairingPage).not.toContain("simhub_telemetry_latest");
+    expect(pairingPage).toContain("loadOwnerDeviceDetail(selectedDeviceId)");
+    expect(pairingPage).toContain("detail.telemetry.device_id !== selectedDeviceId");
     expect(pairingPage).toContain("createBusyRef.current");
     expect(pairingPage).toContain("revokeBusyRef.current");
-    expect(pairingPage).toContain('change.eventType === "DELETE"');
-    expect(pairingPage).toContain('status === "SUBSCRIBED"');
-    expect(pairingPage).toContain("if (!active) return");
+    expect(pairingPage).toContain("!paused");
+    expect(pairingPage).toContain("snapshot.isSuccess");
     expect(centralRelay).toContain("error.context.clone().json()");
     expect(pairingPage).toContain("capabilities.can_pair_own_device");
     expect(navbar).toContain("enduranceCapabilities.can_access");

@@ -1,3 +1,5 @@
+import { ingestDenied, deviceUpdate, useUpdatePolicy } from "@/features/control-room/connectors/updatePolicy";
+import { UpdateNotice } from "@/features/control-room/connectors/ConnectorUpdates";
 import { useLiveRowSizes } from "@/features/endurance/pitwall/test-premium/useLiveRowSizes";
 import { useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
 import { sourceInputFromV3, useSourceIdentity } from "@/features/endurance/pitwall/sourceIdentity";
@@ -272,6 +274,12 @@ export default function PitwallDeviceTestPage() {
   })();
 
   const detail = user && isSuperAdmin && detailQuery.data?.device?.id === deviceId ? detailQuery.data : null;
+  const policy = useUpdatePolicy(isSuperAdmin ? user?.id : undefined);
+  const update = deviceUpdate(policy, detail?.health?.connector_version);
+  const revoked = Boolean(detail?.device.revoked_at || detail?.device.device_status === "revoked");
+  const denied = ingestDenied(detail?.health?.diagnostic_code, detail?.health?.client_last_ingest_http_status,
+    detail?.health?.received_at, detail?.telemetry?.received_at);
+  const paused = revoked || denied || !policy || update.state === "required" || Boolean(policy.minimum && update.state === "unknown");
   const online = isOnline(detail);
 
   const v3: V3Normalized | null = useMemo(
@@ -293,7 +301,7 @@ export default function PitwallDeviceTestPage() {
   const freshness = useTelemetryState({
     scope: JSON.stringify(["device", user?.id ?? "", deviceId ?? ""]), identity: contextKey, received:tele?.received_at,
     captured:v3?.capturedAt ?? tele?.captured_at,
-    failed:Boolean(detailQuery.error),wrongSource:Boolean(detail?.device?.id && detail.device.id !== deviceId),
+    failed:Boolean(detailQuery.error),wrongSource:Boolean((detail?.device?.id && detail.device.id !== deviceId) || (tele?.device_id && tele.device_id !== deviceId)),
   });
   const en = useContext(LanguageContext)?.language === "en";
   const statusNote = en ? {
@@ -305,7 +313,14 @@ export default function PitwallDeviceTestPage() {
     delayed: `Telemetry delayed (${Math.floor(freshness.age / 1000)} s) — advice paused.`,
     live: "",
   }[freshness.status] : freshness.message;
-  const live = Boolean(detail) && freshness.canDisplay;
+  const live = Boolean(detail) && !paused && freshness.canDisplay;
+  const pauseNotice = deviceId && detail && paused && (
+    <section className="rounded-xl bg-black/30 p-4 text-sm text-gray-200">
+      <strong>{detail.device.device_name}</strong>
+      {denied && !revoked && update.state !== "required" && <p role="status">{en ? "Telemetry rejected" : "Telemetrie geweigerd"}</p>}
+      {revoked ? <p role="status">{en ? "Pairing revoked" : "Koppeling ingetrokken"}</p> : <UpdateNotice update={update} />}
+    </section>
+  );
   const canAdvise = live && freshness.canAdvise;
   const lossScope = canAdvise && tele && tele.device_id === deviceId && !detail?.device.revoked_at
     ? pitLossScope(user?.id, tele.owner_user_id, v3, contextKey) : null;
@@ -468,6 +483,7 @@ export default function PitwallDeviceTestPage() {
                   </div>
                 )}
                 {fleetQuery.data?.map((row) => {
+                  const rowUpdate = deviceUpdate(policy, row.connector_version);
                   const rowOnline = row.health_received_at ? Date.now() - Date.parse(row.health_received_at) <= ONLINE_WINDOW_MS : false;
                   const selected = row.device_id === deviceId;
                   return (
@@ -487,7 +503,7 @@ export default function PitwallDeviceTestPage() {
                         <ChevronRight className={`ml-auto h-3.5 w-3.5 shrink-0 ${selected ? "text-orange-400" : "text-gray-600"}`} />
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-gray-400">
-                        <span className="truncate">🏁 {rowOnline ? row.telemetry_track_name ?? "geen sessie" : "geen sessie"}</span>
+                        <span className="truncate">🏁 {rowOnline && rowUpdate.state !== "required" ? row.telemetry_track_name ?? "geen sessie" : "geen sessie"}</span>
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-gray-500">
                         <span className="font-mono">{row.connector_version ?? "—"}</span>
@@ -495,8 +511,9 @@ export default function PitwallDeviceTestPage() {
                         <span className={rowOnline && row.game_connected ? "text-emerald-400" : ""}>
                           {devicePresenceLabel[devicePresence(rowOnline, row.game_connected)]}
                         </span>
-                        {rowOnline && row.telemetry_driver_name && <span>· {row.telemetry_driver_name}</span>}
+                        {rowOnline && rowUpdate.state !== "required" && row.telemetry_driver_name && <span>· {row.telemetry_driver_name}</span>}
                       </div>
+                      {!row.revoked_at && <UpdateNotice compact update={rowUpdate} />}
                     </button>
                   );
                 })}
@@ -517,7 +534,8 @@ export default function PitwallDeviceTestPage() {
                   </div>
                 )}
 
-                {deviceId && detail && (
+                {pauseNotice}
+                {deviceId && detail && !paused && (
                   <div className="space-y-3 bg-[#07080A]" data-pitwall-mode="test">
                     <PitwallDashboard key={contextKey}
                       context={
@@ -663,7 +681,8 @@ export default function PitwallDeviceTestPage() {
               </div>
             )}
 
-            {deviceId && detail && (
+            {pauseNotice}
+            {deviceId && detail && !paused && (
               <PitwallPremiumView
                 key={contextKey}
                 detail={detail}
