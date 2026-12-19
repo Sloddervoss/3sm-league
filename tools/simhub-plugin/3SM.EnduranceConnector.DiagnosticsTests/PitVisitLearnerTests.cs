@@ -489,6 +489,18 @@ internal static class PitVisitLearnerTests
                 check("pitcaller/stop-" + mode, saved ? acked && (mode == "partial"
                     ? stop.FuelBeforeLitres == null && stop.FuelAfterLitres == null && stop.UnknownStandingSeconds == .9
                     : stop.FuelBeforeLitres == 20 && stop.FuelAfterLitres == (rolling || mode == "unknown-service" ? 20 : 25)) : stop == null, "F2 ACK en peilen");
+                if (mode == "ok")
+                {
+                    var first = PitFactWire.FromSupplement(stop, start, 0, limits.Version);
+                    long before = GC.GetAllocatedBytesForCurrentThread();
+                    var second = PitFactWire.FromSupplement(gate, start, 0, limits.Version);
+                    long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+                    check("pitcaller/shared-parent-" + bytes, first is PitFactWire.Stop && second is PitFactWire.Gate && bytes < 4096,
+                        "stop en gate delen uitsluitend bevroren oudergegevens");
+                    check("pitcaller/recheck-origin", PitFactWire.FromSupplement(gate, now, 0, limits.Version) == null
+                        && PitFactWire.FromSupplement(gate, start, 600, limits.Version) == null
+                        && PitFactWire.FromSupplement(gate, start, 0, "0.8.0.1") == null, "nieuwe grenzen ook na stop");
+                }
                 var g = gate?.Result;
                 if (mode == "direct-time")
                 {

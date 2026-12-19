@@ -123,10 +123,22 @@ namespace ThreeSM.EnduranceConnector
         internal readonly double WaitingSeconds, StallStandingSeconds, UnknownStandingSeconds;
         internal readonly double? FuelBeforeLitres, FuelAfterLitres;
         internal readonly PitGateResult Result;
+        private readonly Lazy<PitVisitBody> parent;
+
+        // The gate can arrive after the visit was ACKed. Share only the private
+        // decode of these exact bytes, never the decision for a grant window.
+        internal bool MatchesOrigin(DateTime since, double simSince, string connector)
+        {
+            var body = parent.Value;
+            return body.visitUid == VisitUid && body.connectorVersion == connector && since.Kind == DateTimeKind.Utc
+                && since < PitVisitDeliveryWire.Stamp(body.entry.capturedAt) && simSince >= 0 && simSince < body.entry.sessionTimeSeconds;
+        }
 
         internal PitVisitSupplement(string json, PitVisitEvidence stop)
         {
             ParentJson = json;
+            parent = new Lazy<PitVisitBody>(() => MeasurementJson.Deserialize<PitVisitBody>(json),
+                System.Threading.LazyThreadSafetyMode.PublicationOnly); // don't cache a failed read
             VisitUid = stop.VisitUid;
             WaitingSeconds = stop.WaitingSeconds;
             StallStandingSeconds = stop.StallStandingSeconds;
@@ -135,8 +147,13 @@ namespace ThreeSM.EnduranceConnector
             FuelAfterLitres = stop.FuelAfterLitres;
         }
 
-        internal PitVisitSupplement(string json, PitGateResult result)
-        { ParentJson = json; VisitUid = result.VisitUid.ToString("D"); Result = result; }
+        internal PitVisitSupplement(PitVisitSupplement stop, PitGateResult result)
+        {
+            ParentJson = stop.ParentJson;
+            parent = stop.parent;
+            VisitUid = result.VisitUid.ToString("D");
+            Result = result;
+        }
     }
 
     [DataContract]
@@ -571,7 +588,7 @@ namespace ThreeSM.EnduranceConnector
             // A delayed counter can confirm the parent and B on the same tick.
             var parent = capture.Stop ?? _gateParent;
             if (result != null && parent != null && result.VisitUid.ToString("D") == parent.VisitUid)
-                capture.Gate = new PitVisitSupplement(parent.ParentJson, result);
+                capture.Gate = new PitVisitSupplement(parent, result);
             _gateParent = _gates.Open ? parent : null;
         }
 
