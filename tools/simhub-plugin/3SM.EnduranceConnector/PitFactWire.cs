@@ -14,6 +14,31 @@ namespace ThreeSM.EnduranceConnector
         [DataContract]
         internal abstract class Payload { }
 
+        private static decimal Round(double value, int places = 3) =>
+            decimal.Round((decimal)value, places, MidpointRounding.AwayFromZero);
+        private static decimal? Optional(double? value) => value.HasValue ? (decimal?)Round(value.Value) : null;
+        private static Point Original(PitGatePoint p)
+        {
+            Require(p.Utc.Kind == DateTimeKind.Utc);
+            return new Point(p.Utc.ToString(PitVisitTick.Stamp, CultureInfo.InvariantCulture), Round(p.Seconds, 9), Round(p.Pct, 9));
+        }
+
+        internal static Payload FromSupplement(PitVisitSupplement sample, DateTime since, double simSince, string connector)
+        {
+            var body = MeasurementJson.Deserialize<PitVisitBody>(sample.ParentJson);
+            if (body.visitUid != sample.VisitUid || body.connectorVersion != connector || since.Kind != DateTimeKind.Utc
+                || since >= Wire.Stamp(body.entry.capturedAt) || !(simSince >= 0 && simSince < body.entry.sessionTimeSeconds)) return null;
+            var result = sample.Result;
+            if (result == null) return new Stop(Round(sample.WaitingSeconds), Round(sample.StallStandingSeconds),
+                Round(sample.UnknownStandingSeconds), Optional(sample.FuelBeforeLitres), Optional(sample.FuelAfterLitres));
+            Require(result.GateVersion == "trace-grid-1" && result.Provisional
+                && since <= result.A.Lo.Utc && simSince <= result.A.Lo.Seconds);
+            return new Gate(Round(result.APct), Round(result.BPct),
+                new Bracket(Original(result.A.Lo), Original(result.A.Hi)),
+                new Bracket(Original(result.B.Lo), Original(result.B.Hi)),
+                Round(result.PitSegmentSeconds), Optional(result.NormalSegmentSeconds), result.ReferenceCount);
+        }
+
         [DataContract]
         internal sealed class Stop : Payload
         {

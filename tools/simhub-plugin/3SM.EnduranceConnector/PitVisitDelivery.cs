@@ -25,6 +25,7 @@ namespace ThreeSM.EnduranceConnector
         private readonly HttpClient client;
         private readonly Random jitter = new Random();
         private readonly string file;
+        internal string JournalDirectory => Path.GetDirectoryName(file);
         private FileStream lease;
         private bool disposed, fault, retryPurge;
         private Uri endpoint;
@@ -39,8 +40,11 @@ namespace ThreeSM.EnduranceConnector
         private static readonly HashSet<string> visitsInFlight = new HashSet<string>(), factsInFlight = new HashSet<string>();
         private readonly HashSet<string> outstanding;
         private readonly bool facts;
+        private readonly PitVisitDelivery parent;
+        private PitVisitDelivery supplements;
         private Version grantedConnector;
         internal long GrantGeneration { get { lock (gate) return fence; } }
+        internal long? ReadyGeneration { get { lock (gate) return Ready() ? (long?)fence : null; } }
         private readonly int deadlineMs;
         private bool established;
         internal Task Work { get { lock (gate) return work; } }
@@ -54,6 +58,37 @@ namespace ThreeSM.EnduranceConnector
         {
             return new PitVisitDelivery(directory, handler, milliseconds ?? Clock(), utcNow ?? (() => DateTime.UtcNow), deadline, true);
         }
+        // Share the launch/revocation lock only. Each worker still owns its
+        // own lease, journal, cancellation, retry clock and HTTP operation.
+        internal PitVisitDelivery OpenSupplements(string directory, HttpMessageHandler handler = null,
+            Func<long> milliseconds = null, Func<DateTime> utcNow = null)
+        {
+            lock (gate)
+            {
+                if (facts || disposed || supplements != null) throw new InvalidOperationException();
+                return supplements = new PitVisitDelivery(directory, handler, milliseconds ?? Clock(),
+                    utcNow ?? (() => DateTime.UtcNow), 8000, true, this);
+            }
+        }
+
+        internal void ObservePair(string key, string json, long? generation, PitVisitDelivery requestedFacts,
+            long factGeneration, string connector)
+        {
+            lock (gate)
+            {
+                // F2 may rotate both fences while installing a new epoch. Validate
+                // the original tickets first, never refresh a stale request.
+                bool both = supplements != null && supplements == requestedFacts && generation == fence
+                    && factGeneration == supplements.fence && binding == key && key != null;
+                ObserveResponse(key, json, generation, connector);
+                if (both)
+                {
+                    try { supplements.ObserveResponse(key, Ready() ? json : null, supplements.fence, connector); }
+                    catch (Exception) { supplements.Revoke(); }
+                }
+            }
+        }
+
         private static Func<long> Clock()
         {
             var timer = Stopwatch.StartNew();
@@ -61,8 +96,10 @@ namespace ThreeSM.EnduranceConnector
         }
         internal PitVisitDelivery(string directory, HttpMessageHandler handler, Func<long> milliseconds, Func<DateTime> utcNow, int deadline = 8000)
             : this(directory, handler, milliseconds, utcNow, deadline, false) { }
-        private PitVisitDelivery(string directory, HttpMessageHandler handler, Func<long> milliseconds, Func<DateTime> utcNow, int deadline, bool facts)
+        private PitVisitDelivery(string directory, HttpMessageHandler handler, Func<long> milliseconds, Func<DateTime> utcNow, int deadline, bool facts, PitVisitDelivery parent = null)
         {
+            this.parent = parent;
+            if (parent != null) gate = parent.gate;
             this.facts = facts;
             outstanding = facts ? factsInFlight : visitsInFlight;
             millis = milliseconds; utc = utcNow; deadlineMs = deadline;
@@ -90,12 +127,16 @@ namespace ThreeSM.EnduranceConnector
         private bool Ready()
         {
             if (disposed || fault || version == 0 || binding == null) return false;
+            if (parent != null && (!parent.Ready() || parent.scope != scope || parent.token != token
+                || parent.version != version || parent.epoch != epoch || grantedConnector == null
+                || parent.grantedConnector != grantedConnector)) return false;
             long age = millis() - observed;
             return age >= 0 && age < 60000;
         }
         private void Revoke()
         {
             fence++; version = 0; epoch = null; grantedConnector = null;
+            supplements?.Revoke();
             if (active != null) active.CancelAfter(0);
         }
         private Uri Target(string url)
@@ -156,7 +197,7 @@ namespace ThreeSM.EnduranceConnector
                 }
                 catch (Exception) { policy = 0; }
                 if (!Ready() || policy == 0 || policy != version || updated != epoch) Revoke();
-                if (denied) Purge();
+                if (denied) { Purge(); supplements?.Purge(); }
                 if (policy == 0) return;
                 version = policy; epoch = updated; observed = millis();
                 Version.TryParse(connector, out grantedConnector);
@@ -252,9 +293,10 @@ namespace ThreeSM.EnduranceConnector
                         }
                         active = cancel;
                         cancel.CancelAfter(deadlineMs);
+                        using (var parentPermission = parent?.CheckMarker())
                         using (var permission = CheckMarker())
                         {
-                            if (permission == null || !Current(row, ticket)) return;
+                            if ((parent != null && parentPermission == null) || permission == null || !Current(row, ticket)) return;
                             pending = client.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancel.Token);
                         }
                     }
@@ -291,7 +333,7 @@ namespace ThreeSM.EnduranceConnector
                         if (reserved && denied && ticket == fence && !cancel.IsCancellationRequested)
                         {
                             // Expiring readiness cannot invalidate a proven denial.
-                            Revoke(); Purge();
+                            Revoke(); Purge(); supplements?.Purge();
                         }
                         else if (reserved && Current(row, ticket))
                         {
