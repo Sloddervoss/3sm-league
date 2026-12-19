@@ -1896,6 +1896,7 @@ namespace ThreeSM.EnduranceConnector
             lock (_visitGate)
             {
                 if (_visitBinding == null || UpdateRequired || Volatile.Read(ref _ending) != 0 || Volatile.Read(ref _pairingBusy) != 0) return;
+                // Publish this visit's launch before the linked facts snapshot it.
                 try { _visitDelivery.Pump(); }
                 catch (Exception) { SimHub.Logging.Current.Warn("3SM pit visits: pump failed"); }
                 try { _facts?.Pump(); }

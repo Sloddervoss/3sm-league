@@ -28,8 +28,18 @@ internal static class PitFactTests
     static Fact.Gate Gate() => new(.90m,.07m,
         new(new("2026-10-31T09:14:09.023456Z",589.9m,.899m),new("2026-10-31T09:14:09.223456Z",590.1m,.901m)),
         new(new("2026-10-31T09:15:01.023456Z",641.9m,.069m),new("2026-10-31T09:15:01.223456Z",642.1m,.071m)),52,12,3);
+    // Let the last queued worker run first, without timing or thread-pool assumptions.
+    sealed class ReverseQueue : TaskScheduler
+    {
+        readonly Stack<Task> tasks = new();
+        protected override IEnumerable<Task> GetScheduledTasks() => tasks.ToArray();
+        protected override void QueueTask(Task task) => tasks.Push(task);
+        protected override bool TryExecuteTaskInline(Task task, bool queued) => false;
+        internal void RunAll() { while (tasks.TryPop(out var task)) TryExecuteTask(task); }
+    }
     sealed class Relay : HttpMessageHandler
     {
+        internal string Route = "pit-facts-v1";
         internal readonly List<string> Bodies = new();
         internal bool Correct = true;
         internal CancellationToken LastToken;
@@ -37,11 +47,11 @@ internal static class PitFactTests
         internal void Respond(int status, string json) => Reply = () => Task.FromResult(new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent(json) });
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
-            Correct &= req.Method == HttpMethod.Post && req.RequestUri.AbsoluteUri == Url.Replace("ingest-v3", "pit-facts-v1")
+            Correct &= req.Method == HttpMethod.Post && req.RequestUri.AbsoluteUri == Url.Replace("ingest-v3", Route)
                 && req.Headers.Authorization.ToString() == "Bearer " + Token && req.Content.Headers.ContentType.MediaType == "application/json";
             Bodies.Add(await req.Content.ReadAsStringAsync());
             LastToken = ct;
-            return await Reply();
+            return await Reply().ConfigureAwait(false);
         }
     }
     public static int Run(Action<string,bool,string> check)
@@ -198,6 +208,48 @@ internal static class PitFactTests
             relay.Respond(403,"{\"error\":\"policy_denied\"}");
             visits.Pump(); visits.Work.Wait();
             Test("parent_denied",visits.Pending==0 && linked.Pending==0 && relay.Bodies.Count==sent+1);
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir,true); }
+        foreach (var mode in new[] { "held", "withdraw", "optout", "lost_fact" })
+        try
+        {
+            var queue = new ReverseQueue();
+            var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var host = new Relay { Route = "pit-visits-v1", Reply = () => response.Task };
+            var facts = new Relay();
+            using var visits = new PitVisitDelivery(dir,host,()=>ms,()=>now);
+            using var linked = visits.OpenSupplements(dir,facts,()=>ms,()=>now);
+            visits.UpdateAuthority(Key,true,Url,Token);
+            linked.UpdateAuthority(Key,true,Url,Token);
+            void GrantPair(string json) => visits.ObservePair(Key,json,visits.GrantGeneration,linked,linked.GrantGeneration,"0.8.0.0");
+            GrantPair(Grant);
+            Test("queued_"+mode,visits.Enqueue(Key,Parent) && Add(linked,Stop()) && Add(linked,Gate()));
+            bool parentStarted = false;
+            facts.Reply = () => {
+                parentStarted = host.Correct && facts.Correct && host.Bodies.SequenceEqual(new[] { Parent });
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Ack("stop")) });
+            };
+            visits.Pump(queue); linked.Pump(queue);
+            if (mode == "withdraw") { visits.ObserveResponse(Key,null); GrantPair(Grant); }
+            if (mode == "lost_fact") { GrantPair(Grant.Replace("pitFactsV1","absent")); GrantPair(Grant); }
+            if (mode == "optout") { visits.PurgeRevoked(); linked.PurgeRevoked(); }
+            queue.RunAll();
+            if (mode == "held")
+            {
+                Test("parent_first",linked.Work.Wait(2000) && parentStarted && !visits.Work.IsCompleted && linked.Pending==1);
+                facts.Respond(200,Ack("gate"));
+                visits.Pump(queue); linked.Pump(queue); queue.RunAll();
+                Test("gate_before_parent_result",linked.Work.Wait(2000) && linked.Pending==0 && !visits.Work.IsCompleted && host.Bodies.Count==1);
+            }
+            else Test("fenced_"+mode,linked.Work.Wait(2000) && facts.Bodies.Count==0 && host.Bodies.Count==(mode=="lost_fact"?1:0));
+            response.SetResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            Test("released_"+mode,visits.Work.Wait(2000) && visits.Pending==(mode=="optout"?0:1));
+            if (mode == "lost_fact")
+            {
+                // A fresh ticket can progress immediately even while F2 backs off.
+                visits.Pump(queue); linked.Pump(queue); queue.RunAll();
+                Test("during_parent_backoff",linked.Work.Wait(2000) && parentStarted && linked.Pending==1 && host.Bodies.Count==1);
+            }
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir,true); }
         return passed;
