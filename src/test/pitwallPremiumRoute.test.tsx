@@ -151,10 +151,12 @@ const details: Record<string, ReturnType<typeof detailFor>> = {
   "device-2": detailFor("device-2", "BEEST"),
 };
 
+let minimum: string | null = null;
 let slowLap=false;
 const calls = vi.fn();
 const rpc = vi.fn(async (fn: string, args: Record<string, unknown> = {}) => {
   calls(fn, args);
+  if (fn === "get_simhub_update_admin") return { data: { minimum, recommended: null }, error: null };
   if (fn === "get_simhub_fleet") return { data: fleet, error: null };
   if (fn === "get_simhub_device_details") {
     const id = String(args.p_device_id ?? "");
@@ -226,6 +228,7 @@ const originalMatchMedia = window.matchMedia;
 
 beforeEach(() => {
   localStorage.clear();
+  minimum = null;
   calls.mockClear();
   window.matchMedia = originalMatchMedia;
 });
@@ -295,6 +298,18 @@ describe("pitwall-test premium — alleen op de testroute, klassiek blijft klass
     frame(new Date().toISOString());
     await waitFor(() => expect(root.querySelector('.ptp-kpi')).toHaveTextContent('1:42.400'));
     expect(root.querySelector('.ptp-pit-benchmark [role="status"]')).toBeNull();
+  });
+
+  it.each(["", "?pitwallView=classic"])("blocks fresh telemetry until the connector meets the minimum %s", async suffix => {
+    minimum = "0.7.6.2";
+    const { view, client } = await renderPage(`/admin/pitwall-test${suffix}`);
+    await waitFor(() => expect(view.container.textContent).toContain("Update verplicht · telemetrie geblokkeerd"));
+    expect(view.container.querySelector('[data-pitwall-slot="standings"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("LIVE TELEMETRIE");
+    const detail = details["device-1"];
+    const next = { ...detail, health: { ...detail.health, connector_version: minimum } };
+    await act(async () => { client.setQueryData(["pitwall-test", "device", "device-1", "user-1"], next); });
+    await waitFor(() => expect(view.container.querySelector('[data-pitwall-slot="standings"]')).not.toBeNull());
   });
 
   it("opent standaard de nieuwe weergave met dock, timing, vier panelen, pitstops en bandenmodel", async () => {

@@ -252,6 +252,7 @@ const rpc = () => {
       }
       return { data: await feed, error: null };
     }
+    if (fn === "get_simhub_update_admin") return { data: { minimum: null, recommended: null }, error: null };
     if (fn === "get_simhub_fleet") return { data: h.adminDevices, error: null };
     if (fn === "get_simhub_device_details") {
       const id = String(args.p_device_id ?? "");
@@ -354,7 +355,7 @@ describe("laatste stop — Mijn Pitwall en admin-pitwalltest zijn gelijk", () =>
     const view = await renderAdmin(/ADMIN-A/);
     for (const classic of [false, true]) {
       if (classic) fireEvent.click(screen.getByRole("button", { name: /Klassiek/ }));
-      expect(await screen.findByText("33.0 s")).toBeVisible();
+      await waitFor(() => expect(screen.getByText("33.0 s")).toBeVisible());
       const box = view.container.querySelector("[data-personal-pit-loss]");
       expect(box).toHaveTextContent(/bruto.*51.0 s.*stilstand.*14.0 s.*netto.*33.0 s.*3 stops/i);
       expect(box).not.toHaveTextContent("36.0 s");
