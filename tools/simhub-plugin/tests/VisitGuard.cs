@@ -69,6 +69,7 @@ class EnduranceConnectorPlugin
     {
         using var http = new HttpClient(relay, false);
         using var host = Host(http, mixed);
+        _visitVersion = typeof(EnduranceConnectorPlugin).Assembly.GetName().Version.ToString();
         using var delivery = _visitDelivery = Open();
         RefreshVisitAuthority(host.Snapshot());
         if (edit == "fresh") Edit();
@@ -122,6 +123,7 @@ class EnduranceConnectorPlugin
         using var http = new HttpClient(relay, false);
         using var host = Host(http, false, cache);
         var id = host.Snapshot();
+        _visitVersion = typeof(EnduranceConnectorPlugin).Assembly.GetName().Version.ToString();
         using var delivery = _visitDelivery = Open();
         RefreshVisitAuthority(id);
         if (mode == "edit-off") UpdateSettings(s => s.ObservationPreference = false);

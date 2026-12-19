@@ -18,7 +18,7 @@ def section(start, end, text=source):
 # Compile the actual methods, including the first (synchronous) part of End.
 # Only SDK logging/settings storage, endpoint and clocks are substituted.
 parts = [
-    section('private readonly object _visitGate', 'private string _visitVersion'),
+    section('private readonly object _visitGate', 'private string _visitSegment'),
     section('internal void UpdateSettings(', 'internal void ApplyDiagnosticsSettings('),
     section('private void RefreshVisitAuthority(', 'private void ObservePitTick('),
     section('private string SerializePermittedTelemetry(', 'private V3Tyre CaptureTyre('),
