@@ -70,11 +70,11 @@ namespace ThreeSM.EnduranceConnector
     }
 
     // Copy scalars before the next direct read reuses the SDK buffer. The
-    // original F2 sensor values remain the source of gate times and positions.
+    // direct SDK position and clock belong together; F2 keeps its raw edges.
     internal sealed class PitGateSdk
     {
         internal readonly int Sequence;
-        internal readonly double? Player, Incidents, Pct, Laps, Session, Unique, Wetness, Lane;
+        internal readonly double? Player, Incidents, Pct, Laps, Session, Unique, Wetness, Lane, Stall;
 
         private PitGateSdk(IrSdkImage image)
         {
@@ -87,6 +87,7 @@ namespace ThreeSM.EnduranceConnector
             Unique = image.ReadScalar("SessionUniqueID", IrSdkImage.TypeInt);
             Wetness = image.ReadScalar("TrackWetness", IrSdkImage.TypeInt);
             Lane = image.ReadScalar("OnPitRoad", IrSdkImage.TypeBool);
+            Stall = image.ReadScalar("PlayerCarInPitStall", IrSdkImage.TypeBool);
         }
 
         internal static PitGateSdk Read(IrSdkImage image)
@@ -247,6 +248,7 @@ namespace ThreeSM.EnduranceConnector
         private readonly PitGateTracker _gates = new PitGateTracker();
         private PitVisitSupplement _gateParent;
         private bool _tracking;
+        private bool _outsideStall;
 
         internal void InterruptGates()
         {
@@ -254,6 +256,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 if (_tracking) _gates.Reset();
                 _tracking = false;
+                _outsideStall = false;
                 _gateParent = null;
             }
         }
@@ -458,7 +461,9 @@ namespace ThreeSM.EnduranceConnector
             if (c == null || sdk == null || s.ResetOrTow != false || !(s.SdkTick >= 0) || !(s.ResetSourceTime >= 0)
                 || sdk.Sequence != s.SdkTick || sdk.Player != _car.PlayerIndex || sdk.Incidents != incidents
                 || sdk.Laps != completed || sdk.Lane != (_car.InLane ? 1 : 0) || !(sdk.Pct >= 0 && sdk.Pct < 1)
-                || DistancePct(sdk.Pct.Value, _car.PositionPct) > .005 || !(sdk.Unique > 0) || !(sdk.Session >= 0)
+                // Allow only the SDK channel's float quantization, not a phase
+                // shift that can move A and B in opposite directions.
+                || sdk.Pct.Value != (float)_car.PositionPct || !(sdk.Unique > 0) || !(sdk.Session >= 0)
                 || (c.SessionUniqueId.HasValue && c.SessionUniqueId != sdk.Unique) || c.SessionNumber != sdk.Session
                 || !session.ObservedSessionId.EndsWith("-s" + c.SessionNumber.Value.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
                 || (session.ObservedSessionId.StartsWith("sim-uid", StringComparison.Ordinal)
@@ -478,22 +483,26 @@ namespace ThreeSM.EnduranceConnector
             bool clean = _car.LastClean && s.LineV1Enabled && line != null && line.Traffic == false
                 && line.Player == _car.PlayerIndex && line.Incidents == incidents && RacingFlags(line.Flags)
                 && line.SessionType == "Race" && DistancePct(line.Distance, _car.PositionPct) <= .005;
+            // A stall interval or a level increase alone cannot distinguish a
+            // completed normal service from a partial stop or repair. Only a
+            // continuous roll corroborated by both stall sources is classified.
+            if (free) _outsideStall = _car.InLane;
+            _outsideStall &= sdk.Stall == 0 && tick.InPitStall == false && s.InPitStall == false;
             var t = new PitGateTick {
                 Epoch = _raceClock.Key + Part(tick.Binding) + Part(tick.Segment) + Part(tick.Version) + Part(tick.PolicyTime)
                     + "/" + tick.PolicyVersion + "/" + tick.AuthorityEpoch + "/" + incidents + "/" + sdk.Unique + "/" + sdk.Session,
                 Driver = id.CurrentDriverId, Car = Part(id.CarId) + _car.PlayerIndex, Layout = _trackKey,
                 Conditions = sdk.Wetness + "/" + Math.Floor(s.TrackTempC.Value / 5),
-                Sequence = s.SdkTick.Value, Seconds = _car.SessionSeconds, Pct = _car.PositionPct, Utc = tick.Utc,
+                Sequence = sdk.Sequence, Seconds = s.ResetSourceTime.Value, Pct = sdk.Pct.Value, Utc = tick.Utc,
                 CompletedLaps = completed, OnPitRoad = _car.InLane, Valid = true, Clean = clean,
                 EntryUid = free && _car.Reserved != null ? Guid.Parse(_car.Reserved.visitUid) : Guid.Empty,
-                Service = evidence?.DriveThrough == true ? PitGateService.DriveThrough : evidence?.StallStandingSeconds > 0
-                    ? PitGateService.Stop : PitGateService.Unknown
+                Service = evidence?.DriveThrough == true && _outsideStall ? PitGateService.DriveThrough : PitGateService.Unknown
             };
             _tracking = true;
             var result = _gates.Observe(t);
             var laps = _car.Laps;
             var current = laps[laps.Count - 1];
-            if (!clean || (current.GateSource.Valid && (current.GateSource.Epoch != t.Epoch || current.GateSource.Conditions != t.Conditions
+            if (!_gates.Continuous || !clean || (current.GateSource.Valid && (current.GateSource.Epoch != t.Epoch || current.GateSource.Conditions != t.Conditions
                 || current.FieldLow != line.FieldLow || current.FieldHigh != line.FieldHigh)))
                 current.GateDirty = true;
             if (!current.GateDirty)

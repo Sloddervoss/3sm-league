@@ -373,7 +373,8 @@ internal static class PitVisitLearnerTests
         var grant = System.Text.Json.JsonSerializer.Serialize(new { accepted = true, observation = new { enabled = true, available = true, mode = "on",
             policy = new { captureAllowed = true, policyVersion = 1 }, identity = new { deviceId = device, ownerUserId = owner }, pitVisitsV1 = new { policyUpdatedAt = policy } } });
         var start = new DateTime(2026, 10, 31, 10, 0, 0, DateTimeKind.Utc).AddTicks(1234567);
-        foreach (var mode in new[] { "ok", "traffic", "no-grant", "failed", "epoch", "gap", "interrupt", "tow", "wet", "clock", "driver", "no-sdk", "caution", "revoked", "late-grant", "counter", "counter-repeat", "sdk-clock" })
+        foreach (var mode in new[] { "ok", "traffic", "no-grant", "failed", "epoch", "gap", "interrupt", "tow", "wet", "clock", "driver", "no-sdk", "caution", "revoked", "late-grant", "counter", "counter-repeat", "sdk-clock",
+            "early", "sdkback", "reverse", "shift", "partial", "conflict", "unknown-service", "drive", "drive-conflict", "direct-time" })
         {
             var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N"));
             try
@@ -392,12 +393,16 @@ internal static class PitVisitLearnerTests
                 PitVisitSupplement stop = null, gate = null;
                 bool acked = false;
                 // Five normal laps; a stop across the line and enough run-out to cross B.
-                for (int i = mode == "ok" || mode == "traffic" ? 0 : 5900; i <= 6080; ++i)
+                bool veto = mode is "early" or "sdkback";
+                bool uncertain = mode is "partial" or "conflict" or "unknown-service" or "drive-conflict";
+                bool rolling = mode is "drive" or "drive-conflict";
+                bool full = veto || uncertain || rolling || mode is "ok" or "traffic" or "shift" or "reverse";
+                for (int i = full ? 0 : 5900; i <= 6080; ++i)
                 {
                     bool pulse = i == 6062;
                     bool pit = i >= 5950 && i < 6060;
-                    bool still = i > 5980 && i <= 5990;
-                    int motion = i - Math.Clamp(i - 5980, 0, 10), lap = motion / 1000;
+                    bool still = !rolling && i > 5980 && i <= 5990;
+                    int motion = rolling ? i : i - Math.Clamp(i - 5980, 0, 10), lap = motion / 1000;
                     int ms = i * 100 + 31;
                     now = start.AddMilliseconds(ms);
                     if (mode != "no-grant" && i % 100 == 0 && (mode != "late-grant" || i >= 6000)
@@ -405,12 +410,19 @@ internal static class PitVisitLearnerTests
                     if (mode == "revoked" && pulse) journal.ObserveResponse(key, null);
                     if ((mode == "counter" || mode == "counter-repeat") && i == 6010) lap--;
                     var position = (motion % 1000 + .31) / 1000;
-                    var sdk = GateImage(ms, lap, (float)position, pit, still, pulse || mode == "traffic" && i < 5000 ? mode : "");
+                    var direct = position;
+                    if (mode == "reverse" && i == 6069 || mode == "sdkback" && i == 1940) direct -= .004;
+                    if (mode == "shift") position += .004 * Math.Clamp((12 - Math.Abs(i - 5936)) / 8d, 0, 1)
+                        - .004 * Math.Clamp((12 - Math.Abs(i - 6074)) / 8d, 0, 1);
+                    bool inStall = still || mode == "unknown-service" && i == 5980;
+                    var sdk = GateImage(mode == "direct-time" ? ms + 10 : ms, lap, (float)direct, pit,
+                        inStall && mode != "conflict" || mode == "drive-conflict" && i == 5985,
+                        mode == "early" && i == 1500 ? "caution" : pulse || mode == "traffic" && i < 5000 ? mode : "");
                     var s = new TelemetrySample { SdkTick = sdk.TickCount, SessionTimeSeconds = ms / 1000d, LapNumber = lap + 1,
                         ObservedAtUtc = now, CurrentDriverId = f.Identity.CurrentDriverId, CurrentDriverName = "A", LineV1Enabled = true,
                         ObservationPairingBinding = new ObservationPairingBinding(device, owner, 1, true),
                         ObservationLapContext = new ObservationLapContext(f.Identity.CarId, f.Identity.TrackId, "Track", f.Identity.TrackConfig, 42, 3),
-                        ObservedSessionId = f.Session.ObservedSessionId, ObservationSchemaVersion = 2, OnPitRoad = pit, InPitStall = still, TrackTempC = 30 };
+                        ObservedSessionId = f.Session.ObservedSessionId, ObservationSchemaVersion = 2, OnPitRoad = pit, InPitStall = inStall, TrackTempC = 30 };
                     var raw = new RawChannelReader(new { RawData = new { SessionData = new { DriverInfo = new { DriverCarIdx = 0 } }, Telemetry = new {
                         PlayerCarIdx = 0, IsOnTrackCar = true, IsOnTrack = true, PlayerCarTowTime = 0, OnPitRoad = pit,
                         LapCompleted = lap, LapDistPct = position, LapLastLapTime = 100 + lap * .001,
@@ -423,10 +435,12 @@ internal static class PitVisitLearnerTests
                     if (pulse && mode == "driver") f.Identity.CurrentDriverId = "different";
                     if (pulse && mode == "gap") s.SdkTick = null;
                     if (pulse && mode == "sdk-clock") s.ResetSourceTime -= 1;
+                    if (mode == "partial" && still && i > 5982) s.InPitStall = null;
                     pipeline.Observe(s);
                     var tick = new PitVisitTick { Binding = key, Segment = s.SegmentId, StartSequence = false, Version = "0.8.0.0",
                         AuthorityEpoch = pulse && mode == "epoch" ? 2 : 1, PolicyTime = journal.PolicyUpdatedAt, PolicyVersion = journal.PolicyVersion,
-                        Utc = pulse && mode == "clock" ? now.AddSeconds(-1) : now, InPitStall = still, FuelLitres = i < 5990 ? 20 : 25 };
+                        Utc = pulse && mode == "clock" ? now.AddSeconds(-1) : now, InPitStall = s.InPitStall,
+                        FuelLitres = mode == "partial" ? null : rolling || mode == "unknown-service" || i < 5990 ? 20 : 25 };
                     var capture = new PitVisitCapture(s, mode == "no-sdk" ? null : PitGateSdk.Read(sdk), body => mode != "failed" && journal.Enqueue(key, body));
                     learner.ObserveTick(f.TransportSessionId, f.Identity, f.Session, raw, still ? 0 : 80, true, 4, 0, null, "A", tick, capture);
                     if (mode == "counter-repeat" && i == 6010)
@@ -451,15 +465,34 @@ internal static class PitVisitLearnerTests
                     }
                 }
                 bool saved = mode != "no-grant" && mode != "failed";
-                check("pitcaller/stop-" + mode, saved ? acked && stop.FuelBeforeLitres == 20 && stop.FuelAfterLitres == 25 : stop == null, "F2 ACK en peilen");
+                check("pitcaller/stop-" + mode, saved ? acked && (mode == "partial"
+                    ? stop.FuelBeforeLitres == null && stop.FuelAfterLitres == null && stop.UnknownStandingSeconds == .9
+                    : stop.FuelBeforeLitres == 20 && stop.FuelAfterLitres == (rolling || mode == "unknown-service" ? 20 : 25)) : stop == null, "F2 ACK en peilen");
                 var g = gate?.Result;
+                if (mode == "direct-time")
+                {
+                    using var parent = System.Text.Json.JsonDocument.Parse(relay.Body);
+                    check("pitcaller/direct-time", g != null && g.A.Lo.Seconds == 593.941 && g.B.Hi.Seconds == 607.041
+                        && parent.RootElement.GetProperty("entry").GetProperty("sessionTimeSeconds").GetDouble() == 595.031,
+                        "SDK-klok voor passage, ruwe klok voor ouder");
+                    continue;
+                }
+                if (uncertain || rolling || veto)
+                {
+                    check("pitcaller/gate-" + mode, g != null && gate.ParentJson == relay.Body && g.GrossSeconds == 11 && g.NetMedianSeconds == null
+                        && (mode != "unknown-service" || stop.StallStandingSeconds == 1 && stop.UnknownStandingSeconds == 0)
+                        && (veto ? g.ReferenceCount == 2 && g.NormalSegmentSeconds == null && g.PairCount == 0
+                            : g.ReferenceCount == 3 && (uncertain ? g.PairCount == 0 && g.Service != PitGateService.Stop
+                                : g.PairCount == 1 && g.Service == PitGateService.DriveThrough)), "alleen schone ronden en bewezen cohort");
+                    continue;
+                }
                 check("pitcaller/gate-" + mode, mode == "ok" || mode == "traffic" || mode == "counter" || mode == "counter-repeat" ? g != null && gate.ParentJson == relay.Body
                     && g.VisitUid.ToString("D") == stop.VisitUid && g.Provisional && g.NetMedianSeconds == null
                     && (mode != "ok" ? g.NormalSegmentSeconds == null : g.ReferenceCount >= 3 && Math.Abs(g.PitSegmentSeconds - g.NormalSegmentSeconds.Value - 1) < .001)
-                    && g.A.Lo.Utc == start.AddMilliseconds(593931) && g.A.Lo.Seconds == 593.931 && g.A.Lo.Pct == .93931
-                    && g.A.Hi.Utc == start.AddMilliseconds(594031) && g.A.Hi.Seconds == 594.031 && g.A.Hi.Pct == .94031
-                    && g.B.Lo.Utc == start.AddMilliseconds(606931) && g.B.Lo.Seconds == 606.931 && g.B.Lo.Pct == .05931
-                    && g.B.Hi.Utc == start.AddMilliseconds(607031) && g.B.Hi.Seconds == 607.031 && g.B.Hi.Pct == .06031 : gate == null,
+                    && g.A.Lo.Utc == start.AddMilliseconds(593931) && g.A.Lo.Seconds == 593.931 && g.A.Lo.Pct == .93931f
+                    && g.A.Hi.Utc == start.AddMilliseconds(594031) && g.A.Hi.Seconds == 594.031 && g.A.Hi.Pct == .94031f
+                    && g.B.Lo.Utc == start.AddMilliseconds(606931) && g.B.Lo.Seconds == 606.931 && g.B.Lo.Pct == .05931f
+                    && g.B.Hi.Utc == start.AddMilliseconds(607031) && g.B.Hi.Seconds == 607.031 && g.B.Hi.Pct == .06031f : gate == null,
                     g == null ? "geen gate" : $"na ACK A={g.APct} B={g.BPct} bruto={g.GrossSeconds:F3} segment={g.PitSegmentSeconds:F3} normaal={g.NormalSegmentSeconds:F3} n={g.ReferenceCount}");
             }
             finally { if (System.IO.Directory.Exists(dir)) System.IO.Directory.Delete(dir, true); }
