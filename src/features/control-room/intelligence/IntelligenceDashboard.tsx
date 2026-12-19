@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { onlineManager, useQuery } from "@tanstack/react-query";
 import { ApiReliability } from "./ApiReliability";
 import { useLanguage } from "@/i18n/useLanguage";
 import { supabase } from "@/integrations/supabase/client";
@@ -21,31 +21,19 @@ export default function IntelligenceDashboard() {
   const nl = language === "nl";
   // Each protected mount gets its own request, never another viewer's cached result.
   const mount = useId();
-  const query = useQuery({ queryKey: ["control-room", "intelligence", mount], queryFn: loadReport,
-    gcTime: 0, retry: false, refetchOnWindowFocus: true });
-  return <section data-no-translate lang={language} className="space-y-5 text-sm text-gray-300 [overflow-wrap:anywhere]">
-    <ApiReliability />
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <h2 className="font-heading text-xl font-black text-white">{nl ? "Bandenslijtage en pitstops" : "Tyre wear and pit stops"}</h2>
-      <button type="button" className="rounded-lg border border-white/20 px-4 py-2 font-semibold text-white hover:bg-white/10 disabled:opacity-60"
-        onClick={() => query.refetch()} disabled={query.isFetching}>{nl ? "Vernieuwen" : "Refresh"}</button>
-    </div>
-    {query.isPaused || query.isError ? <p role="alert">{nl ? "Rapport niet beschikbaar. Controleer je verbinding en toegang." : "Report unavailable. Check your connection and access."}</p>
-      : query.isPending ? <p role="status">{nl ? "Rapport laden…" : "Loading report…"}</p>
-      : <Report data={query.data} />}
-  </section>;
-}
-
-function Metric({ label, value }: { label: string; value: string | number }) {
-  return <div><dt className="text-xs">{label}</dt><dd className="mt-1 text-lg font-bold tabular-nums text-white">{value}</dd></div>;
-}
-
-function Report({ data: { generatedAt, rows, pit } }: { data: Snapshot }) {
-  const { language } = useLanguage();
-  const nl = language === "nl";
-  const [car, setCar] = useState("");
-  const [track, setTrack] = useState("");
-  const [kind, setKind] = useState("");
+  const [diagnostics, setDiagnostics] = useState(false);
+  const [context, setContext] = useState("");
+  // A reconnect must not re-expose the last snapshot before access is checked again.
+  const [{ online, generation }, setConnection] = useState({ online: onlineManager.isOnline(), generation: 0 });
+  useEffect(() => onlineManager.subscribe(connected => {
+    setConnection(previous => ({ online: connected, generation: previous.generation + 1 }));
+  }), []);
+  const query = useQuery({ queryKey: ["control-room", "intelligence", mount, generation], queryFn: loadReport,
+    enabled: online,
+    gcTime: 0, staleTime: 0, retry: false, refetchOnWindowFocus: true, refetchOnReconnect: false });
+  const failed = !online || query.isPaused || query.isError;
+  const data = failed || query.isFetching ? undefined : query.data;
+  const generatedAt = data?.generatedAt;
   const [, tick] = useState(0);
   const run = generatedAt ? Date.parse(generatedAt) : NaN;
   const fresh = run <= Date.now() && Date.now() < run + MAX_AGE;
@@ -55,44 +43,85 @@ function Report({ data: { generatedAt, rows, pit } }: { data: Snapshot }) {
     return () => window.clearTimeout(timer);
   }, [run, fresh]);
 
-  const available = fresh ? rows : [];
-  const groups = [...available, ...pit];
+  const rows = fresh && data ? data.rows : [];
+  const comparisons = rows.filter(row => row.scored > 0);
+  const selected = comparisons.find(row => contextKey(row) === context);
+  const format = new Intl.NumberFormat(language, { maximumSignificantDigits: 5 });
+  const button = "w-32 max-w-full rounded-lg border border-white/20 px-3 py-2 font-semibold text-white hover:bg-white/10 disabled:opacity-60";
+  return <section data-no-translate lang={language} className="space-y-3 text-sm text-gray-300 [overflow-wrap:anywhere]">
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className={button} onClick={() => query.refetch()} disabled={!online || query.isFetching}>
+        {nl ? "Vernieuwen" : "Refresh"}
+      </button>
+      <button type="button" className={`${button} aria-pressed:bg-white/10`} aria-pressed={diagnostics}
+        disabled={!diagnostics && !rows.length && !data?.pit.length} onClick={() => setDiagnostics(!diagnostics)}>
+        {nl ? "Diagnostiek" : "Diagnostics"}
+      </button>
+    </div>
+    <ApiReliability />
+    {failed && <p role="alert">{nl ? "Controleer je verbinding en toegang." : "Check your connection and access."}</p>}
+    {diagnostics ? <Diagnostics rows={rows} pit={data?.pit ?? []} generatedAt={generatedAt ?? null} />
+      : comparisons.length > 0 && <>
+        <label className="block max-w-lg">{nl ? "Vergelijk voorspelfouten bij bandenslijtage" : "Compare tyre wear prediction errors"}
+          <select className={select} value={selected ? context : ""} onChange={event => setContext(event.target.value)}>
+            <option value="">{nl ? "Kies auto, circuit en sessie" : "Choose car, track and session"}</option>
+            {comparisons.map(row => <option key={contextKey(row)} value={contextKey(row)}>
+              {row.car} · {nl ? "Circuit" : "Track"} {row.trackId} · {kinds[row.kind][language]}
+            </option>)}
+          </select>
+        </label>
+        {selected && <article className={`${panel} max-w-lg`}>
+          <h2 className="font-semibold text-white">{nl ? "Gemiddelde absolute fout (procentpunt per ronde)" : "Mean absolute error (percentage points per lap)"}</h2>
+          <dl className="grid grid-cols-2 gap-3">
+            <Metric label="Model" value={format.format(selected.mae)} />
+            <Metric label={nl ? "Referentie" : "Baseline"} value={format.format(selected.baselineMae)} />
+          </dl>
+        </article>}
+      </>}
+  </section>;
+}
+
+function contextKey(row: Snapshot["rows"][number]) {
+  return `${row.car}:${row.trackId}:${row.kind}`;
+}
+
+function Metric({ label, value }: { label: string; value: string | number }) {
+  return <div><dt className="text-xs">{label}</dt><dd className="mt-1 text-lg font-bold tabular-nums text-white">{value}</dd></div>;
+}
+
+function Diagnostics({ generatedAt, rows, pit }: Snapshot) {
+  const { language } = useLanguage();
+  const nl = language === "nl";
+  const [car, setCar] = useState("");
+  const [track, setTrack] = useState("");
+  const [kind, setKind] = useState("");
+  const groups = [...rows, ...pit];
   const cars = [...new Set(groups.map(r => r.car))].sort();
   const tracks = [...new Set(groups.map(r => r.trackId))].sort((a, b) => a - b);
-  const selectedCar = cars.includes(car) ? car : "";
-  const selectedTrack = tracks.includes(Number(track)) ? track : "";
-  const matches = (r: { car: string; trackId: number }) => (!selectedCar || selectedCar === r.car) && (!selectedTrack || selectedTrack === String(r.trackId));
-  const tyres = available.filter(r => matches(r) && (!kind || r.kind === kind));
+  if (car && !cars.includes(car)) cars.push(car);
+  if (track && !tracks.includes(Number(track))) tracks.push(Number(track));
+  const matches = (r: { car: string; trackId: number }) => (!car || car === r.car) && (!track || track === String(r.trackId));
+  const tyres = rows.filter(r => matches(r) && (!kind || r.kind === kind));
   const visits = pit.filter(matches);
   const all = nl ? "Alle" : "All";
-  const noMatch = nl ? "Geen resultaten voor deze filters." : "No matches for these filters.";
   const circuit = nl ? "Circuit" : "Track";
-  const format = new Intl.NumberFormat(language, { maximumSignificantDigits: 5 });
   return <>
-    <div role="status">
-      {generatedAt && <p>{nl ? "Laatste bandenrapport" : "Last tyre report"}: <time dateTime={generatedAt}>{new Date(run).toLocaleString(language, { timeZone: "UTC" })} UTC</time></p>}
-      {!generatedAt ? <p>{nl ? "Geen bandenrapport beschikbaar." : "No tyre report available."}</p>
-        : !fresh && <p className="text-amber-200">{run > Date.now()
-          ? (nl ? "Ongeldig tijdstip. Controleer de klok." : "Invalid report time. Check the clock.")
-          : (nl ? "Bandenrapport ouder dan 15 minuten. Vernieuw voor actuele gegevens." : "Tyre report older than 15 minutes. Refresh for current data.")}</p>}
-    </div>
+    {generatedAt && <p>{nl ? "Laatste bandenrapport" : "Last tyre report"}: <time dateTime={generatedAt}>{new Date(generatedAt).toLocaleString(language, { timeZone: "UTC" })} UTC</time></p>}
     {groups.length > 0 && <div className="grid gap-3 sm:grid-cols-3">
-      <label className="min-w-0">{nl ? "Auto" : "Car"}<select className={select} value={selectedCar} onChange={e => setCar(e.target.value)}>
+      <label className="min-w-0">{nl ? "Auto" : "Car"}<select className={select} value={car} onChange={e => setCar(e.target.value)}>
         <option value="">{all}</option>{cars.map(id => <option key={id} value={id}>{id}</option>)}
       </select></label>
-      <label className="min-w-0">{circuit}<select className={select} value={selectedTrack} onChange={e => setTrack(e.target.value)}>
+      <label className="min-w-0">{circuit}<select className={select} value={track} onChange={e => setTrack(e.target.value)}>
         <option value="">{all}</option>{tracks.map(id => <option key={id} value={id}>{id}</option>)}
       </select></label>
-      {available.length > 0 && <label className="min-w-0">{nl ? "Sessietype" : "Session type"}<select className={select} value={kind} onChange={e => setKind(e.target.value)}>
+      {rows.length > 0 && <label className="min-w-0">{nl ? "Sessietype" : "Session type"}<select className={select} value={kind} onChange={e => setKind(e.target.value)}>
         <option value="">{all}</option>{Object.entries(kinds).map(([id, name]) => <option key={id} value={id}>{name[language]}</option>)}
       </select></label>}
     </div>}
-    {fresh && <section className="space-y-3">
-      <h3 className="text-base font-bold text-orange-300">{nl ? "Bandenmetingen en voorspellingen" : "Tyre evidence and predictions"} · {nl ? "Groepen" : "Groups"}: {tyres.length}</h3>
-      {!rows.length ? <p>{nl ? "Geen bruikbare bandenmetingen in dit rapport." : "No eligible tyre readings in this report."}</p>
-        : !tyres.length ? <p>{noMatch}</p> : <p>{nl ? "Gemiddelde absolute fout (MAE) in procentpunten per ronde. Model en referentie gebruiken dezelfde getoetste voorspellingen. Lager is beter." : "Mean absolute error (MAE) in percentage points per lap. Model and baseline use the same scored predictions. Lower is better."}</p>}
+    {tyres.length > 0 && <section className="space-y-3">
+      <h3 className="text-base font-bold text-orange-300">{nl ? "Bandenslijtage" : "Tyre wear"}</h3>
       <div className="grid gap-4 xl:grid-cols-2">
-        {tyres.map(r => <article key={`${r.car}:${r.trackId}:${r.kind}`} className={panel}>
+        {tyres.map(r => <article key={contextKey(r)} className={panel}>
           <h4 className="font-bold text-white">{r.car} · {circuit} {r.trackId} · {kinds[r.kind][language]}</h4>
           <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <Metric label={nl ? "Meetblokken" : "Blocks"} value={r.blocks} />
@@ -102,12 +131,7 @@ function Report({ data: { generatedAt, rows, pit } }: { data: Snapshot }) {
           <dl className="grid grid-cols-2 gap-3 border-t border-white/10 pt-3">
             <Metric label={nl ? "Uitgegeven" : "Issued"} value={r.issued} />
             <Metric label={nl ? "Getoetst" : "Scored"} value={r.scored} />
-            {r.scored > 0 && <>
-              <Metric label="Model MAE" value={format.format(r.mae)} />
-              <Metric label={nl ? "Referentie MAE" : "Baseline MAE"} value={format.format(r.baselineMae)} />
-            </>}
           </dl>
-          {!r.scored && <p>{nl ? "Nog geen getoetste voorspellingen." : "No scored predictions yet."}</p>}
           {Object.keys(r.rejected).length > 0 && <div className="border-t border-white/10 pt-3">
             <p className="font-semibold text-amber-200">{nl ? "Redenen voor afwijzing" : "Rejection reasons"}</p>
             <dl>{Object.entries(r.rejected).map(([key, count]) => <div key={key} className="flex justify-between gap-2">
@@ -117,10 +141,8 @@ function Report({ data: { generatedAt, rows, pit } }: { data: Snapshot }) {
         </article>)}
       </div>
     </section>}
-    <section className="space-y-3">
-      <h3 className="text-base font-bold text-orange-300">{nl ? "Pitbezoeken" : "Pit visits"} · {nl ? "Groepen" : "Groups"}: {visits.length}</h3>
-      <p>{nl ? "Alleen races. Deze aantallen zeggen niets over de beschikbaarheid van persoonlijk strategieadvies." : "Races only. These counts do not indicate whether personal strategy advice is available."}</p>
-      {!pit.length ? <p>{nl ? "Geen bruikbare pitbezoeken." : "No eligible pit visits."}</p> : !visits.length && <p>{noMatch}</p>}
+    {visits.length > 0 && <section className="space-y-3">
+      <h3 className="text-base font-bold text-orange-300">{nl ? "Pitbezoeken · races" : "Pit visits · races"}</h3>
       <div className="grid gap-4 xl:grid-cols-2">
         {visits.map(r => <article key={`${r.car}:${r.trackId}`} className={panel}>
           <h4 className="font-bold text-white">{r.car} · {circuit} {r.trackId}</h4>
@@ -130,6 +152,6 @@ function Report({ data: { generatedAt, rows, pit } }: { data: Snapshot }) {
           </dl>
         </article>)}
       </div>
-    </section>
+    </section>}
   </>;
 }
