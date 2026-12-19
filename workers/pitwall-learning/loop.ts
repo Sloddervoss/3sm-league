@@ -1,6 +1,6 @@
 import { fitFuelCandidate, type FuelExample } from "../../src/features/endurance/pitwall/learning/fuelCandidate.ts";
 import { qualifyFuelRevision, type VisibleFuelRevision, type QualifiedFuelObservation, type ProspectiveFuelForecast } from "../../src/features/endurance/pitwall/learning/fuelEvidence.ts";
-import { qualifyServerFacts, type ServerFuelFacts } from "../../src/features/endurance/pitwall/learning/serverEvidence.ts";
+import { admittedLegacy, qualifyLegacyRevision, type ServerFuelFacts } from "../../src/features/endurance/pitwall/learning/serverEvidence.ts";
 export interface FuelDatabase {
   call<T>(name: string, args: unknown[]): Promise<T>;
 }
@@ -26,16 +26,15 @@ export async function runFuelCycle(db: FuelDatabase): Promise<CycleResult> {
         result.materialized++; continue;
       }
       const source = await db.call<VisibleFuelRevision | null>("fuel_worker_source", [job.job_id, job.lease_token]);
-      let observation = source ? qualifyFuelRevision(source) : null;
-      let serverDerived = false;
-      if (source && !observation) {
-        // The connector's local observation ledger never opened on any field
-        // device, so the lap summary arrives without an observation block.
-        // The restricted SQL function resolves the same facts from the stored
-        // lap row plus the identity written by the same persist transaction.
+      // Disjoint routes, never retry a rejected observation as a weaker fact.
+      // A lineV1 consumer belongs before this dispatch, with a separate SQL
+      // source and shadow sink; it must never enter the window below.
+      const admitted = source?.allowed === true && source.superseded === false && source.sessionType === "Race";
+      let observation = admitted && source.route === "v2" ? qualifyFuelRevision(source) : null;
+      const serverDerived = admitted && admittedLegacy(source);
+      if (serverDerived) {
         const facts = await db.call<ServerFuelFacts | null>("fuel_worker_server_source", [job.job_id, job.lease_token]);
-        observation = qualifyServerFacts(facts);
-        serverDerived = observation !== null;
+        observation = qualifyLegacyRevision(source, facts);
       }
       if (observation) {
         // The client record function pins the observation block it validated;

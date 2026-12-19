@@ -1,4 +1,4 @@
-import type { QualifiedFuelObservation } from "./fuelEvidence";
+import type { QualifiedFuelObservation, VisibleFuelRevision } from "./fuelEvidence";
 
 /**
  * Server-derived fuel facts for one stored lap aggregate.
@@ -58,6 +58,29 @@ const MIN_COVERAGE_FRACTION = 0.98;
  * re-runs, which is what makes the pinned, fill-once sink idempotent.
  */
 const roundLitres = (v: number): number => Math.round(v * 10000) / 10000;
+
+/** Absence alone is not consent or evidence of an old connector. */
+export function admittedLegacy(source: VisibleFuelRevision): boolean {
+  const p = source.payload;
+  return source.route === "legacy11" && source.allowed === true && source.superseded === false
+    && source.sessionType === "Race" && uuid(source.device) && uuid(source.id) && uuid(source.owner)
+    && p !== null && typeof p === "object" && !Array.isArray(p) && !("observation" in p)
+    && p.complete === true && p.aggregation_version === 1 && label(p.segment_id)
+    && label(p.observed_session_id) && label(p.delivered_session_id)
+    && (!("pit_lap" in p) || p.pit_lap === false) && (!("driver_changed" in p) || p.driver_changed === false)
+    && (!("invalid_reasons" in p) || (Array.isArray(p.invalid_reasons) && p.invalid_reasons.length === 0))
+    && (!("fuel_added_litres_observed" in p) || p.fuel_added_litres_observed === 0);
+}
+
+export function qualifyLegacyRevision(source: VisibleFuelRevision, facts: ServerFuelFacts | null) {
+  const p = source.payload;
+  if (!admittedLegacy(source) || !facts || facts.id !== source.id || facts.owner !== source.owner
+    || facts.device !== source.device || facts.policyVersion !== source.policyVersion || facts.knownAt !== source.knownAt
+    || facts.collectionStartedAt !== source.collectionStartedAt || facts.sessionType !== source.sessionType
+    || facts.lap !== p.lap_number || facts.sessionKey !== `${p.delivered_session_id}:${p.observed_session_id}`
+    || facts.fuelStartLitres !== p.fuel_start_litres || facts.fuelEndLitres !== p.fuel_end_litres) return null;
+  return qualifyServerFacts(facts);
+}
 
 export function qualifyServerFacts(facts: ServerFuelFacts | null): QualifiedFuelObservation | null {
   if (facts === null || typeof facts !== "object") return null;
