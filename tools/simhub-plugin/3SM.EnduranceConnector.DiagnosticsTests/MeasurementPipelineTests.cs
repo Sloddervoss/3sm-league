@@ -19,7 +19,7 @@ internal static class MeasurementPipelineTests
 
     private static MeasurementPipeline Pipeline(out MeasurementOutbox outbox, string sessionId = "sessie-1")
     {
-        outbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        outbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var sequence = 1;
         var ids = new MeasurementIdFactory(() => new Guid(sequence++, 0, 0, new byte[8]));
         var pipeline = new MeasurementPipeline(outbox, ids);

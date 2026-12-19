@@ -49,6 +49,7 @@ internal static class MeasurementObservationHostTests
     {
         var count = 0;
         Action<string, bool, string> counted = (name, ok, evidence) => { count++; check(name, ok, evidence); };
+        LegacyBinding(counted).GetAwaiter().GetResult();
         QualityBoundaries(counted).GetAwaiter().GetResult();
         LazyLease(counted).GetAwaiter().GetResult();
         LazyFailures(counted).GetAwaiter().GetResult();
@@ -125,10 +126,103 @@ internal static class MeasurementObservationHostTests
         return "{\"measurements\":{\"events\":" + series("measurementEvents") + ",\"laps\":" + series("lapSummaries") + "}}";
     }
 
+    private static async Task LegacyBinding(Action<string, bool, string> check)
+    {
+        var dir = DirectoryFor("legacy-binding");
+        var path = Path.Combine(dir, "queue.json");
+        var handler = new Handler();
+        using var http = new HttpClient(handler);
+        var now = T0.AddMinutes(2);
+        var box = new MeasurementOutbox(path);
+        var central = true;
+        ObservationProducerHost Open(ObservationProducerIdentity id)
+        {
+            box.Load();
+            return new ObservationProducerHost(box, new MeasurementIdFactory(), id, () => false, () => false,
+                _ => throw new Exception("observation disabled"), new HttpObservationSendTransport(http, 16384), () => "{}", null, () => now,
+                central: _ => central);
+        }
+        async Task Post(ObservationProducerHost host)
+        {
+            var id = host.Snapshot();
+            var before = handler.Calls;
+            await host.SendAsync(() => "{}", Endpoint, id, now, null, async () => {
+                using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint);
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", id.Token);
+                using var response = await MeasurementSender.LaunchLegacyV3(http, request, new WearLaunchGate(),
+                    new MeasurementSender(box, http, () => "{}", null), () => "{\"fuel\":42}", body => body,
+                    24576, now, CancellationToken.None, out _);
+            }, CancellationToken.None);
+            check("binding-core", handler.Calls == before + 1 && handler.Body.Contains("fuel"), "real core launch");
+        }
+        using (var h = Open(null))
+        {
+            Tick(h, 0, 1); Tick(h, 1, 1); Tick(h, 2, 2);
+            check("binding-local", !File.Exists(path) && box.Due(now, 10, 10).IsEmpty, "no persistent intake before pair");
+            await h.TransitionAsync(_ => Task.FromResult(Identity()), CancellationToken.None);
+            h.EndSession("session_end");
+            await Post(h);
+            check("binding-local-B", handler.Body == "{\"fuel\":42}", "no pre-pair rows at flush or launch");
+            Tick(h, 3, 3); Tick(h, 4, 3); Tick(h, 5, 4);
+            await Post(h);
+            check("binding-positive", handler.Body.Contains("lapSummaries") && !File.ReadAllText(path).Contains(Identity().Token), "regular rows without observations");
+        }
+        foreach (var other in new[] { new ObservationPairingBinding(Device, Device, 7, true),
+            new ObservationPairingBinding(Owner, Owner, 7, true), new ObservationPairingBinding(Device, Owner, 8, true) })
+        {
+            box = new MeasurementOutbox(path);
+            using var foreign = Open(new ObservationProducerIdentity("synthetic-other", other));
+            await Post(foreign);
+            check("binding-foreign-restart", handler.Body == "{\"fuel\":42}" && box.Due(now, 10, 10).IsEmpty,
+                "restart with different owner, device or generation never posts the stored rows");
+        }
+        box = new MeasurementOutbox(path);
+        using (var h = Open(Identity()))
+        {
+            h.ChangeSettings(() => central = false);
+            var before = handler.Calls;
+            var intake = false;
+            h.Observe(() => { intake = true; return new TelemetrySample(); });
+            await h.SendAsync(() => "{}", Endpoint, h.Snapshot(), now, null,
+                () => throw new Exception("local mode cannot launch"), CancellationToken.None);
+            check("binding-local-mode", !intake && handler.Calls == before && box.Due(now, 10, 10).IsEmpty,
+                "central switch gates intake, selection and HTTP");
+            h.ChangeSettings(() => central = true);
+            await Post(h);
+            var batch = box.Due(now, 10, 10);
+            var ack = MeasurementAckParser.Parse(AckAll(handler.Body), batch);
+            check("binding-restart", batch.Laps.Count > 0 && handler.Body.Contains(batch.Laps[0].Uid), "same epoch replays");
+            Tick(h, 6, 5);
+            handler.Entered = Barrier(); handler.Release = Barrier();
+            var pending = Post(h);
+            await Bounded(handler.Entered.Task);
+            await h.TransitionAsync(_ => Task.FromResult(Identity(8)), CancellationToken.None);
+            handler.Release.SetResult(true);
+            await Bounded(pending);
+            h.EndSession("session_end");
+            await Post(h);
+            box.MarkAttempt(batch.Laps, now, true);
+            check("binding-generation", handler.Body == "{\"fuel\":42}" && box.ApplyAck(ack, now).Removed == 0, "no old rows or late ACK after rebind");
+            check("binding-stale-attempt", batch.Laps[0].Attempts == 0, "no stale backoff");
+            Tick(h, 7, 6); Tick(h, 8, 7);
+            await Post(h);
+            check("binding-new-generation", handler.Body.Contains("lapSummaries") && !handler.Body.Contains(batch.Laps[0].Uid)
+                && box.DroppedLaps >= batch.Laps.Count, "fresh authorized rows replace retired generation with accounting");
+            var changed = new ObservationProducerIdentity("synthetic-other", new ObservationPairingBinding(Owner, Device, 9, true));
+            await h.TransitionAsync(_ => Task.FromResult(changed), CancellationToken.None);
+            await Post(h);
+            check("binding-owner-change", handler.Body == "{\"fuel\":42}", "no rows of A under B");
+            Tick(h, 9, 8); Tick(h, 10, 9);
+            await h.TransitionAsync(_ => Task.FromResult<ObservationProducerIdentity>(null), CancellationToken.None);
+            h.EndSession("session_end");
+            check("binding-failed", box.Due(now, 10, 10).IsEmpty, "unknown outcome revokes authorization");
+        }
+    }
+
     private static async Task WearAtLaunch(Action<string, bool, string> check)
     {
         var dir = DirectoryFor("wear-launch");
-        var box = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+        var box = LegacyFixture.Open(Path.Combine(dir, "legacy.json"));
         var settings = new ConnectorSettings { TyreTelemetryEnabled = true };
         box.WearLaunch = new WearLaunchGate();
         box.WearSharingEnabled = () => settings.TyreTelemetryEnabled;
@@ -228,7 +322,7 @@ internal static class MeasurementObservationHostTests
                     }, CancellationToken.None);
                 check("OH10-" + mode, calls == 0 && builds == 0 && oldCalls == 1 && handler.Calls == 1
                     && handler.Authorization == "Bearer synthetic-token" && handler.ContentType == "application/json; charset=utf-8"
-                    && outbox.LapCount > 0, "real ticks/end use legacy; no OBS provider/plan; exact synthetic old HTTP header/body");
+                    && (mode == "incomplete" ? outbox.LapCount == 0 : outbox.LapCount > 0), "core independent; only a known generation may persist legacy");
                 host.Stop();
                 await Bounded(host.Settlement);
             }
@@ -301,6 +395,8 @@ internal static class MeasurementObservationHostTests
             }
             var before = new ObservationLedgerStore(path, new ObservationBindingFence(Identity().Binding));
             var expectedRows = before.EntryCount;
+            legacy = LegacyFixture.Open(legacy.Path);
+            legacy.Load();
             var oldPipeline = new MeasurementPipeline(legacy, new MeasurementIdFactory());
             oldPipeline.Observe(new TelemetrySample { ObservedAtUtc = T0, LapNumber = 1, SessionTimeSeconds = 0, OnPitRoad = true });
             oldPipeline.Observe(new TelemetrySample { ObservedAtUtc = T0.AddSeconds(1), LapNumber = 1, SessionTimeSeconds = 1, OnPitRoad = false });
@@ -619,7 +715,7 @@ internal static class MeasurementObservationHostTests
             var next = 0;
             return new MeasurementIdFactory(() => new Guid("00000000-0000-4000-8000-" + (++next).ToString("D12", System.Globalization.CultureInfo.InvariantCulture)));
         };
-        var oldOutbox = new MeasurementOutbox(Path.Combine(dir, "old.json"));
+        var oldOutbox = LegacyFixture.Open(Path.Combine(dir, "old.json"));
         var newOutbox = new MeasurementOutbox(Path.Combine(dir, "new.json"));
         var oldPipeline = new MeasurementPipeline(oldOutbox, ids());
         using (var http = new HttpClient(new Handler()))
@@ -780,10 +876,11 @@ internal static class MeasurementObservationHostTests
                 await host.SendAsync(() => "{}", Endpoint, old, T0, null,
                     () => { blocked++; return Task.CompletedTask; }, CancellationToken.None);
                 Tick(host, 2, 1); Tick(host, 3, 2);
-                check("PAIR-unknown-start-" + changedOwner, blocked == 0 && calls == 0 && legacy.LapCount == 1,
-                    "old identity queued work rejected; unknown-start lap not upgraded at close");
+                check("PAIR-unknown-start-" + changedOwner, blocked == 0 && calls == 1 && legacy.LapCount == 0
+                    && store.EntryCount == 1 && store.Entries[0].RowJson.Contains("2026-11-13T12:00:01.000Z"),
+                    "new segment starts on the first authorized tick, never with historical samples");
                 Tick(host, 4, 2); Tick(host, 5, 3);
-                check("PAIR-future-start-" + changedOwner, calls == 1 && store.EntryCount == 1 && legacy.LapCount == 1
+                check("PAIR-future-start-" + changedOwner, calls == 1 && store.EntryCount == 2 && legacy.LapCount == 0
                     && store.Entries[0].RowJson.Contains(NewDevice), "only future StartLap eligible with independent synthetic policy/readiness gates");
             }
         }
@@ -1612,7 +1709,7 @@ internal static class MeasurementObservationHostTests
         {
             var dir = DirectoryFor("quality-mixed-" + conflict);
             var path = Path.Combine(dir, "obs.json");
-            var legacy = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+            var legacy = LegacyFixture.Open(Path.Combine(dir, "legacy.json"));
             var old = new MeasurementPipeline(legacy, new MeasurementIdFactory());
             old.Observe(new TelemetrySample { ObservedAtUtc = T0, LapNumber = 1, SessionTimeSeconds = 0 });
             old.Observe(new TelemetrySample { ObservedAtUtc = T0.AddSeconds(1), LapNumber = 1, SessionTimeSeconds = 1 });

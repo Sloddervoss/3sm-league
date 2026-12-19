@@ -65,7 +65,7 @@ internal static class PaceCaptureTests
         Directory.CreateDirectory(temp);
         try
         {
-            var outbox=new MeasurementOutbox(Path.Combine(temp,"outbox.json")); var ids=new MeasurementIdFactory();
+            var outbox=LegacyFixture.Open(Path.Combine(temp,"outbox.json")); var ids=new MeasurementIdFactory();
             for(int i=0;i<30;i++) outbox.Enqueue(MeasurementTransportTests.Event(ids,"wear_value_changed",90),out string _);
             for(int i=0;i<6;i++) outbox.EnqueueLap(MeasurementTransportTests.Lap(ids,i+1),out string _);
             var sender=new MeasurementSender(outbox,new HttpClient(),()=>ConnectorCapabilities.Implemented().ToJson(),new MeasurementLimits { MaxFrameBodyBytes=24000 });

@@ -36,7 +36,10 @@ namespace ThreeSM.EnduranceConnector
         private readonly CancellationTokenSource _shutdown = new CancellationTokenSource();
         private readonly HashSet<Task> _owned = new HashSet<Task>();
         private readonly TaskCompletionSource<bool> _settled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        private ObservationProducerIdentity _identity;
+        private volatile ObservationProducerIdentity _identity;
+        private readonly MeasurementOutbox _legacy;
+        private readonly ObservationBindingFence _fence;
+        private readonly Func<ObservationProducerIdentity, bool> _central;
         private ObservationLedgerCandidate _pending;
         private bool _captureBlocked;
         private readonly WearLaunchGate _wearLaunch;
@@ -50,7 +53,7 @@ namespace ThreeSM.EnduranceConnector
             Func<ObservationBindingFence, ObservationLedgerStore> storeProvider,
             IObservationSendTransport transport, Func<string> capabilities, MeasurementLimits limits,
             Func<DateTime> clock, ObservationSendOptions bounds = null,
-            ObservationReadinessCache readiness = null)
+            ObservationReadinessCache readiness = null, Func<ObservationProducerIdentity, bool> central = null)
         {
             if (storeProvider == null) throw new ArgumentNullException("storeProvider");
             _wearLaunch = legacy?.WearLaunch;
@@ -61,12 +64,16 @@ namespace ThreeSM.EnduranceConnector
             _readiness = readiness;
             _clock = clock ?? delegate { return DateTime.UtcNow; };
             var fence = new ObservationBindingFence(_identity.Binding);
+            _fence = fence;
+            _legacy = legacy;
+            _central = central ?? delegate { return true; };
             var options = (bounds ?? new ObservationSendOptions()).Normalized();
             // Immutable coordinator capability, NOT runtime activation. Host gates every operation.
             options.Enabled = true;
             Coordinator = ObservationSendCoordinator.CreateLazy(fence, () => storeProvider(fence),
                 legacy, new OwnedTransport(this, transport), () => CurrentToken(), capabilities, options, limits);
             Pipeline = new MeasurementPipeline(legacy, ids, _samplerOptions, CaptureSummary);
+            _legacy.Bind(ActiveBinding);
             // Constructor-time identity is the first trusted binding; it arms nothing.
             PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
         }
@@ -76,7 +83,32 @@ namespace ThreeSM.EnduranceConnector
         public string LastCaptureDiagnostic { get; private set; }
         public Task Settlement { get { return _settled.Task; } }
         public ObservationLedgerCandidate PendingCandidate { get { lock (_gate) return _pending; } }
-        public ObservationProducerIdentity Snapshot() { lock (_gate) return _identity; }
+        // Immutable snapshot; callers holding settings must not invert host -> settings.
+        public ObservationProducerIdentity Snapshot() { return _identity; }
+
+        // Invoked under the outbox lock too: never take the host/settings gate here.
+        private string ActiveBinding()
+        {
+            var id = _identity;
+            return id.HasAuthorization && _central(id) && _fence.IsCurrent(id.Binding)
+                ? MeasurementOutbox.BindingKey(id.Binding) : null;
+        }
+
+        private void RevokeIntake()
+        {
+            _legacy.Bind(null);
+            Pipeline.DiscardSegment();
+        }
+
+        internal void ChangeSettings(Action change)
+        {
+            lock (_gate)
+            {
+                var previous = _legacy.ActiveBinding;
+                try { change(); }
+                finally { if (previous != _legacy.ActiveBinding) Pipeline.DiscardSegment(); }
+            }
+        }
         // Only the exact identity used for an authenticated successful HTTP ingest may
         // trigger this prospective transition. No new Pair or network request is involved.
         public async Task ObserveIngestAsync(ObservationProducerIdentity expected,
@@ -111,9 +143,13 @@ namespace ThreeSM.EnduranceConnector
                             _transitioning = true;
                             try
                             {
+                                if (!_legacy.PrepareFreshGeneration())
+                                    return Task.FromResult(ObservationPairCommit.Failed("legacy_epoch_unproven"));
                                 var upgraded = durableUpgrade(expected);
                                 if (upgraded == null) return Task.FromResult(ObservationPairCommit.Failed("upgrade_refused"));
+                                RevokeIntake();
                                 _identity = upgraded;
+                                _legacy.Bind(ActiveBinding);
                                 PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
                                 _readiness.Publish(_readiness.BeginRequest(upgraded), status, body);
                                 return Task.FromResult(ObservationPairCommit.CommittedWith(upgraded.Binding));
@@ -129,7 +165,7 @@ namespace ThreeSM.EnduranceConnector
 
         private bool Eligible()
         {
-            return !_ended && !_transitioning && _identity.HasAuthorization
+            return !_ended && !_transitioning && ActiveBinding() != null
                 && _identity.Binding.IsComplete && _optIn() && ReceiverReady();
         }
 
@@ -190,7 +226,7 @@ namespace ThreeSM.EnduranceConnector
         {
             lock (_gate)
             {
-                if (_intakeStopped || _ended) return;
+                if (_intakeStopped || _ended || _transitioning || ActiveBinding() == null) return;
                 Observe(freshSample()); // same tick construction/binding/offer under one short gate
             }
         }
@@ -199,7 +235,7 @@ namespace ThreeSM.EnduranceConnector
         {
             lock (_gate)
             {
-                if (_intakeStopped || _ended) return;
+                if (_intakeStopped || _ended || _transitioning || ActiveBinding() == null) return;
                 _samplerOptions.ObservationCaptureEnabled = Eligible();
                 RetryPending();
                 Pipeline.Observe(sample);
@@ -296,6 +332,7 @@ namespace ThreeSM.EnduranceConnector
                         {
                             _transitioning = true;
                             // Unknown remote outcome/local rollback never restores old auth.
+                            RevokeIntake();
                             _identity = new ObservationProducerIdentity(null, null);
                             // Pair/Unpair invalidates readiness before any next HTTP.
                             PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
@@ -319,6 +356,7 @@ namespace ThreeSM.EnduranceConnector
                 lock (_gate)
                 {
                     _identity = identity;
+                    if (!_ended) _legacy.Bind(ActiveBinding);
                     PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
                 }
                 return ObservationPairCommit.CommittedWith(identity.Binding);
@@ -376,7 +414,7 @@ namespace ThreeSM.EnduranceConnector
         private bool CanSend(ObservationProducerIdentity expected)
         {
             return !_ended && !_transitioning && expected != null && expected.HasAuthorization
-                && object.ReferenceEquals(expected, _identity);
+                && object.ReferenceEquals(expected, _identity) && _central(expected);
         }
 
         private void Own(Task task)
@@ -399,6 +437,7 @@ namespace ThreeSM.EnduranceConnector
                 // Stop/End invalidates readiness by lifetime before any next HTTP.
                 InvalidateReadinessLifetime(ObservationReadinessReasons.HostStopped);
                 Pipeline.End("plugin_stop"); // same post-pit sink, BEFORE closing capture
+                _legacy.Bind(null);
                 _operations++; // Stop itself owns the source through cancellation/disposal.
                 _ended = true;
                 Own(Coordinator.Settlement);
@@ -428,9 +467,15 @@ namespace ThreeSM.EnduranceConnector
             { _host = host; _inner = inner ?? throw new ArgumentNullException("transport"); }
             public Task<ObservationTransportResponse> SendAsync(SendEnvelope envelope, Func<bool> guard, CancellationToken cancel)
             {
-                var task = _inner.SendAsync(envelope, guard, cancel);
-                _host.Own(task);
-                return task;
+                lock (_host._gate)
+                {
+                    if (!_host.Eligible() || !ObservationBindingFence.SameBinding(envelope.Binding, _host._identity.Binding)
+                        || envelope.Token != _host._identity.Token)
+                        return Task.FromResult(ObservationTransportResponse.BindingChanged());
+                    var task = _inner.SendAsync(envelope, guard, cancel);
+                    _host.Own(task);
+                    return task;
+                }
             }
         }
     }

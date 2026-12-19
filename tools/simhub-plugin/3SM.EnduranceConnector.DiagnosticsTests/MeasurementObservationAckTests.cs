@@ -475,7 +475,7 @@ internal static class MeasurementObservationAckTests
         storeMix.Capture(Candidate(rowMA));
         storeMix.Capture(Candidate(rowMC));
         var legacyPath = Path.Combine(dirMix, "measurement-outbox.json");
-        var legacyOutbox = new MeasurementOutbox(legacyPath);
+        var legacyOutbox = LegacyFixture.Open(legacyPath);
         string reason;
         if (!legacyOutbox.EnqueueLap(rowMB, out reason))
             throw new InvalidOperationException("legacy enqueue: " + reason);
@@ -486,19 +486,10 @@ internal static class MeasurementObservationAckTests
         var mixResolution = ObservationAckResolver.Resolve(mixJson, mixedBatch, Binding());
         var mixApply = storeMix.ApplyAck(mixResolution, T0.AddMinutes(3));
 
-        var fullOutboxBatch = new OutboxBatch();
-        foreach (var offered in mixedBatch.Rows)
-        {
-            fullOutboxBatch.Laps.Add(new OutboxEntry
-            {
-                Uid = offered.Uid,
-                Series = OutboxSeries.Laps,
-                RecordRevision = offered.RecordRevision,
-                RowJson = offered.RowJson,
-                EnqueuedAtUtc = T0
-            });
-        }
-        var legacyAck = MeasurementAckParser.Parse(mixJson, fullOutboxBatch);
+        var fullOutboxBatch = legacyOutbox.Due(T0, 0, 1);
+        // The resolver indexes the mixed wire array; the queue owns only its own rows.
+        var legacyAck = MeasurementAckParser.Parse(Ack(Series(true, 1, "[]", "[]", "[]",
+            "[" + Rejection(mixResolution.Rows[1].Uid, 0, "wear_after_contract") + "]", null)), fullOutboxBatch);
         var legacyOutcome = legacyOutbox.ApplyAck(legacyAck, T0.AddMinutes(3));
         Check("OA12 mixed [OBS,legacy,OBS]: index 1 raakt alleen de legacy-rij en de twee OBS-rijen worden apart afgeleverd",
             mixResolution.Rows.Count == 3
@@ -522,7 +513,7 @@ internal static class MeasurementObservationAckTests
         var rowNC = Row(Uid(23));
         storeMix2.Capture(Candidate(rowNA));
         storeMix2.Capture(Candidate(rowNC));
-        var outbox2 = new MeasurementOutbox(Path.Combine(dirMix2, "measurement-outbox.json"));
+        var outbox2 = LegacyFixture.Open(Path.Combine(dirMix2, "measurement-outbox.json"));
         if (!outbox2.EnqueueLap(rowNB, out reason))
             throw new InvalidOperationException("legacy enqueue2: " + reason);
         var batch2 = Batch(Obs(rowNA), Legacy(rowNB), Obs(rowNC));
@@ -532,16 +523,9 @@ internal static class MeasurementObservationAckTests
         var res2 = ObservationAckResolver.Resolve(json2, batch2, Binding());
         var apply2 = storeMix2.ApplyAck(res2, T0.AddMinutes(3));
         var quarantinedA = storeMix2.Find(rowNA.SummaryUid, 1);
-        var legacyBatch2 = new OutboxBatch();
-        foreach (var offered in batch2.Rows)
-        {
-            legacyBatch2.Laps.Add(new OutboxEntry
-            {
-                Uid = offered.Uid, Series = OutboxSeries.Laps, RecordRevision = offered.RecordRevision,
-                RowJson = offered.RowJson, EnqueuedAtUtc = T0
-            });
-        }
-        var legacyOutcome2 = outbox2.ApplyAck(MeasurementAckParser.Parse(json2, legacyBatch2),
+        var legacyBatch2 = outbox2.Due(T0, 0, 1);
+        var legacyOutcome2 = outbox2.ApplyAck(MeasurementAckParser.Parse(Ack(Series(true, 1,
+            "[" + Id(res2.Rows[1].Uid, 1) + "]", "[]", "[]", "[]", null)), legacyBatch2),
             T0.AddMinutes(3));
         Check("OA13 afwijzing op index 0 quarantineert alleen OBS_A; OBS_C en de gezonde legacy-rij gaan door",
             res2.Rows[0].Outcome == ObservationAckClass.Quarantined
@@ -812,7 +796,7 @@ internal static class MeasurementObservationAckTests
         var epochObs = Row(Uid(74));
         var epochLegacy = Row(Uid(75), observation: false);
         epochStore.Capture(Candidate(epochObs));
-        var epochOutbox = new MeasurementOutbox(Path.Combine(dirLegacyEpoch, "measurement-outbox.json"));
+        var epochOutbox = LegacyFixture.Open(Path.Combine(dirLegacyEpoch, "measurement-outbox.json"));
         string epochReason;
         if (!epochOutbox.EnqueueLap(epochLegacy, out epochReason))
             throw new InvalidOperationException("legacy epoch enqueue: " + epochReason);
@@ -820,22 +804,18 @@ internal static class MeasurementObservationAckTests
         var epochJson = Ack(Series(true, 2,
             "[" + Id(epochLegacy.SummaryUid, 1) + "]", "[]", "[]", "[]", null));
         var epochRes = ObservationAckResolver.Resolve(epochJson, epochBatch, Binding());
+        var epochOutboxBatch = epochOutbox.Due(T0, 0, 1);
         epochFence.Rebind(Binding(generation: 8));
+        epochOutbox.Bind(() => MeasurementOutbox.BindingKey(epochFence.Current));
         var epochApply = epochStore.ApplyAck(epochRes, T0.AddMinutes(3));
-        var epochOutboxBatch = new OutboxBatch();
-        epochOutboxBatch.Laps.Add(new OutboxEntry
-        {
-            Uid = epochLegacy.SummaryUid, Series = OutboxSeries.Laps,
-            RecordRevision = 1, RowJson = epochLegacy.ToJson(), EnqueuedAtUtc = T0
-        });
         var epochLegacyApply = epochOutbox.ApplyAck(
             MeasurementAckParser.Parse(epochJson, epochOutboxBatch), T0.AddMinutes(3));
-        Check("OA21c een epochwissel blokkeert OBS maar niet de gezonde legacy-rij uit dezelfde batch",
+        Check("OA21c een epochwissel blokkeert beide delen van dezelfde batch",
             epochApply.Status == ObservationAckApplyStatus.RefusedStaleEpoch
             && epochStore.EntryCount == 1 && epochStore.DeliveredTotal == 0
             && epochRes.Rows[1].LegacyOutcome == ObservationLegacyAckClass.Accepted
-            && !epochOutbox.Contains(epochLegacy.SummaryUid)
-            && epochLegacyApply.ConfirmedLaps == 1,
+            && epochOutbox.Contains(epochLegacy.SummaryUid)
+            && epochLegacyApply.ConfirmedLaps == 0 && epochLegacyApply.BlockError == "stale_offer",
             "obs=" + epochApply.Status + " legacyConfirmed=" + epochLegacyApply.ConfirmedLaps);
 
         fence.Rebind(Binding());

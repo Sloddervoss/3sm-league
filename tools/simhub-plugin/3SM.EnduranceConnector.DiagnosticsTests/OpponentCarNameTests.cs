@@ -353,7 +353,7 @@ internal static class OpponentCarNameTests
         Directory.CreateDirectory(temp);
         try
         {
-            var outbox = new MeasurementOutbox(Path.Combine(temp, "outbox.json"));
+            var outbox = LegacyFixture.Open(Path.Combine(temp, "outbox.json"));
             var ids = new MeasurementIdFactory();
             outbox.Enqueue(MeasurementTransportTests.Event(ids, "wear_value_changed", 90, new string('n', 2000)), out string _);
             var sender = new MeasurementSender(outbox, new HttpClient(),
