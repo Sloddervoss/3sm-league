@@ -35,8 +35,9 @@ internal static class TyreGateTests
         var signature = TyreSignature.Of(a);
         check("G11",
             pit.ShouldPublish(signature, 1000, interval) && pit.ShouldPublish(signature, 2000, interval, true)
-            && !pit.ShouldPublish(signature, 2500, interval),
-            "pitstraat dwingt verzenden af, daarna weer gedempt");
+            && pit.ShouldPublish(signature, 2500, interval)
+            && !pit.ShouldPublish(signature, 3000, interval),
+            "ook het eerste uitritframe gaat direct mee, daarna weer gedempt");
 
     }
 

@@ -361,6 +361,7 @@ Deno.serve(async (request) => {
             trigger: tyres.trigger,
             driverName: context.normalized?.identity?.currentDriverName ?? null,
             connectorId: context.connectorId ?? null,
+            connectorVersion: frame?.source?.connectorVersion ?? null,
             setsUsed: tyres.sets.used,
             setsAvailable: tyres.sets.available,
             setFl: tyres.sets.frontLeft,
