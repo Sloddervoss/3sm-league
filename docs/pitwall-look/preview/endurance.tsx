@@ -28,7 +28,7 @@ const pacePoints = fixtureEvents
   .map((event) => ({ lap: event.completed_laps ?? 0, seconds: event.lap_time_from_deltas_s ?? 0 }))
   .filter((point) => Number.isFinite(point.seconds) && point.seconds > 0);
 
-function Preview() {
+export function Preview() {
   const standings = useMemo(() => deriveStandings(fixtureV3, 40, { p5: 0.2, p7: -0.1 }), []);
   const advice = usePitwallStrategy({
     strategy: fixtureStrategy,

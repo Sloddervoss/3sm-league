@@ -93,7 +93,7 @@ function makeV3(): V3Normalized {
   } as V3Normalized;
 }
 
-function Fixture() {
+export function Fixture() {
   const v3 = useMemo(makeV3, []);
   const standings = useMemo(() => deriveStandings(v3, 40), [v3]);
   const live = scenario !== "stale";
