@@ -123,6 +123,54 @@ internal static class RejectionTests
         gate.Record("B", 202, 21500);
         gate.Record("B", 422, 22000);
         check("IG13", !gate.Defer("B", 22500), "accepted probe recovers normal cadence");
-        return 22;
+        const string required = "{\"error\":\"connector_update_required\",\"other\":1}";
+        bool IsRequired(int status, string body)
+        {
+            using (var response = new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent(body) })
+                return HttpObservationSendTransport.RequiresUpdateAsync(response, CancellationToken.None).GetAwaiter().GetResult();
+        }
+        check("IG14", IsRequired(403, required) && !IsRequired(401, required) && !IsRequired(202, required)
+            && !IsRequired(403, "{\"error\":\"invalid_device\"}") && !IsRequired(403, "{\"nested\":" + required + "}")
+            && !IsRequired(403, required + "!") && !IsRequired(403, new string(' ', 4096) + required),
+            "only bounded explicit root error on HTTP 403");
+        gate.Record("B", 403, 23000);
+        check("IG15", !gate.UpdateRequired && !gate.Defer("B", 23500), "ordinary forbidden is not an update");
+        gate.Record("B", 403, 24000, true);
+        check("IG16", gate.UpdateRequired && gate.Defer("B", 83999) && !gate.Defer("B", 84000)
+            && gate.TakeUpdateCheck(84000) && !gate.TakeUpdateCheck(84001), "one probe/minute, no manifest loop");
+        gate.Record("B", 0, 84010);
+        check("IG17", gate.Defer("B", 85000) && !gate.Defer("B", 144000), "failed probe stays bounded");
+        gate.Record("B", 202, 144100);
+        check("IG18", !gate.UpdateRequired && !gate.Defer("B", 144600), "accepted probe resumes telemetry");
+        gate.ResetPairing();
+        gate.Record("B", 403, 145000, true);
+        check("IG19", !gate.UpdateRequired && !gate.Defer("C", 145100), "old device cannot latch a warning");
+        var idle = new AutoUpdateIdleGate(TimeSpan.FromMinutes(30));
+        check("IG20", !idle.CanRestart(15000), "startup without telemetry is not confirmed idle");
+        idle.Observe(false, 14999);
+        check("IG21", idle.CanRestart(15000) && !idle.CanRestart(25000), "fresh idle only");
+        idle.Observe(true, 15001);
+        idle.Observe(false, 15002);
+        check("IG22", !idle.CanRestart(15002), "game started during handshake, even a menu interrupts idle");
+        idle.Observe(false, 1815001);
+        check("IG23", idle.CanRestart(1815001), "automatic path recovers after 30 minutes idle");
+        var settings = File.ReadAllText(Path.Combine(AppContext.BaseDirectory,
+            "../../../../3SM.EnduranceConnector/SettingsControl.cs"));
+        check("IG24", plugin.Contains("_sendClock.ElapsedMilliseconds, result.UpdateRequired)")
+            && plugin.Contains("await HttpObservationSendTransport.RequiresUpdateAsync(response, cancellationToken)")
+            && plugin.Contains("_sendClock.ElapsedMilliseconds, required)")
+            && settings.Contains("Binding(\"UpdateRequired\")")
+            && plugin.IndexOf("_rejections.TakeUpdateCheck(", StringComparison.Ordinal) >= 0
+            && plugin.IndexOf("_rejections.TakeUpdateCheck(", StringComparison.Ordinal) < defer,
+            "both paths and non-modal warning wired; manifest scheduler before throttle");
+        int launch = plugin.IndexOf("var updaterProcess = Process.Start", StringComparison.Ordinal);
+        int dispatch = plugin.IndexOf("dispatcher.BeginInvoke", launch, StringComparison.Ordinal);
+        int close = plugin.IndexOf("window.Close();", dispatch, StringComparison.Ordinal);
+        check("IG25", plugin.Contains("TryAutoApplyUpdate(!CanAutoRestart(), true)")
+            && plugin.Contains("_idle.Observe(data.GameRunning || data.GameInMenu || data.GameReplay,")
+            && plugin.Substring(0, launch).Contains("automatic && !CanAutoRestart()")
+            && plugin.Substring(dispatch, close - dispatch).Contains("automatic && !CanAutoRestart()"),
+            "automatic launch and dispatched close both recheck the idle gate");
+        return 34;
     }
 }

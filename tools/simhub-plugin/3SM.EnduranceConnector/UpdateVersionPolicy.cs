@@ -2,6 +2,36 @@
 
 namespace ThreeSM.EnduranceConnector
 {
+    // Shared by the startup timer, idle tick and dispatcher. Unknown/stale game
+    // state is not permission to close SimHub. Use monotonic plugin uptime.
+    internal sealed class AutoUpdateIdleGate
+    {
+        private readonly object _gate = new object();
+        private long _lastTick = -1;
+        private long _safeAfter = 15000;
+        private readonly long _idleMs;
+
+        internal AutoUpdateIdleGate(TimeSpan idle)
+        {
+            _idleMs = (long)idle.TotalMilliseconds;
+        }
+
+        internal void Observe(bool game, long elapsedMs)
+        {
+            lock (_gate)
+            {
+                _lastTick = elapsedMs;
+                if (game) _safeAfter = elapsedMs + _idleMs;
+            }
+        }
+
+        internal bool CanRestart(long elapsedMs)
+        {
+            lock (_gate) return _lastTick >= 0 && elapsedMs >= _safeAfter
+                && elapsedMs >= _lastTick && elapsedMs - _lastTick <= 5000;
+        }
+    }
+
     /// <summary>
     /// De enige plek waar "is er een nieuwere versie?" wordt beslist. Puur en zonder
     /// SimHub, zodat de regel te testen is zonder plugin, updater of SimHub.
