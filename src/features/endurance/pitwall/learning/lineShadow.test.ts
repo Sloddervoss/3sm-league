@@ -7,7 +7,11 @@ function rows(n: number, tank = true): LineLap[] {
   return race(n, 9).map((q) => {
     const startMl = ml;
     ml -= Math.round(q.usedLitres * 1000);
-    return { ...q, revision: issue(q).id, ...(tank ? { startMl, endMl: ml } : {}) };
+    return {
+      ...q, revision: issue(q).id, startGapMs: 50, endGapMs: 50,
+      startedUs: (q.startedAt + 250) * 1000, endedUs: (q.endedAt + 250) * 1000,
+      ...(tank ? { startMl, endMl: ml } : {}),
+    };
   });
 }
 function process(laps: LineLap[], index = laps.length - 1) {
@@ -67,6 +71,29 @@ describe("private line worker", () => {
       expect(result.frozen?.features).toBeUndefined();
       if (!("endMl" in patch)) expect(result.pace).toBeNull();
     }
+  });
+  it.each(["utc", "microsecond", "bracket", "deadline"])("enforces %s proof for training, pairing and pace", (fault) => {
+    const history = Array.from({ length: 20 }, (_, i) => closed(i + 1)).flat();
+    const current = rows(21).slice(0, 5);
+    current[2].frozen = process([...history, ...current.slice(0, 3)]).frozen;
+    expect(current[2].frozen?.status).toBe("issued");
+    const broken = structuredClone(history);
+    current[2].confirmedAt = current[4].startedAt - 2;
+    expect(process([...history, ...current]).attempt?.status).toBe("paired");
+    for (const laps of [broken, current]) {
+      const [, , source, mid, target] = laps;
+      source.confirmedAt = target.startedAt - 2;
+      if (fault === "utc") {
+        mid.endedAt -= 900;
+        mid.endedUs -= 900000;
+      } else if (fault === "microsecond") target.startedUs++;
+      else if (fault === "bracket") target.startGapMs = 1;
+      else source.confirmedAt++;
+    }
+    const result = process([...history, ...current]);
+    if (fault !== "deadline") expect(result.pace).toBeNull();
+    expect(result.attempt).toMatchObject({ status: "refused", reason: "not-pairable" });
+    expect(process([...broken, ...current.slice(0, 3)]).frozen).toMatchObject({ status: "refused", reason: "no-fit" });
   });
   it("requires 20 closed earlier races, a timely committed feature and all intermediate revisions", () => {
     const previous = Array.from({ length: 20 }, (_, i) => closed(i + 1)).flat();

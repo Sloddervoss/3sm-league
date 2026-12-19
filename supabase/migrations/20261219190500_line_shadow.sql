@@ -19,26 +19,40 @@ ALTER TABLE pitwall_learning.line_shadow ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON pitwall_learning.line_shadow FROM PUBLIC,anon,authenticated,service_role,pitwall_learning_worker;
 
 -- A disable/re-enable between polls cannot resurrect a previously sealed model.
+-- Keep a separate high-water mark even when no shadow exists yet (queued jobs).
+CREATE TABLE pitwall_learning.line_cutoff (
+ owner_id uuid UNIQUE REFERENCES pitwall_learning.account_policy(owner_user_id) ON DELETE CASCADE,
+ device uuid UNIQUE REFERENCES public.simhub_devices(id) ON DELETE CASCADE,
+ since_at timestamptz NOT NULL,
+ CHECK (num_nonnulls(owner_id,device)=1)
+);
+ALTER TABLE pitwall_learning.line_cutoff ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON pitwall_learning.line_cutoff FROM PUBLIC,anon,authenticated,service_role,pitwall_learning_worker;
+
 -- No per-frame trigger. Only actual permission, retention or binding changes.
 CREATE FUNCTION pitwall_learning.line_withdraw() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pitwall_learning,pg_temp AS $$
 BEGIN
  IF TG_RELID='pitwall_learning.account_policy'::regclass THEN
+  INSERT INTO line_cutoff(owner_id,since_at) VALUES(NEW.owner_user_id,greatest(clock_timestamp(),OLD.updated_at,NEW.updated_at))
+   ON CONFLICT(owner_id) DO UPDATE SET since_at=greatest(line_cutoff.since_at,excluded.since_at);
   DELETE FROM line_shadow WHERE owner_id=OLD.owner_user_id;
  ELSE
+  INSERT INTO line_cutoff(device,since_at) VALUES(NEW.id,greatest(clock_timestamp(),OLD.paired_at,NEW.paired_at))
+   ON CONFLICT(device) DO UPDATE SET since_at=greatest(line_cutoff.since_at,excluded.since_at);
   DELETE FROM line_shadow WHERE device=OLD.id;
  END IF;
  RETURN NEW;
 END $$;
 REVOKE ALL ON FUNCTION pitwall_learning.line_withdraw() FROM PUBLIC,anon,authenticated,service_role,pitwall_learning_worker;
 CREATE TRIGGER line_policy_withdraw AFTER UPDATE ON pitwall_learning.account_policy FOR EACH ROW
- WHEN (OLD.policy_version<>NEW.policy_version OR OLD.owner_user_id<>NEW.owner_user_id OR NOT NEW.capture_enabled
-  OR NOT NEW.personal_fit_enabled OR NEW.retention_source_days<OLD.retention_source_days
+ WHEN (OLD.policy_version<>NEW.policy_version OR OLD.owner_user_id<>NEW.owner_user_id OR OLD.capture_enabled<>NEW.capture_enabled
+  OR OLD.personal_fit_enabled<>NEW.personal_fit_enabled OR NEW.retention_source_days<OLD.retention_source_days
   OR NEW.retention_forecast_days<OLD.retention_forecast_days)
  EXECUTE FUNCTION pitwall_learning.line_withdraw();
 CREATE TRIGGER line_device_withdraw AFTER UPDATE OF owner_user_id,revoked_at,paired_at ON public.simhub_devices FOR EACH ROW
  WHEN (OLD.owner_user_id IS DISTINCT FROM NEW.owner_user_id OR OLD.paired_at IS DISTINCT FROM NEW.paired_at
-  OR NEW.revoked_at IS NOT NULL)
+  OR OLD.revoked_at IS DISTINCT FROM NEW.revoked_at)
  EXECUTE FUNCTION pitwall_learning.line_withdraw();
 
 -- Do not infer consent from sharing, latest driver names, or the legacy route.
@@ -49,29 +63,34 @@ CREATE VIEW pitwall_learning.line_current AS
  jsonb_build_array(d.id,r.owner_user_id,a.policy_version,o#>>'{fuelQuality,driverId}',o#>>'{context,carId}',
   o#>'{context,trackId}',o#>>'{context,trackConfig}',b->>'sessionType')::text context_key,
  jsonb_build_array(o#>'{context,sessionUniqueId}',o#>'{context,sessionNumber}')::text session_key,
- greatest(a.created_at,a.updated_at,d.paired_at,rs.fuel_collection_started_at,
-  statement_timestamp()-make_interval(days=>least(a.retention_source_days,a.retention_forecast_days))) since_at,
+ boundary.since_at,
  (CASE WHEN l.complete AND o#>'{fuelQuality,refuel}'='false'::jsonb AND coalesce(cardinality(l.invalid_reasons),0)=0
    THEN b ELSE b-ARRAY['startMl','endMl'] END) || jsonb_build_object(
  'revision',r.id,'owner',r.owner_user_id,'device',d.id,'policyVersion',a.policy_version,
  'scope',jsonb_build_object('driver',o#>>'{fuelQuality,driverId}','car',o#>>'{context,carId}',
  'track',o#>'{context,trackId}','layout',o#>>'{context,trackConfig}'),
  'lap',l.lap_number,'segment',jsonb_build_array(l.observed_session_id,l.delivered_session_id,l.segment_id)::text,
- 'startedAt',floor(extract(epoch FROM l.started_at)*1000)-(b->>'startGapMs')::integer,
- 'endedAt',floor(extract(epoch FROM l.ended_at)*1000)-(b->>'endGapMs')::integer) base
+ -- LineMeasurement bounds wall time independently of the interpolated sim gap.
+ 'startedUs',(extract(epoch FROM l.started_at)*1000000)::bigint,
+ 'endedUs',(extract(epoch FROM l.ended_at)*1000000)::bigint,
+ 'startedAt',floor(extract(epoch FROM l.started_at)*1000)-250,
+ 'endedAt',floor(extract(epoch FROM l.ended_at)*1000)-250) base
  FROM pitwall_learning.source_revisions r
  JOIN public.simhub_lap_summaries l ON l.device_id=r.device_id AND l.summary_uid=r.source_uid
  JOIN public.simhub_devices d ON d.id::text=l.device_id AND d.owner_user_id=r.owner_user_id
  JOIN auth.users u ON u.id=d.owner_user_id
  JOIN pitwall_learning.account_policy a ON a.owner_user_id=u.id AND a.policy_version=r.account_policy_version
  JOIN pitwall_learning.runtime_settings rs ON rs.id=1
+ LEFT JOIN pitwall_learning.line_cutoff ac ON ac.owner_id=a.owner_user_id
+ LEFT JOIN pitwall_learning.line_cutoff dc ON dc.device=d.id
+ CROSS JOIN LATERAL (SELECT greatest(a.created_at,a.updated_at,d.paired_at,rs.fuel_collection_started_at,ac.since_at,dc.since_at,
+  statement_timestamp()-make_interval(days=>least(a.retention_source_days,a.retention_forecast_days))) since_at) boundary
  CROSS JOIN LATERAL (SELECT l.observation o,l.observation->'lineV1' b) e
  WHERE r.source_kind='lap_summary' AND r.owner_basis='device_owner_at_receipt'
  AND rs.capture_enabled AND rs.observation_enabled AND rs.fuel_collection_started_at IS NOT NULL
  AND a.capture_enabled AND a.personal_fit_enabled AND a.policy_version IN (1,2)
  AND d.revoked_at IS NULL AND d.device_status IN ('active_binding','active_unbound','inactive','active','bound')
- AND l.started_at-interval '251 milliseconds'>greatest(a.created_at,a.updated_at,d.paired_at,rs.fuel_collection_started_at,
-  statement_timestamp()-make_interval(days=>least(a.retention_source_days,a.retention_forecast_days)))
+ AND l.started_at-interval '251 milliseconds'>boundary.since_at
  AND l.started_at>d.paired_at AND l.record_revision=r.record_revision AND l.content_hash=r.content_hash
  AND l.received_at=r.source_received_at AND r.content_hash=public.simhub_lap_row_hash_v2(l)
  AND r.payload->'observation'=jsonb_strip_nulls(o) AND public.simhub_observation_v1_valid(o) AND o ? 'lineV1'
@@ -108,7 +127,7 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
  WHERE t.device_id=f.device AND t.owner_user_id=f.owner_id AND t.session_id=f.transport
  AND t.received_at BETWEEN statement_timestamp()-interval '30 seconds' AND clock_timestamp()
  AND t.captured_at BETWEEN t.received_at-interval '10 seconds' AND t.received_at+interval '1 second'
- AND t.captured_at>=to_timestamp(((f.fact->>'endedAt')::bigint+(f.fact->>'endGapMs')::int)/1000.0)
+ AND extract(epoch FROM t.captured_at)*1000000 >= (f.fact->>'endedUs')::bigint
  AND t.received_at>f.started
  AND t.v3_normalized->>'transportSessionId'=f.transport AND t.v3_normalized#>>'{session,observedSessionId}'=f.observed
  AND t.v3_normalized#>>'{session,sessionType}'=f.fact->>'sessionType'
@@ -134,6 +153,9 @@ BEGIN
  IF NOT FOUND THEN RETURN deny; END IF;
  IF is_line IS NOT TRUE THEN RETURN NULL; END IF;
  IF NOT EXISTS(SELECT FROM runtime_settings WHERE id=1 AND shadow_enabled) THEN RETURN deny; END IF;
+ -- Serialize admission with withdrawal. Re-read the cutoff after taking locks.
+ PERFORM 1 FROM source_revisions r JOIN account_policy a ON a.owner_user_id=r.owner_user_id
+  JOIN public.simhub_devices d ON d.id::text=r.device_id WHERE r.id=rid FOR SHARE OF a,d;
  SELECT * INTO v FROM line_current WHERE revision=rid;
  IF NOT FOUND OR v.ended NOT BETWEEN clock_timestamp()-interval '5 minutes' AND clock_timestamp() THEN RETURN deny; END IF;
  SELECT min((fact->>'sessionStartedAt')::bigint) INTO origin FROM line_shadow WHERE device=v.device AND session_key=v.session_key;
@@ -165,6 +187,23 @@ BEGIN
    'since',ceil(extract(epoch FROM v.since_at)*1000),'asOf',ceil(extract(epoch FROM clock_timestamp())*1000));
 END $$;
 
+-- Same physical crossing, including the sim bracket and exact UTC sample.
+CREATE FUNCTION pitwall_learning.line_adjacent(a jsonb,b jsonb) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
+ SELECT a->'segment'=b->'segment' AND a->'endMs'=b->'startMs' AND a->'endGapMs'=b->'startGapMs'
+    AND a->'endedUs'=b->'startedUs' AND a->'endedAt'=b->'startedAt'
+$$;
+CREATE FUNCTION pitwall_learning.line_timely(h pitwall_learning.line_shadow,m pitwall_learning.line_shadow,t pitwall_learning.line_shadow)
+RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
+ SELECT pitwall_learning.line_adjacent(h.fact,m.fact) AND pitwall_learning.line_adjacent(m.fact,t.fact)
+   AND h.fact->'endMl'=m.fact->'startMl' AND m.fact->'endMl'=t.fact->'startMl'
+   AND h.sealed_at<=h.confirmed_at AND ceil(extract(epoch FROM h.confirmed_at)*1000)<(m.fact->>'knownAt')::bigint
+   AND ceil(extract(epoch FROM h.confirmed_at)*1000)+1 < least((m.fact->>'endedAt')::bigint,(t.fact->>'startedAt')::bigint)
+$$;
+REVOKE ALL ON FUNCTION pitwall_learning.line_adjacent(jsonb,jsonb),
+ pitwall_learning.line_timely(pitwall_learning.line_shadow,pitwall_learning.line_shadow,pitwall_learning.line_shadow)
+ FROM PUBLIC,anon,authenticated,service_role,pitwall_learning_worker;
+
 CREATE FUNCTION pitwall_learning.line_store(p_job uuid,p_lease uuid,p_token text,p_result jsonb) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pitwall_learning,pg_temp AS $$
 DECLARE w jsonb; f line_shadow%ROWTYPE; frame jsonb; model jsonb:=p_result->'frozen'; score jsonb:=p_result->'attempt';
@@ -187,7 +226,8 @@ BEGIN
   IF score->>'status'='paired' THEN
    IF prev.frozen->>'status' IS DISTINCT FROM 'issued' OR score->>'revision' IS DISTINCT FROM f.revision::text
     OR score->'prediction' IS DISTINCT FROM prev.frozen->'prediction' OR score->'baseline' IS DISTINCT FROM prev.frozen#>'{features,baseline}'
-    OR ceil(extract(epoch FROM prev.confirmed_at)*1000)+1 >= (f.fact->>'startedAt')::bigint THEN RETURN false; END IF;
+    OR NOT EXISTS (SELECT FROM line_shadow m WHERE m.context_key=f.context_key AND m.session_key=f.session_key
+      AND m.lap=f.lap-1 AND line_timely(prev,m,f)) THEN RETURN false; END IF;
    scores:=scores||ARRAY(SELECT revision FROM line_shadow WHERE context_key=f.context_key AND session_key=f.session_key AND lap=f.lap-1);
   END IF;
  END IF;
@@ -198,6 +238,17 @@ BEGIN
   model:=NULL; fc:=NULL;
  END IF;
  issued:=clock_timestamp(); marker:=ceil(extract(epoch FROM issued)*1000);
+ -- Check both ordered feature windows against sealed facts, not worker-supplied
+ -- times. A pace window does not need tank measurements.
+ IF EXISTS (
+   SELECT FROM (VALUES (pace_data->'revisions'),(model#>'{features,revisions}')) windows(ids)
+   CROSS JOIN LATERAL jsonb_array_elements_text(ids) WITH ORDINALITY AS item(id,pos)
+   LEFT JOIN line_shadow a ON a.revision=item.id::uuid
+   LEFT JOIN line_shadow b ON b.revision=(ids->>item.pos::int)::uuid
+   WHERE a.context_key IS DISTINCT FROM f.context_key OR a.session_key IS DISTINCT FROM f.session_key
+    OR a.lap IS DISTINCT FROM f.lap-jsonb_array_length(ids)+item.pos
+    OR (item.pos<jsonb_array_length(ids) AND line_adjacent(a.fact,b.fact) IS NOT TRUE)
+ ) THEN RETURN false; END IF;
  IF fc IS NOT NULL THEN
   IF fc->>'id' IS DISTINCT FROM f.revision::text OR fc->>'session' IS DISTINCT FROM f.session_key
     OR fc->>'context' IS DISTINCT FROM f.context_key OR fc->'targetLap' IS DISTINCT FROM to_jsonb(f.lap+2)
@@ -214,7 +265,7 @@ BEGIN
    JOIN line_shadow mid ON mid.context_key=h.context_key AND mid.session_key=h.session_key AND mid.lap=h.lap+1
    JOIN line_shadow target ON target.context_key=h.context_key AND target.session_key=h.session_key AND target.lap=h.lap+2
    WHERE h.frozen ? 'features' AND h.closed_at IS NOT NULL AND h.pins <@ active AND h.revision=ANY(active)
-    AND target.revision=ANY(active) AND ceil(extract(epoch FROM h.confirmed_at)*1000)+1 < (target.fact->>'startedAt')::bigint;
+    AND target.revision=ANY(active) AND line_timely(h,mid,target);
   IF cardinality(inputs) IS DISTINCT FROM jsonb_array_length(model#>'{model,exampleIds}') THEN RETURN false; END IF;
  END IF;
  SELECT array_agg(DISTINCT id) INTO inputs FROM (
