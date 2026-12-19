@@ -166,6 +166,40 @@ internal static class PitFactTests
             }
         }
         finally { if(Directory.Exists(dir)) Directory.Delete(dir,true); }
+        try
+        {
+            using var visits = new PitVisitDelivery(dir,relay,()=>ms,()=>now);
+            using var linked = visits.OpenSupplements(dir,relay,()=>ms,()=>now);
+            var sample = new PitVisitSupplement(Parent, new PitVisitEvidence { VisitUid=Uid, WaitingSeconds=2,
+                StallStandingSeconds=7, UnknownStandingSeconds=1, FuelBeforeLitres=20.1235 });
+            var since = PitVisitDeliveryWire.Stamp(Epoch);
+            var stop = (Fact.Stop)Fact.FromSupplement(sample,since,590,"0.8.0.0");
+            Test("projection",stop.fuelBeforeLitres==20.124m && stop.fuelAfterLitres==null);
+            Test("late_utc",Fact.FromSupplement(sample,now,590,"0.8.0.0")==null);
+            Test("late_sim",Fact.FromSupplement(sample,since,591,"0.8.0.0")==null);
+            Test("different_version",Fact.FromSupplement(sample,since,590,"0.8.0.1")==null);
+            visits.UpdateAuthority(Key,true,Url,Token);
+            linked.UpdateAuthority(Key,true,Url,Token);
+            void Reply(string body) => visits.ObservePair(Key,body,visits.GrantGeneration,linked,linked.GrantGeneration,"0.8.0.0");
+            Reply(Grant);
+            Test("joint",Add(linked,stop));
+            var old = linked.GrantGeneration;
+            Reply(Grant.Replace("pitFactsV1","absent"));
+            Test("old_server",visits.PolicyVersion==1 && visits.Enqueue(Key,Parent) && linked.PolicyVersion==0);
+            visits.ObservePair(Key,Grant,visits.GrantGeneration,linked,old,"0.8.0.0");
+            Test("stale_reply",linked.PolicyVersion==0);
+            Reply(Grant);
+            Test("joint_renew",!linked.EnqueueFact(Key,old,Parent,Gate()) && Add(linked,Gate()));
+            int sent=relay.Bodies.Count;
+            visits.ObserveResponse(Key,null);
+            linked.Pump(); linked.Work.Wait();
+            Test("parent_withdrawn",linked.PolicyVersion==0 && relay.Bodies.Count==sent);
+            Reply(Grant);
+            relay.Respond(403,"{\"error\":\"policy_denied\"}");
+            visits.Pump(); visits.Work.Wait();
+            Test("parent_denied",visits.Pending==0 && linked.Pending==0 && relay.Bodies.Count==sent+1);
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir,true); }
         return passed;
     }
 }
