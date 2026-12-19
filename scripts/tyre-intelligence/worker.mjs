@@ -52,7 +52,15 @@ export function apply(db, output, now) {
     });
   }
   // The host may lag the source. Never issue before the snapshot was sealed.
-  return {...runSnapshot(db,groups,Math.max(now,seal.completeAt),skip,exclude),diagnostics};
+  // Expose aggregate evidence only. Historical replay estimates are not
+  // ledger events: count actual inserts and newly scored pairs separately.
+  const byKind = {};
+  for (const [kind,stats] of Object.entries(report)) {
+    byKind[kind] = stats.evidence.map((counts,w)=>({...counts,
+      intervals:stats.wheels[w]?.intervals ?? 0,issued:0,scored:0}));
+  }
+  const record = (scope,wheel,event) => { byKind[scope.split(':')[0]][wheel][event]++; };
+  return {...runSnapshot(db,groups,Math.max(now,seal.completeAt),skip,exclude,record),diagnostics,byKind};
 }
 
 export function openPrivate(dir, readOnly=false) {

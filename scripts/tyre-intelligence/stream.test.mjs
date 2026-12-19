@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { collect, replay } from './replay.mjs';
+import { evidence } from './zone-fixture.mjs';
 
 const group = 'ab'.repeat(32), session = '1'.repeat(64);
 function block() {
-  const frames = [80,80,98,98,92].map((wear,i) => ({
+  const frames = [99,99,98,98,92].map((wear,i) => ({
     seq:i+1, at:1000*i, received:1000*i+50, trigger:'sim_refresh',
     measured:[0,0,2008,2008,4000][i], lap:[1,1,1,2,4][i], pit:i===1,
-    fuel:50-i, wear:[wear], sets:[i<2 ? 1 : 2]
+    fuel:50-i, wear:[wear], sets:[1]
   }));
+  frames[1].confirmation={answer:'fuel',time:2008};
+  evidence(frames);
   const laps = [1,3,4].map(lap => ({lap, clean:true, started:lap*1000-900,
     ended:lap*1000-100, received:lap*1000-50, temp:25, load:1}));
   return {kind:'race', group, session, frames, laps};
@@ -17,7 +20,7 @@ function state(...rows) {
   return collect(rows).groups.get(`race:${group}`);
 }
 
-test('automatic exit opens one wheel; refresh closes it and opens the next start', () => {
+test('confirmed fuel exit opens one wheel; refresh closes it and opens the next start', () => {
   const b = block();
   const end = b.frames.pop();
   const {targets,samples} = state(b);
@@ -37,7 +40,7 @@ test('prior received at start cannot supply features; late service answers are t
   b.frames.pop();
   b.laps[0].received = 2008;
   for (const f of b.frames) f.sets = [1];
-  b.frames[1].confirmation = {answer:'tyres',time:2008};
+  b.frames[1].confirmation = {answer:'fuel',time:2008};
   assert.deepEqual(state(b).targets, [{session,wheel:0,start:2008,received:2050,startFuel:48,startTemp:null,startLoad:null}]);
   b.frames[1].confirmation.time++;
   assert.deepEqual(state(b).targets, []);
@@ -58,7 +61,9 @@ test('wheel resets are local and an unordered receipt stream cannot revive an ol
   for (const f of b.frames) {
     f.wear[2] = f.wear[0];
     f.sets[2] = f.sets[0];
+    f.zones[2] = [...f.zones[0]];
   }
+  evidence(b.frames);
   b.frames.at(-1).sets[0] = 0;
   assert.deepEqual(state(b).targets.map(t => t.wheel), [2]);
   b.frames[1].received = 5000;

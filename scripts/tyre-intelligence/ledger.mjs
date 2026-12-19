@@ -71,7 +71,7 @@ export function* readForecasts(db, groups, sessions, now) {
 
 /** Reconcile a complete authorised snapshot, never a delta. Only errors are
  * mutable; purged counts deleted forecasts, not withdrawn measurements. */
-export function runSnapshot(db, groups, now, skip, exclude) {
+export function runSnapshot(db, groups, now, skip, exclude, record) {
   if (!(groups instanceof Map) || !epoch(now)) throw new TypeError('Invalid snapshot');
   const indexed = new Map();
   for (const [scope, group] of groups) indexed.set(scope, indexGroup(scope, group));
@@ -97,7 +97,10 @@ export function runSnapshot(db, groups, now, skip, exclude) {
       const baselineError = result ? Math.abs(result.actual - row.baseline) : null;
       if (row.error !== error || row.baselineError !== baselineError) {
         update.run(error, baselineError, row.rowid);
-        if (result) counts.scored++;
+        if (result) {
+          counts.scored++;
+          record?.(row.scope,row.wheel,'scored');
+        }
       }
     }
 
@@ -115,6 +118,7 @@ export function runSnapshot(db, groups, now, skip, exclude) {
         if (forecast === null || baseline === null) continue;
         const {changes} = issue.run(scope, session, wheel, start, now, forecast, baseline);
         counts.issued += changes;
+        if (changes) record?.(scope,wheel,'issued');
         if (!changes) skip?.('already_issued');
       }
     }
