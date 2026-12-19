@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { telemetryState, useTelemetryState } from "./telemetryState";
+import { deviceHealthLost, telemetryState, useTelemetryState } from "./telemetryState";
 const epoch = Date.parse("2026-12-13T10:00:00Z");
 const iso = (ms: number) => new Date(epoch + ms).toISOString();
 const input = {scope:"A", received:iso(0), captured:iso(0), failed:false};
@@ -15,6 +15,23 @@ it("uses the measurement clock, not the server receipt, to detect the future", (
   expect(telemetryState({...input,received:iso(5000)},epoch).status).toBe("live");
   expect(telemetryState({...input,received:undefined},epoch).status).toBe("live");
 });
+it("keeps a confirmed server loss across an empty poll without comparing sender and server clocks", () => {
+  vi.useFakeTimers(); vi.setSystemTime(epoch + 1000);
+  const health = { received_at: iso(500), telemetry_available: false };
+  expect(deviceHealthLost(health, iso(501))).toBe(false);
+  expect(deviceHealthLost(health, iso(500))).toBe(true);
+  expect(deviceHealthLost(undefined, iso(0))).toBe(false);
+  expect(deviceHealthLost({ ...health, received_at: "invalid" }, iso(0))).toBe(false);
+  const { result, rerender } = renderHook(useTelemetryState, { initialProps: input });
+  rerender({ ...input, received: null, captured: null,
+    failed: deviceHealthLost(health, null), failedAt: health.received_at });
+  expect(result.current.status).toBe("error");
+  rerender({ ...input, received: iso(490), captured: iso(100) });
+  expect(result.current.status).toBe("waiting");
+  rerender({ ...input, received: iso(510), captured: iso(200) });
+  expect(result.current.canAdvise).toBe(true);
+});
+
 it("expires without polling and requires a newer capture after an error", () => {
   vi.useFakeTimers(); vi.setSystemTime(epoch);
   const {result,rerender,unmount}=renderHook(useTelemetryState,{initialProps:input});

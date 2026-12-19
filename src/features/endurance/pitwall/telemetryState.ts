@@ -12,9 +12,22 @@ interface Frame {
   received: unknown;
   captured: unknown;
   failed: boolean;
+  /** Server receipt of confirmed loss, independent of the sender clock. */
+  failedAt?: string | null;
   wrongSource?: boolean;
 }
 const time = (value: unknown) => typeof value === "string" ? Date.parse(value) : NaN;
+
+export function deviceHealthLost(health: {
+  received_at?: string | null;
+  game_connected?: boolean | null;
+  telemetry_available?: boolean | null;
+} | null | undefined, received: unknown) {
+  const at = time(health?.received_at);
+  const receipt = time(received);
+  return (health?.game_connected === false || health?.telemetry_available === false) &&
+    Number.isFinite(at) && (!Number.isFinite(receipt) || at >= receipt);
+}
 
 export function telemetryState(frame: Frame, now: number, fence = -Infinity, firstReceipt = Infinity) {
   const received = time(frame.received);
@@ -43,7 +56,7 @@ export function useTelemetryState(frame: Frame) {
   const [, tick] = useReducer((n: number) => n + 1, 0);
   // De fence/watermark hangt aan de bewezen bron, niet alleen aan de toegang.
   const binding = frame.identity ? `${frame.scope}\u0000${frame.identity}` : frame.scope;
-  const initial = {scope:binding, high:-Infinity, fence:-Infinity, receipt:-Infinity};
+  const initial = {scope:binding, high:-Infinity, fence:-Infinity, receipt:-Infinity, loss:-Infinity};
   const last = useRef(initial);
   const previous = last.current.scope === binding ? last.current : initial;
   const now = Date.now();
@@ -55,11 +68,15 @@ export function useTelemetryState(frame: Frame) {
   const high = advances ? captured : previous.high;
   // Repeated polls or re-delivery of one capture never extend its lifetime.
   const receipt = advances ? received : previous.receipt;
-  const fence = frame.failed ? high : previous.fence;
+  // A late response can carry a newer capture that was still received before
+  // the outage. Compare server times only; re-delivery cannot lift either fence.
+  const failedAt = time(frame.failedAt);
+  const loss = frame.failed && Number.isFinite(failedAt) ? Math.max(previous.loss, failedAt) : previous.loss;
+  const fence = frame.failed || receipt <= loss ? high : previous.fence;
   const state = telemetryState(frame, now, captured < high ? high : fence, receipt);
   useLayoutEffect(() => {
-    last.current = {scope:binding,high,fence,receipt};
-  },[binding, high, fence, receipt]);
+    last.current = {scope:binding,high,fence,receipt,loss};
+  },[binding, high, fence, receipt, loss]);
   useEffect(() => {
     const refresh = () => tick();
     const next = state.status === "live" ? 3000 : state.status === "delayed" ? (Math.floor(state.age/1000)+1)*1000 : null;

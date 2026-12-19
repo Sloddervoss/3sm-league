@@ -1,3 +1,4 @@
+import { checkDeviceHealth } from "./deviceHealthTransitions";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -265,6 +266,12 @@ afterEach(() => {
 });
 
 describe("personal Pitwall owner", () => {
+  it("requires a new frame after health loss and expires fuel before lap times", async () => {
+    const client = new QueryClient();
+    const view = render(<QueryClientProvider client={client}><MemoryRouter><PersonalPitwallPage /></MemoryRouter></QueryClientProvider>);
+    await checkDeviceHealth(view.container, client, ["personal-pitwall", "detail", "dev-1", "user-1", false]);
+  });
+
   it("removes cached advice on hold while keeping revocation available", async () => {
     h.devices = [device({ share_active: true })];
     const detail = detailFor("dev-1", "Mijn PC");

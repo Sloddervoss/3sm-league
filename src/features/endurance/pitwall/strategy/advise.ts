@@ -144,6 +144,10 @@ export function withoutLiveTelemetry(advice: Advice, reason = "Geen actuele tele
   return {
     ...advice,
     decision: "NO_ADVICE",
+    // Explicit null prevents the fuel panel falling back to the delayed frame.
+    fuel: { ...advice.fuel, tankLitres: null },
+    lapsOnFuel: null,
+    fuelToFinish: null,
     lapsUntilPit: null,
     fuelToAddLitres: null,
     confidence: "none",
