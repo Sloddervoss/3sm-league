@@ -244,6 +244,8 @@ const feedFor = (deviceId: string) => h.feeds[deviceId];
 
 const rpc = () => {
   h.rpc.mockImplementation(async (fn: string, args: Record<string, unknown> = {}) => {
+    if (fn === "get_simhub_update_status") return { data: h.ownerDevice ? [{ device_id: h.ownerDevice.id,
+      installed: "0.7.6.5", minimum: null, recommended: null, required: false, available: false }] : [], error: null };
     if (fn === "pitwall_pit_loss_learned_v2") return { data: await h.learned(args), error: null };
     if (fn === "pitwall_personal_pit_visits_v1") {
       const feed = feedFor(String(args.p_device_id));
