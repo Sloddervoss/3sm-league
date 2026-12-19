@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <StartupObject>ZoneProbe</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)probe.cs" />
+  </ItemGroup>
+</Project>

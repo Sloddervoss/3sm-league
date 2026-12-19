@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+const [scenario, dll] = Deno.args;
+const psql = Deno.env.get("PSQL_BIN")!,
+  db = Deno.env.get("PGDATABASE"),
+  decoder = new TextDecoder();
+assert(
+  db === "zonetest_" + scenario && /^zonetest_[a-z]+$/.test(db) &&
+    Deno.env.get("PGHOST")?.startsWith("/"),
+);
+// BRIDGE
+await import("./src/supabase/functions/simhub-ingest-v3/index.ts");
+const allowed = scenario !== "off";
+if (!allowed) {
+  query(
+    "update pitwall_learning.account_policy set capture_enabled=false, personal_fit_enabled=false; select 1",
+  );
+}
+const child = new Deno.Command("dotnet", {
+  args: [dll, scenario],
+  stdin: "piped",
+  stdout: "piped",
+}).spawn();
+const writer = child.stdin.getWriter();
+const frames = [];
+let pending = "";
+for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+  pending += chunk;
+  if (!pending.endsWith("\n")) continue;
+  const bytes = Uint8Array.from(atob(pending.trim()), (s) => s.charCodeAt(0));
+  pending = "";
+  const frame = JSON.parse(decoder.decode(bytes));
+  assert.equal(!!frame.tyres.wearEvidenceV1, allowed && frames.length > 0);
+  assert(!frame.tyres.pitEntry?.wearEvidenceV1);
+  frames.push(frame.tyres.wearEvidenceV1 ?? null);
+  const req = new Request("http://lab.invalid", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer linechain-synthetic-not-a-real-device-token",
+      "Content-Type": "application/json",
+    },
+    body: bytes,
+  });
+  assert.deepEqual(new Uint8Array(await req.clone().arrayBuffer()), bytes);
+  const res = await handler(req);
+  const body = await res.text();
+  const reply = JSON.parse(body);
+  assert.equal(res.status, 202);
+  assert(reply.accepted);
+  assert.equal(reply.wearEvidenceV1 === true, allowed);
+  assert.equal(reply.observation.policy.captureAllowed, allowed);
+  // Only compress the rate limit between requests. Never rewrite observation times or raw.
+  assert.equal(
+    query(`update simhub_devices set last_seen_at=now()-interval '1 second';
+    select count(*) from simhub_telemetry_latest where v3_normalized::text not like '%wearEvidenceV1%' and sequence=${frames.length}`),
+    1,
+  );
+  await writer.write(
+    new TextEncoder().encode(
+      `${res.status} ${
+        btoa(String.fromCharCode(...new TextEncoder().encode(body)))
+      }\n`,
+    ),
+  );
+}
+await writer.close();
+assert((await child.status).success);
+assert.equal(pending, "");
+assert.equal(unexpected.size, 0);
+assert.equal(persists, frames.length);
+assert(frames.length > 5);
+assert.deepEqual(
+  query(
+    `select json_agg(raw->'wearEvidenceV1' order by frame_sequence) from simhub_tyre_observations`,
+  ),
+  frames,
+);
+assert.equal(
+  query(
+    `select count(*) from simhub_tyre_observations where (raw-'wearEvidenceV1')::text like '%wearEvidenceV1%'`,
+  ),
+  0,
+);
+console.log(scenario, {
+  acceptedAndStored: frames.length,
+  withClocks: frames.filter(Boolean).length,
+});
