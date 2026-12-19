@@ -1,0 +1,105 @@
+"""Offline mutation tests: run the real CLI against disposable source copies."""
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MAIN = '3SM.EnduranceConnector'
+UP = MAIN + '.Updater'
+DIAG = MAIN + '.DiagnosticsTests'
+PLUGIN = MAIN + '/EnduranceConnectorPlugin.cs'
+HOST = MAIN + '/ObservationProducerHost.cs'
+FRAME = MAIN + '/MeasurementFrame.cs'
+OUTBOX = MAIN + '/MeasurementOutbox.cs'
+SCRIPT = 'check-measurement-wiring.py'
+
+
+class Wiring(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.root = Path(scratch.name)
+        for name in (MAIN, UP, DIAG, 'overlay'):
+            shutil.copytree(ROOT / name, cls.root / name, ignore=shutil.ignore_patterns('bin', 'obj'))
+        for name in (SCRIPT, 'release.sh'):
+            shutil.copyfile(ROOT / name, cls.root / name)
+
+    def gate(self, expected=None):
+        proc = subprocess.run([sys.executable, SCRIPT], cwd=self.root, capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, int(expected is not None), proc.stdout + proc.stderr)
+        if expected:
+            self.assertIn('FAIL ' + expected + ' ', proc.stdout, proc.stderr)
+        else:
+            self.assertIn('SUMMARY PASS=19 FAIL=0', proc.stdout)
+
+    def test_baseline(self):
+        self.gate()
+
+    def test_mutations(self):
+        self.gate()  # A red baseline can never count as a killed mutant.
+        for check, file, before, after in [
+            ('W03-_measurementOutbox', OUTBOX, 'internal bool PrepareFreshGeneration(', 'private bool PrepareFreshGeneration('),
+            ('W03-_measurementOutbox', OUTBOX, 'internal WearLaunchGate WearLaunch', 'private WearLaunchGate WearLaunch'),
+            ('W03-_observationHost', PLUGIN, 'host?.Snapshot()', 'host?.Unknown()'),
+            ('W03-_observationHost', PLUGIN, 'var host = _observationHost;', 'var host = _observationHost; var copy = host;'),
+            ('W03-_observationHost', PLUGIN, '_observationHost?.Snapshot()', '_observationHost?.Missing()'),
+            ('W03-_measurementSender', PLUGIN, '_wearLaunch, _measurementSender,', '_wearLaunch, null,'),
+            ('W03-_measurementSender', FRAME, 'sender.BuildBody(body,', 'sender.Unknown(body,'),
+            ('W03-_measurementSender', FRAME, 'internal static Task<HttpResponseMessage> LaunchLegacyV3', 'private static Task<HttpResponseMessage> LaunchLegacyV3'),
+            ('W06', FRAME, 'body = sender.BuildBody(', '// body = sender.BuildBody('),
+            ('W06', FRAME, 'return MeasurementJson.InjectIntoFrame(coreBodyJson, members);', 'return coreBodyJson;'),
+            ('W06', PLUGIN, 'var pending = MeasurementSender.LaunchLegacyV3(', 'AcknowledgeMeasurements(measurementPlan, responseBody); var pending = MeasurementSender.LaunchLegacyV3('),
+            ('W06', FRAME, 'permit.TryStart(() => http.SendAsync', 'Bypass(() => http.SendAsync'),
+            ('W06', PLUGIN, 'if (!response.IsSuccessStatusCode) throw new HttpRequestException("relay HTTP " + (int)response.StatusCode);\n                        // Alleen', 'if (false) throw new Exception();\n                        // Alleen'),
+            ('W06', PLUGIN, 'responseBody = await response.Content.ReadAsStringAsync()', 'responseBody = ""; // await response.Content.ReadAsStringAsync()'),
+            ('W06', PLUGIN, 'if (MeasurementAuthorityCurrent(identity)) AcknowledgeMeasurements', 'if (true) AcknowledgeMeasurements'),
+            ('W06', PLUGIN, 'SameBinding(identity.Binding, Settings.ObservationBinding());', 'SameBinding(identity.Binding, identity.Binding);'),
+            ('W06', PLUGIN, 'var ack = MeasurementAckParser.Parse(responseBody, plan.Batch);', '_measurementOutbox.ApplyAck(null, now); var ack = MeasurementAckParser.Parse(responseBody, plan.Batch);'),
+            ('W08-host-callgraph', PLUGIN, 'observed = BuildMeasurementSample(manager, data)', 'observed = null'),
+            ('W08-host-callgraph', PLUGIN, '_observationHost.TransitionAsync(cancel =>', '_observationHost.Bypass(cancel =>'),
+            ('W08-host-callgraph', HOST, 'Coordinator.TryCapture(candidate, out result, Eligible)', 'Coordinator.TryCapture(candidate, out result, null)'),
+            ('W10-legacy-frozen', PLUGIN, 'var visitRequest = BeginVisitRequest(identity?.Binding);', 'var visitRequest = BeginVisitRequest(null);'),
+            ('W10-legacy-frozen', PLUGIN, 'var readinessRequest = BeginObservationReadiness(identity);', 'var readinessRequest = BeginObservationReadiness(null);'),
+            ('W10-legacy-frozen', PLUGIN, 'var body = Serialize(envelope, typeof(TelemetryEnvelope));', 'var body = "";'),
+            ('W11-source-inventory', 'release.sh', ',MeasurementSplit.cs,', ','),
+            ('W11-source-inventory', 'release.sh', ',MeasurementSplit.cs,', ',MeasurementSplit.cs,MeasurementSplit.cs,'),
+            ('W11-source-inventory', 'release.sh', ',MeasurementSplit.cs,', ',MeasurementSplit.cs,Extra.cs,'),
+            ('W11-source-inventory', 'release.sh', 'ASSEMBLY=', 'OTHER='),
+            ('W11-source-inventory', UP + '/' + UP + '.csproj', 'UpdaterStateStore.cs', 'Missing.cs'),
+            ('W11-source-inventory', MAIN + '/' + MAIN + '.csproj', '<Compile Include="LineMeasurement.cs"', '<None Include="LineMeasurement.cs"'),
+            ('W11-source-inventory', MAIN + '/' + MAIN + '.csproj', '<Compile Include="LineMeasurement.cs"', '<Compile Condition="false" Include="LineMeasurement.cs"'),
+            ('W12-resource-inputs', MAIN + '/' + MAIN + '.csproj', '<EmbeddedResource Include="Assets\\plugin-icon-64.png"', '<EmbeddedResource Include="Assets\\plugin-icon.png"'),
+            ('W02', DIAG + '/' + DIAG + '.csproj', '\\PitFactWire.cs"', '\\NotPitFactWire.cs"'),
+            ('W14-readiness-seams', PLUGIN, 'new VisitTransport(this,', 'new OtherTransport(this,'),
+            ('W14-readiness-seams', PLUGIN, 'await _inner.SendAsync(envelope, guard, cancel)', 'await _inner.SendAsync(envelope, null, cancel)'),
+            ('W14-readiness-seams', PLUGIN, 'envelope.VisitConsent != _wearLaunch.VisitConsent', 'false'),
+            ('W14-readiness-seams', MAIN + '/ObservationReadiness.cs', '_readiness.Publish(request, response.HttpStatus, response.Body);', 'return response;'),
+            ('W14-readiness-seams', PLUGIN, 'null, _observationReadiness,', 'null, null,'),
+            ('W14-readiness-seams', PLUGIN, '&& Settings.TyreTelemetryEnabled && Settings.UseCentralRelay ?', '&& Settings.UseCentralRelay ?'),
+            ('W15-host-readiness-predicate', HOST, '&& _optIn() && ReceiverReady();', '&& ReceiverReady();'),
+            ('W15-host-readiness-predicate', HOST, '&& _central(expected);', ';'),
+            ('W15-host-readiness-predicate', HOST, 'if (!_host.Eligible())', 'if (false)'),
+            ('W15-host-readiness-predicate', HOST, 'Func<ObservationProducerIdentity, bool> central = null)', 'Func<ObservationProducerIdentity, bool> central)'),
+            ('W15-host-readiness-predicate', HOST, 'sample.ObservationPairingBinding = Eligible() ? _identity.Binding : null;', 'sample.ObservationPairingBinding = _identity.Binding;'),
+            ('W15-host-readiness-predicate', HOST, 'cache.IsReadyFor(identity.Binding, true)', 'true'),
+            ('W15-host-readiness-predicate', PLUGIN, 'id => Settings != null && Settings.UseCentralRelay', 'id => Settings != null'),
+        ]:
+            with self.subTest(check=check, before=before):
+                path = self.root / file
+                source = path.read_text(encoding='utf-8')
+                self.assertEqual(source.count(before), 1, before)
+                try:
+                    path.write_text(source.replace(before, after), encoding='utf-8')
+                    self.gate(check)
+                    print('REJECTED', check, before.splitlines()[0])
+                finally:
+                    path.write_text(source, encoding='utf-8')
+        self.gate()
+
+
+if __name__ == '__main__':
+    unittest.main()
