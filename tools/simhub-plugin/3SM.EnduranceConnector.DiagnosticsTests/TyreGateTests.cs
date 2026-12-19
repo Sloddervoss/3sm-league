@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json;
 using ThreeSM.EnduranceConnector;
 
 // 0.7.1: het bandenhek en de vingerafdruk zijn pure logica (geen SimHub-referentie),
@@ -39,6 +40,39 @@ internal static class TyreGateTests
             && !pit.ShouldPublish(signature, 3000, interval),
             "ook het eerste uitritframe gaat direct mee, daarna weer gedempt");
 
+    }
+
+    private static void PitExitChecks(Action<string, bool, string> check)
+    {
+        const int interval = 30000;
+        var a = Sample("2026-10-27T10:00:00.000Z", 95.81, 31.0);
+        var signature = TyreSignature.Of(a);
+        var visit = new TyrePublishGate();
+        var states = new bool?[] { true, null, false, false };
+        var expected = new[] { true, false, true, false };
+        for (int i = 0; i < states.Length; i++)
+        {
+            var frame = V3PayloadFixtureTests.BuildRepresentativeFrame();
+            frame.Track.OnPitRoad = states[i];
+            frame.Tyres = visit.ShouldPublish(signature, (i + 1) * 1000, interval, frame.Track.OnPitRoad) ? a : null;
+            using var json = JsonDocument.Parse(V3PayloadFixtureTests.Serialize(frame));
+            var status = json.RootElement.GetProperty("track").GetProperty("onPitRoad");
+            var sent = json.RootElement.TryGetProperty("tyres", out var tyres);
+            var observed = sent ? tyres.GetProperty("observedAt").GetString() : null;
+            check("G22-" + i, status.Deserialize<bool?>() == states[i] && sent == expected[i]
+                && (!sent || observed == "2026-10-27T10:00:00.000Z"),
+                $"onPitRoad={status.GetRawText()} tyres={sent} observedAt={observed ?? "absent"}");
+        }
+
+        var refresh = new TyrePublishGate();
+        var changed = TyreSignature.Of(Sample("2026-10-27T10:00:01.000Z", 94.2, 31.0));
+        check("G23", refresh.ShouldPublish(signature, 1000, interval, true)
+            && refresh.ShouldPublish(changed, 2000, interval, null)
+            && !refresh.ShouldPublish(changed, 3000, interval, null)
+            && refresh.ShouldPublish(changed, 32000, interval, null)
+            && refresh.ShouldPublish(changed, 33000, interval, false)
+            && !refresh.ShouldPublish(changed, 34000, interval, false),
+            "wijziging en hartslag bij onbekende pitstatus verbruiken de uitrit niet");
     }
 
     internal static void SnapshotChecks(Action<string, bool, string> check)
@@ -83,6 +117,7 @@ internal static class TyreGateTests
         check("G21", frame.Tyres == null && frame.Vehicle.FrontLeft.WearPercent == null && frame.Vehicle.RearRight.WearPercent == null
             && frame.Vehicle.FrontLeft.Pressure == 32 && frame.Vehicle.RearRight.Temperature == 60,
             "disabling wear after capture preserves independent vehicle readings");
+        PitExitChecks(check);
     }
 
     private static V3Tyres Sample(string observedAt, double frontLeftWear, double airTempC)

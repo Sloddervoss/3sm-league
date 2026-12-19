@@ -69,21 +69,28 @@ namespace ThreeSM.EnduranceConnector
         /// <summary>Laatst uitgezonden signatuur (null = er is nog niets uitgezonden).</summary>
         public string LastSignature { get { return _signature; } }
 
+        // Preserve the original public API for callers with a known pit status.
+        public bool ShouldPublish(string signature, long nowMs, int intervalMilliseconds, bool force = false)
+        {
+            return ShouldPublish(signature, nowMs, intervalMilliseconds, (bool?)force);
+        }
+
         /// <summary>
         /// True als dit blok verzonden moet worden: eerste keer, inhoud gewijzigd, het
-        /// interval is verstreken, of <paramref name="force"/> staat aan (pitstraat).
+        /// interval is verstreken, in de pitstraat en bij de eerste bevestigde uitrit.
+        /// Een onbekende pitstatus (null) laat de laatst bekende stand intact.
         /// False = het blok is identiek en nog te jong.
         /// Een lege signatuur (geen meting) wordt nooit verzonden.
         /// </summary>
-        public bool ShouldPublish(string signature, long nowMs, int intervalMilliseconds, bool force = false)
+        public bool ShouldPublish(string signature, long nowMs, int intervalMilliseconds, bool? onPitRoad)
         {
             if (string.IsNullOrEmpty(signature)) return false;
             var interval = intervalMilliseconds > 0 ? intervalMilliseconds : DefaultIntervalMilliseconds;
             // The first road frame closes the visit even when the sim still
             // carries the last pit reading. Do not retimestamp that reading.
-            var leavingPit = _inPit && !force;
-            _inPit = force;
-            if (force || leavingPit || !_published || !string.Equals(signature, _signature, StringComparison.Ordinal))
+            var leavingPit = _inPit && onPitRoad == false;
+            if (onPitRoad.HasValue) _inPit = onPitRoad.Value;
+            if (onPitRoad == true || leavingPit || !_published || !string.Equals(signature, _signature, StringComparison.Ordinal))
             {
                 _signature = signature;
                 _publishedAtMs = nowMs;
