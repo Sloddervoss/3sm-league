@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -434,6 +435,82 @@ internal static class MeasurementObservationSendTests
     }
 
     // -------------------------------------------------------------------- tests
+    private static void SplitReplay(string mode, Action<string, bool, string> check)
+    {
+        var dir = NewDirectory();
+        var box = Outbox(dir);
+        var store = Store(dir);
+        var now = T0.AddMinutes(3);
+        var ids = new MeasurementIdFactory();
+        var bulk = mode == "legacy" || mode == "mixed";
+        if (bulk)
+        {
+            var pipeline = new MeasurementPipeline(box, ids, new SamplerOptions());
+            for (int i = 0; i <= 6000; ++i)
+            {
+                var wear = Math.Round(98.12 - Math.Floor(i / 350.0) * .32, 2);
+                pipeline.Observe(new TelemetrySample { ObservedAtUtc = T0.AddMilliseconds(i * 50),
+                    SdkTick = 500000 + i, SessionTimeSeconds = i * .05, LapNumber = 1 + i / 2000,
+                    ObservedSessionId = "sim-sub12345678-s1", TrackTempC = 23, AirTempC = 21,
+                    LatAccelG = .2, LongAccelG = .1, FuelLitres = 40, Wear = new WearReading(wear, wear, wear, wear) });
+            }
+        }
+        else
+        {
+            if (mode == "lanes")
+            {
+                box.Enqueue(Event(ids, 1), out _);
+                box.EnqueueLap(Row(Uid(740), false, 2), out _);
+            }
+            Capture(store, Row(Uid(741)));
+            Capture(store, Row(Uid(742)));
+        }
+        var due = box.Due(now, 64, 32);
+        var rows = due.Events.Concat(due.Laps).Select(e => (e.Uid, e.RecordRevision, e.RowJson, lap: e.Series == OutboxSeries.Laps))
+            .Concat(store.Entries.Select(e => (e.Uid, e.RecordRevision, e.RowJson, lap: true))).ToList();
+        var frame = V3PayloadFixtureTests.BuildRepresentativeFrame();
+        frame.SchemaRevision = 1;
+        frame.Capabilities = V3Capabilities.From(ConnectorCapabilities.Implemented());
+        var core = V3PayloadBudget.Trim(frame, V3PayloadFixtureTests.Serialize, 24000).Body;
+        var wire = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Receipts", "over.json"));
+        var handler = new CapturingHandler();
+        var groups = new List<int>();
+        var exact = new HashSet<string>();
+        var valid = true;
+        handler.Respond = (index, request, token) => {
+            var sent = rows.Where(r => request.Body.Contains(r.RowJson)).ToList();
+            groups.Add(sent.Count);
+            var events = sent.Count(r => !r.lap);
+            var laps = sent.Count - events;
+            valid &= request.Bytes.Length < 24000 && request.Body.Contains(core.Substring(0, core.Length - 1))
+                && EntryArrayCount(request.Body, "measurementEvents") == events
+                && EntryArrayCount(request.Body, "lapSummaries") == laps;
+            if (index == 0) return Task.FromResult(JsonResponse(202, wire.Replace("received\":20", "received\":" + events)
+                .Replace("received\":3,\"accepted", "received\":" + laps + ",\"accepted")));
+            string AcceptedRows(bool lap) => Series(true, lap ? laps : events, "[" + string.Join(",", sent.Where(r => r.lap == lap)
+                .Select(r => Id(r.Uid, r.RecordRevision).Replace("record_revision", "recordRevision"))) + "]", "[]", "[]", "[]", null);
+            foreach (var r in sent) valid &= exact.Add(r.Uid);
+            return Task.FromResult(JsonResponse(202, "{\"measurements\":{\"events\":" + AcceptedRows(false) + ",\"laps\":" + AcceptedRows(true) + "}}"));
+        };
+        for (var i = 0; i < 10 && exact.Count < rows.Count; i++, now = now.AddMinutes(2))
+        {
+            if (i > 0)
+            {
+                box = Outbox(dir); box.Load();
+                store = Store(dir); store.Load();
+                if (i == 1) box.Enqueue(Event(ids, 4), out _);
+            }
+            if (mode == "legacy") new MeasurementSender(box, new HttpClient(handler), () => Caps, new MeasurementLimits())
+                .SendAsync(Endpoint, Sentinel, core, now, CancellationToken.None).GetAwaiter().GetResult();
+            else Send(Coordinator(store, box, handler, null, Enabled()), core, now);
+            valid &= handler.RequestCount == i + 1;
+        }
+        check("split-" + mode, valid && groups.Count >= 3 && groups[0] == rows.Count && groups.Skip(1).All(n => n > 0 && n < groups[0])
+            && (!bulk || (due.Events.Count == 18 && due.Laps.Count == 3)) && exact.Count == rows.Count
+            && box.EventCount == 1 && box.LapCount + store.EntryCount == 0,
+            "rows=" + rows.Count + " posts=" + string.Join(",", groups) + " confirmed=" + exact.Count + " pending=" + box.EventCount);
+    }
+
     public static int Run(Action<string, bool, string> check)
     {
         var count = 0;
@@ -441,6 +518,73 @@ internal static class MeasurementObservationSendTests
         {
             check(id, ok, evidence);
             count++;
+        }
+
+        foreach (var mode in new[] { "legacy", "mixed", "observation", "lanes" })
+            SplitReplay(mode, Check);
+
+        {
+            var dir = NewDirectory();
+            var box = Outbox(dir);
+            var ids = new MeasurementIdFactory();
+            var a = Event(ids, 1); var b = Event(ids, 2); var c = Event(ids, 3);
+            box.Enqueue(a, out _); box.Enqueue(b, out _);
+            MeasurementBatchPlan Plan(int budget = 16384) => MeasurementFramePlanner.Plan(box.Due(T0, 20, 3), Caps, 100,
+                new MeasurementLimits { MaxMeasurementBatchBytes = budget });
+            string Reply(int received, string error) => "{\"measurements\":{\"events\":"
+                + Series(false, received, "[]", "[]", "[]", "[]", error) + "}}";
+            var orig = Plan();
+            Check("split-wrapper", Plan(orig.MeasurementBytes - 1).Batch.Events.Count == 1
+                && Plan(orig.MeasurementBytes).Batch.Events.Count == 2, "exact UTF8 batch including empty lap array");
+            var negative = MeasurementAckParser.Parse(Reply(2, "payload_too_large"), orig.Batch);
+            box.ApplyAck(negative, T0);
+            var first = Plan();
+            box.ApplyAck(MeasurementAckParser.Parse(Reply(1, "aggregates_unsupported"), first.Batch), T0);
+            var second = Plan();
+            box.ApplyAck(negative, T0);
+            Check("split-late", first.Batch.Events.Count == 1 && second.Batch.Events.Count == 1
+                && first.Batch.Events.Single().Uid == a.EventUid && second.Batch.Events.Single().Uid == b.EventUid
+                && Plan().Batch.Events.Single().Uid == b.EventUid && box.EventCount == 2, "late parent cannot rewind split");
+            box.Enqueue(c, out _);
+            box.ApplyAck(MeasurementAckParser.Parse(Reply(1, "aggregates_unsupported"), second.Batch), T0);
+            Check("split-fair", Plan().Batch.Events.Count == 1 && Plan().Batch.Events.Single().Uid == c.EventUid,
+                "two retryable children cannot monopolize all turns");
+            for (var n = 0; n < 4; n++)
+            {
+                var offer = Plan();
+                if (offer.Batch.Events.Count != 1) break;
+                var id = offer.Batch.Events.Single().Uid;
+                var reply = id == a.EventUid ? Reply(1, "payload_too_large") : "{\"measurements\":{\"events\":"
+                    + Series(true, 1, "[" + Id(id, 1) + "]", "[]", "[]", "[]", null) + "}}";
+                box.ApplyAck(MeasurementAckParser.Parse(reply, offer.Batch), T0);
+            }
+            box = Outbox(dir); box.Load();
+            Check("split-singleton", !Plan().HasMeasurements && box.EventCount == 1 && box.Contains(a.EventUid)
+                && box.DroppedEvents + box.RejectedEvents == 0, "only proven singleton held, siblings confirmed");
+
+            for (int i = 0; i < 8; i++) box.Enqueue(Event(ids, i + 10), out _);
+            var nested = true;
+            foreach (var size in new[] { 8, 4, 2 })
+            {
+                var parent = Plan().Batch;
+                box.ApplyAck(MeasurementAckParser.Parse(Reply(size, "payload_too_large"), parent), T0);
+                box = Outbox(dir); box.Load();
+                var child = Plan().Batch;
+                nested &= parent.Events.Count == size && child.Events.Count == size / 2
+                    && child.Events.All(e => parent.Events.Any(p => p.RowJson == e.RowJson));
+            }
+            Check("split-nested", nested, "8 -> 4 -> 2 -> 1 from exact parent after each restart");
+        }
+
+        {
+            var dir = NewDirectory(); var box = Outbox(dir); var store = Store(dir);
+            Capture(store, Row(Uid(880)));
+            for (var i = 0; i < 9; i++) box.EnqueueLap(Row(Uid(900 + i), false), out _);
+            var handler = new CapturingHandler();
+            handler.Respond = delegate { return Task.FromResult(JsonResponse(202, "{}")); };
+            for (var i = 0; i < 3; i++) Send(Coordinator(store, box, handler, null, Enabled()), Core, T0.AddMinutes(3 + 2 * i));
+            Check("split-obs-turn", handler.RequestCount == 3 && handler.Requests.Any(r => r.Body.Contains(Uid(880)))
+                && box.LapCount == 9 && store.EntryCount == 1, "observation gets a slot even against full legacy backlog; no ACK inferred");
         }
 
         // OS01 — default off: no read, no POST, no mutation.

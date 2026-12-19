@@ -63,6 +63,7 @@
     <Compile Include="..\3SM.EnduranceConnector\PitServiceTracker.cs" Link="PitServiceTracker.cs" />
     <Compile Include="..\3SM.EnduranceConnector\TyreAnchorTracker.cs" Link="TyreAnchorTracker.cs" />
     <Compile Include="..\3SM.EnduranceConnector\MeasurementOutbox.cs" Link="MeasurementOutbox.cs" />
+    <Compile Include="..\3SM.EnduranceConnector\MeasurementSplit.cs" Link="MeasurementSplit.cs" />
     <Compile Include="..\3SM.EnduranceConnector\MeasurementFrame.cs" Link="MeasurementFrame.cs" />
     <Compile Include="..\3SM.EnduranceConnector\ConnectorControlContracts.cs" Link="ConnectorControlContracts.cs" />
     <Compile Include="..\3SM.EnduranceConnector\ConnectorControlClient.cs" Link="ConnectorControlClient.cs" />

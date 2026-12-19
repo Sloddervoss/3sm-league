@@ -450,7 +450,7 @@ namespace ThreeSM.EnduranceConnector
         private const int HardMaxLaps = 3;
         private const int HardMaxEvents = 20;
         private const int HardMaxMeasurementBytes = 16384;
-        private const int HardMaxBodyBytes = 24576;
+        private const int HardMaxBodyBytes = MeasurementFramePlanner.MaxFrameBodyBytes;
 
         public static MeasurementLimits ClampLimits(MeasurementLimits limits)
         {
@@ -472,8 +472,31 @@ namespace ThreeSM.EnduranceConnector
         {
             if (legacyDue == null) legacyDue = new OutboxBatch();
             var clamped = ClampLimits(limits);
+            if (legacyDue.Schedule != null && legacyDue.Schedule.HasPartitions)
+            {
+                var empty = new string[0];
+                var observationBytes = Math.Min(clamped.MaxMeasurementBatchBytes - MeasurementJson.Bytes(MeasurementJson.Batch(empty, empty)),
+                    clamped.MaxFrameBodyBytes - MeasurementJson.Bytes(BuildBody(coreBodyJson, empty, empty, capabilitiesJson)));
+                legacyDue = legacyDue.Schedule.Select(legacyDue, ref observationDue,
+                    MeasurementFramePlanner.RowBudget(capabilitiesJson, coreBodyBytes, clamped), observationBytes);
+            }
+            var legacyLimits = ClampLimits(clamped);
+            if (legacyDue.Schedule?.Turn == 2 && observationDue != null && observationDue.Count > 0)
+            {
+                // Reserve one lap slot and its actual wire cost on the observation turn.
+                var reservedLap = new[] { observationDue[0].RowJson };
+                if (MeasurementJson.Bytes(MeasurementJson.Batch(new string[0], reservedLap)) <= clamped.MaxMeasurementBatchBytes
+                    && MeasurementJson.Bytes(BuildBody(coreBodyJson, new string[0], reservedLap, capabilitiesJson)) <= clamped.MaxFrameBodyBytes)
+                {
+                    var reserve = MeasurementJson.Bytes(reservedLap[0]) + 1;
+                    legacyLimits.MaxLapsPerFrame--;
+                    legacyLimits.MaxMeasurementBatchBytes -= reserve;
+                    legacyLimits.MaxFrameBodyBytes -= reserve;
+                }
+            }
             var legacyPlan = MeasurementFramePlanner.Plan(legacyDue, capabilitiesJson,
-                coreBodyBytes, clamped);
+                coreBodyBytes, legacyLimits);
+            legacyPlan.Batch.ObservationWaiting = observationDue != null && observationDue.Count > 0;
 
             var bindingChanged = new List<ObservationLedgerEntry>();
             var refused = new List<ObservationSendRefusedRow>();
@@ -578,7 +601,7 @@ namespace ThreeSM.EnduranceConnector
                     {
                         lapRows.RemoveAt(lapRows.Count - 1);
                         deferred++;
-                        break;
+                        continue;
                     }
 
                     offered.Add(row);
@@ -1364,6 +1387,7 @@ namespace ThreeSM.EnduranceConnector
             try
             {
                 var finalBody = finalizeBody == null ? plan.Body : finalizeBody(plan.Body);
+
                 if (Encoding.UTF8.GetByteCount(finalBody) > _limits.MaxFrameBodyBytes)
                     throw new InvalidOperationException("final_body_too_large");
                 envelope = SendEnvelope.Create(token, endpoint, current, plan.Offered, finalBody,
@@ -1523,6 +1547,14 @@ namespace ThreeSM.EnduranceConnector
                 }
             }
 
+            if (envelope.Batch.ObservationCount > 0)
+            {
+                plan.LegacyBatch.MixedFeedback = true;
+                var receipt = MeasurementAckParser.Parse(response.Body, plan.LegacyBatch);
+                var ledger = _ledger.Entries;
+                _bindingFence.TryExecuteIfCurrent(envelope.Binding, () =>
+                    _legacy.ScheduleMixed(receipt, envelope.Binding, ObservationRows(envelope), ledger));
+            }
             if (resolution != null && envelope.Batch.ObservationCount > 0)
             {
                 try

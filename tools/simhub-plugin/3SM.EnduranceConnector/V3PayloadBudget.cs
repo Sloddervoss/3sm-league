@@ -43,6 +43,7 @@ namespace ThreeSM.EnduranceConnector
             if (envelope == null) throw new ArgumentNullException("envelope");
             if (serialize == null) throw new ArgumentNullException("serialize");
             if (maxBytes <= 0) throw new ArgumentOutOfRangeException("maxBytes");
+            maxBytes = Math.Min(maxBytes, MeasurementFramePlanner.MaxFrameBodyBytes);
 
             var body = serialize(envelope);
             var original = Encoding.UTF8.GetByteCount(body);

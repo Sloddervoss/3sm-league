@@ -583,16 +583,16 @@ internal static class MeasurementObservationHostTests
                 Tick(host, 0, 1); Tick(host, 1, 1); Tick(host, 2, 2);
                 var bypass = 0;
                 var result = await host.SendAsync(() => "{\"core\":\"É\"}", Endpoint, host.Snapshot(), T0.AddMinutes(2),
-                    body => body + new string(' ', 24576 - Encoding.UTF8.GetByteCount(body)),
+                    body => body + new string(' ', 23999 - Encoding.UTF8.GetByteCount(body)),
                     () => { bypass++; return Task.CompletedTask; }, CancellationToken.None);
                 check("OH80", result != null && !result.SafeToBypass && handler.Calls == 1 && bypass == 0
-                    && result.BodyBytes == 24576 && Encoding.UTF8.GetByteCount(handler.Body) == 24576,
-                    "nonASCII mixed body + prefreeze finalizer hits exact 24576 UTF8 bytes, one POST (synthetic whitespace padding)");
+                    && result.BodyBytes == 23999 && Encoding.UTF8.GetByteCount(handler.Body) == 23999,
+                    "nonASCII mixed body + prefreeze finalizer hits exact 23999 UTF8 bytes, one POST (synthetic whitespace padding)");
                 var second = await host.SendAsync(() => "{}", Endpoint, host.Snapshot(), T0.AddMinutes(4),
-                    body => body + new string(' ', 24577 - Encoding.UTF8.GetByteCount(body)),
+                    body => body + new string(' ', 24000 - Encoding.UTF8.GetByteCount(body)),
                     () => { bypass++; return LegacyRequest(http, "synthetic-token", "{\"legacyOnly\":true}"); }, CancellationToken.None);
                 check("OH81", second == null && handler.Calls == 2 && bypass == 1 && handler.Body == "{\"legacyOnly\":true}",
-                    "24577 refused before envelope/transport, exactly one independent legacy/core POST, never OBS downgrade");
+                    "24000 refused before envelope/transport, exactly one independent legacy/core POST, never OBS downgrade");
             }
             // A real prior store now contains deferred/pending records plus a valid backup.
             File.WriteAllText(path + ".tmp", "synthetic leftover evidence");
