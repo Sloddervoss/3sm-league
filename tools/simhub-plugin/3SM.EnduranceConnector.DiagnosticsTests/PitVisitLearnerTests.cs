@@ -359,6 +359,14 @@ internal static class PitVisitLearnerTests
         return IrSdkImage.Parse(bytes, bytes.Length);
     }
 
+    // Named fixture: generic anonymous reflection keys otherwise dominate allocations.
+    private sealed record Snapshot(Raw RawData);
+    private sealed record Raw(Session SessionData, Channels Telemetry);
+    private sealed record Session(Driver DriverInfo);
+    private sealed record Driver(int DriverCarIdx);
+    private sealed record Channels(int PlayerCarIdx, bool IsOnTrackCar, bool IsOnTrack, int PlayerCarTowTime,
+        bool OnPitRoad, int LapCompleted, double LapDistPct, double LapLastLapTime, int TrackWetness);
+
     private static void GateReplay(Action<string, bool, string> check)
     {
         var source = System.IO.File.ReadAllText(System.IO.Path.Combine(AppContext.BaseDirectory,
@@ -373,6 +381,14 @@ internal static class PitVisitLearnerTests
         var grant = System.Text.Json.JsonSerializer.Serialize(new { accepted = true, observation = new { enabled = true, available = true, mode = "on",
             policy = new { captureAllowed = true, policyVersion = 1 }, identity = new { deviceId = device, ownerUserId = owner }, pitVisitsV1 = new { policyUpdatedAt = policy } } });
         var start = new DateTime(2026, 10, 31, 10, 0, 0, DateTimeKind.Utc).AddTicks(1234567);
+        var limits = new PitVisitTick { Binding = key, Segment = "seg-0123456789ab", Version = "0.8.0.0",
+            PolicyTime = policy, PolicyVersion = 1, StartSequence = false, Utc = start };
+        var identity = V3PayloadFixtureTests.BuildRepresentativeFrame().Identity;
+        bool ValidRace(string race) => limits.Valid("simhub-0123456789abcdef0123456789abcdef",
+            new V3Session { SessionType = "Race", SessionTimeSeconds = 1, ObservedSessionId = race }, identity);
+        foreach (var prefix in new[] { "sim-uid", "sim-sub", "sim-event" })
+            check("pitcaller/range-" + prefix, ValidRace(prefix + "2147483647-s1000") && !ValidRace(prefix + "2147483648-s0")
+                && !ValidRace(prefix + "1-s1001") && !ValidRace(prefix + "01-s3"), "session bounds");
         foreach (var mode in new[] { "ok", "traffic", "no-grant", "failed", "epoch", "gap", "interrupt", "tow", "wet", "clock", "driver", "no-sdk", "caution", "revoked", "late-grant", "counter", "counter-repeat", "sdk-clock",
             "early", "sdkback", "reverse", "shift", "partial", "conflict", "unknown-service", "drive", "drive-conflict", "direct-time" })
         {
@@ -423,10 +439,9 @@ internal static class PitVisitLearnerTests
                         ObservationPairingBinding = new ObservationPairingBinding(device, owner, 1, true),
                         ObservationLapContext = new ObservationLapContext(f.Identity.CarId, f.Identity.TrackId, "Track", f.Identity.TrackConfig, 42, 3),
                         ObservedSessionId = f.Session.ObservedSessionId, ObservationSchemaVersion = 2, OnPitRoad = pit, InPitStall = inStall, TrackTempC = 30 };
-                    var raw = new RawChannelReader(new { RawData = new { SessionData = new { DriverInfo = new { DriverCarIdx = 0 } }, Telemetry = new {
-                        PlayerCarIdx = 0, IsOnTrackCar = true, IsOnTrack = true, PlayerCarTowTime = 0, OnPitRoad = pit,
-                        LapCompleted = lap, LapDistPct = position, LapLastLapTime = 100 + lap * .001,
-                        TrackWetness = pulse && mode == "wet" ? 4 : 1 } } }, null);
+                    var raw = new RawChannelReader(new Snapshot(new Raw(new Session(new Driver(0)),
+                        new Channels(0, true, true, 0, pit, lap, position, 100 + lap * .001,
+                            pulse && mode == "wet" ? 4 : 1))), null);
                     IrSdkImage.PopulateResetEvidence(s, sdk);
                     IrSdkImage.PopulateLineEvidence(s, sdk, "Race", true, lap, raw, "A");
                     f.Session.SessionTimeSeconds = s.SessionTimeSeconds;
@@ -442,7 +457,13 @@ internal static class PitVisitLearnerTests
                         Utc = pulse && mode == "clock" ? now.AddSeconds(-1) : now, InPitStall = s.InPitStall,
                         FuelLitres = mode == "partial" ? null : rolling || mode == "unknown-service" || i < 5990 ? 20 : 25 };
                     var capture = new PitVisitCapture(s, mode == "no-sdk" ? null : PitGateSdk.Read(sdk), body => mode != "failed" && journal.Enqueue(key, body));
+                    var beforeTick = GC.GetAllocatedBytesForCurrentThread();
                     learner.ObserveTick(f.TransportSessionId, f.Identity, f.Session, raw, still ? 0 : 80, true, 4, 0, null, "A", tick, capture);
+                    if (mode == "ok" && i == 3456)
+                    {
+                        var bytes = GC.GetAllocatedBytesForCurrentThread() - beforeTick;
+                        check("pitcaller/steady", bytes < 4096, "steady learner bytes " + bytes);
+                    }
                     if (mode == "counter-repeat" && i == 6010)
                     {
                         tick.Utc = now.AddMilliseconds(10);
