@@ -64,6 +64,20 @@ Deno.test("line refusals terminate before old qualification", async () => {
   if (seen.join() !== "claim_jobs,line_source,finish_job") throw new Error(seen.join());
 });
 
+Deno.test("withdrawal at line finish never requests a second outcome", async () => {
+  for (const wait of [false, true]) {
+    const outcomes: unknown[][] = [];
+    const result = await runFuelCycle({ call<T>(key: string, args: unknown[]) {
+      if (key === "finish_job") outcomes.push(args.slice(2));
+      return Promise.resolve((key === "claim_jobs" ? [{kind:"source_validate"}] : key === "line_source"
+        ? {blocked:true, retry:wait ? "stale_frame" : undefined} : {ok:false, error:"policy_revoked"}) as T);
+    }});
+    if (result.retries || JSON.stringify(outcomes) !== JSON.stringify([wait ? ["retry", "stale_frame"] : ["done", null]])) {
+      throw new Error("unexpected retry on withdrawal");
+    }
+  }
+});
+
 Deno.test("a mixed claim materializes all captures before reading the line window", async () => {
   const calls: string[] = [];
   const jobs = ["source_validate", "materialize_capture_batch", "materialize_capture_batch"]

@@ -120,13 +120,27 @@ CREATE VIEW pitwall_learning.line_current AS
      AND x.observation#>'{context,sessionNumber}'=o#>'{context,sessionNumber}')))));
 REVOKE ALL ON pitwall_learning.line_current FROM PUBLIC,anon,authenticated,service_role,pitwall_learning_worker;
 
--- Match a fresh, accepted frame. A different transport/session is never an end marker.
-CREATE FUNCTION pitwall_learning.line_frame(f pitwall_learning.line_shadow) RETURNS jsonb
+-- A wait is not admission. The immutable revision pins owner, device, policy,
+-- observed session and identity through line_current. Pin delivery separately.
+CREATE TABLE pitwall_learning.line_wait (
+ revision uuid PRIMARY KEY REFERENCES pitwall_learning.source_revisions(id) ON DELETE CASCADE,
+ seq bigint NOT NULL, received timestamptz NOT NULL, captured timestamptz NOT NULL,
+ connector text NOT NULL, transport text NOT NULL,
+ expires timestamptz NOT NULL DEFAULT clock_timestamp()+interval '60 seconds'
+);
+ALTER TABLE pitwall_learning.line_wait ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON pitwall_learning.line_wait FROM PUBLIC,anon,authenticated,service_role,pitwall_learning_worker;
+
+-- Share all identity, intent, causality and future-clock checks. Only the two
+-- lower age bounds may distinguish a temporary wait from an admitted frame.
+CREATE FUNCTION pitwall_learning.line_match(f pitwall_learning.line_shadow)
+RETURNS TABLE(frame jsonb,seq bigint,received timestamptz,captured timestamptz,connector text,fresh boolean)
 LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
- SELECT t.v3_normalized FROM public.simhub_telemetry_latest t
+ SELECT t.v3_normalized,t.sequence::bigint,t.received_at,t.captured_at,t.connector_version::text,
+   t.received_at>=statement_timestamp()-interval '30 seconds' AND t.captured_at>=t.received_at-interval '10 seconds'
+ FROM public.simhub_telemetry_latest t
  WHERE t.device_id=f.device AND t.owner_user_id=f.owner_id AND t.session_id=f.transport
- AND t.received_at BETWEEN statement_timestamp()-interval '30 seconds' AND clock_timestamp()
- AND t.captured_at BETWEEN t.received_at-interval '10 seconds' AND t.received_at+interval '1 second'
+ AND t.received_at<=clock_timestamp() AND t.captured_at<=t.received_at+interval '1 second'
  AND extract(epoch FROM t.captured_at)*1000000 >= (f.fact->>'endedUs')::bigint
  AND t.received_at>f.started
  AND t.v3_normalized->>'transportSessionId'=f.transport AND t.v3_normalized#>>'{session,observedSessionId}'=f.observed
@@ -139,17 +153,26 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
  AND t.v3_normalized#>'{identity,trackId}'=f.fact#>'{scope,track}'
  AND t.v3_normalized#>>'{identity,trackConfig}'=f.fact#>>'{scope,layout}'
 $$;
+REVOKE ALL ON FUNCTION pitwall_learning.line_match(pitwall_learning.line_shadow)
+ FROM PUBLIC,anon,authenticated,service_role,pitwall_learning_worker;
+
+CREATE FUNCTION pitwall_learning.line_frame(f pitwall_learning.line_shadow) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+ SELECT frame FROM pitwall_learning.line_match(f) WHERE fresh
+$$;
 
 -- NULL exclusively means 'not lineV1'. Both lease checks and the entire
 -- authorised window are repeated by line_store before sealing.
 CREATE FUNCTION pitwall_learning.line_source(p_job uuid,p_lease uuid) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pitwall_learning,pg_temp AS $$
 DECLARE rid uuid; is_line boolean; v line_current%ROWTYPE; f line_shadow%ROWTYPE;
+ m record; pin line_wait%ROWTYPE; can_retry boolean;
  deny constant jsonb:='{"blocked":true}'; rows_json jsonb; origin bigint; at_ms bigint;
 BEGIN
  IF NOT fuel_worker_allowed() THEN RETURN deny; END IF;
- SELECT r.id,r.payload->'observation' ? 'lineV1' INTO rid,is_line FROM jobs j JOIN source_revisions r ON r.id=j.source_revision_id
- WHERE j.id=p_job AND j.kind='source_validate' AND j.status='leased' AND j.lease_token=p_lease AND j.lease_expires_at>clock_timestamp();
+ SELECT r.id,r.payload->'observation' ? 'lineV1',j.attempts<j.max_attempts INTO rid,is_line,can_retry
+ FROM jobs j JOIN source_revisions r ON r.id=j.source_revision_id
+ WHERE j.id=p_job AND j.kind='source_validate' AND j.status='leased' AND j.lease_token=p_lease AND j.lease_expires_at>clock_timestamp() FOR UPDATE OF j;
  IF NOT FOUND THEN RETURN deny; END IF;
  IF is_line IS NOT TRUE THEN RETURN NULL; END IF;
  IF NOT EXISTS(SELECT FROM runtime_settings WHERE id=1 AND shadow_enabled) THEN RETURN deny; END IF;
@@ -164,7 +187,33 @@ BEGIN
  at_ms:=ceil(extract(epoch FROM clock_timestamp())*1000);
  f.revision:=rid; f.device:=v.device; f.owner_id:=v.owner_id; f.transport:=v.transport; f.observed:=v.observed; f.started:=v.started;
  f.fact:=v.base;
- IF line_frame(f) IS NULL THEN RETURN deny; END IF;
+ IF EXISTS(SELECT FROM line_shadow WHERE revision=rid AND sealed_at IS NOT NULL) THEN RETURN deny; END IF;
+ SELECT * INTO pin FROM line_wait WHERE revision=rid;
+ IF FOUND THEN
+  -- Keep the exact replacement stable through line_store's second read.
+  PERFORM 1 FROM public.simhub_telemetry_latest WHERE device_id=v.device FOR SHARE;
+ END IF;
+ SELECT * INTO m FROM line_match(f);
+ IF NOT FOUND THEN RETURN deny; END IF;
+ IF pin.revision IS NOT NULL THEN
+  -- No unseen intervening frame (including an opt-out), no retimestamping.
+  IF pin.connector IS DISTINCT FROM m.connector OR pin.transport IS DISTINCT FROM v.transport
+    OR m.seq IS NULL OR pin.expires<=clock_timestamp()
+    OR m.frame#>'{timing,completedLaps}' IS DISTINCT FROM to_jsonb(v.lap)
+    OR m.frame#>>'{session,sessionState}' IS DISTINCT FROM 'racing' THEN RETURN deny; END IF;
+  IF m.fresh THEN
+   IF m.seq::numeric<>pin.seq::numeric+1 OR m.received<=pin.received OR m.captured<=pin.captured THEN RETURN deny; END IF;
+  ELSIF (m.seq,m.received,m.captured) IS DISTINCT FROM (pin.seq,pin.received,pin.captured) THEN RETURN deny;
+  END IF;
+ END IF;
+ IF NOT m.fresh THEN
+  IF NOT can_retry OR m.seq IS NULL OR m.seq<0 OR v.ended<clock_timestamp()-interval '5 minutes'
+    OR m.frame#>'{timing,completedLaps}' IS DISTINCT FROM to_jsonb(v.lap)
+    OR m.frame#>>'{session,sessionState}' IS DISTINCT FROM 'racing' THEN RETURN deny; END IF;
+  INSERT INTO line_wait(revision,seq,received,captured,connector,transport) VALUES(rid,m.seq,m.received,m.captured,m.connector,v.transport)
+   ON CONFLICT DO NOTHING;
+  RETURN '{"blocked":true,"retry":"stale_frame"}'::jsonb;
+ END IF;
  -- An exact newer revision can arrive before maintenance removes its
  -- superseded predecessor. Never replace a still-current or sealed forecast.
  DELETE FROM line_shadow old WHERE old.context_key=v.context_key AND old.session_key=v.session_key AND old.lap BETWEEN v.lap-19 AND v.lap
@@ -176,6 +225,7 @@ BEGIN
    SELECT c.*,least(origin,min((c.base->>'startedAt')::bigint) OVER ()) AS first_ms
    FROM line_current c JOIN jobs j ON j.source_revision_id=c.revision
    WHERE j.kind='source_validate' AND j.status IN ('pending','leased')
+     AND (c.revision=rid OR NOT EXISTS(SELECT FROM line_wait w WHERE w.revision=c.revision))
      AND c.device=v.device AND c.context_key=v.context_key AND c.session_key=v.session_key
      AND c.observed=v.observed AND c.transport=v.transport AND c.lap<=v.lap
      AND c.started<=v.started AND c.ended<=v.ended
@@ -251,7 +301,8 @@ BEGIN
   END IF;
  END IF;
  -- A stale/batched job can label an existing issue, never issue retrospectively.
- IF frame#>'{timing,completedLaps}' IS DISTINCT FROM to_jsonb(f.lap)
+ IF EXISTS(SELECT FROM line_wait WHERE revision=f.revision)
+    OR frame#>'{timing,completedLaps}' IS DISTINCT FROM to_jsonb(f.lap)
     OR (f.fact->>'endedAt')::bigint < extract(epoch FROM clock_timestamp()-interval '5 minutes')*1000
     OR EXISTS(SELECT FROM public.simhub_lap_summaries l WHERE l.device_id=f.device::text
       AND l.observed_session_id=f.observed AND l.lap_number>f.lap)
@@ -310,6 +361,9 @@ CREATE FUNCTION pitwall_learning.line_maintain() RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pitwall_learning,pg_temp AS $$
 BEGIN
  IF session_user NOT IN ('pitwall_learning_worker','supabase_admin','postgres') THEN RAISE insufficient_privilege; END IF;
+ -- Never forget a boundary while its job can still be claimed, even on expiry.
+ DELETE FROM line_wait WHERE revision IN (SELECT w.revision FROM line_wait w WHERE NOT EXISTS
+   (SELECT FROM jobs j WHERE j.source_revision_id=w.revision AND j.kind='source_validate' AND j.status IN ('pending','leased')) LIMIT 1000);
  DELETE FROM line_shadow WHERE revision IN (SELECT s.revision FROM line_shadow s WHERE NOT EXISTS
    (SELECT FROM line_current v WHERE v.revision=s.revision AND v.context_key=s.context_key) LIMIT 1000);
  -- Retire derived data too, including a score or aggregate whose own source survived.
