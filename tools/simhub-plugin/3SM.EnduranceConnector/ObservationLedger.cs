@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.Serialization;
 using System.Text;
 
@@ -627,13 +628,42 @@ namespace ThreeSM.EnduranceConnector
     /// <summary>Bounded schema arithmetic; no string.Length estimates.</summary>
     internal static class ObservationLedgerBudget
     {
+        private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
+        private static readonly Lazy<long> Root = new Lazy<long>(MeasureRoot);
+        // The store budgets the same frozen rows repeatedly during admission and
+        // commit. Weak identity keys never keep a row alive; values contain no IDs.
+        private sealed class Size { internal readonly long Bytes; internal Size(long bytes) { Bytes = bytes; } }
+        private static readonly ConditionalWeakTable<string, Size> Sizes = new ConditionalWeakTable<string, Size>();
+
         internal static long Utf8(string value)
         {
-            return new UTF8Encoding(false, true).GetByteCount(value);
+            return StrictUtf8.GetByteCount(value);
         }
 
         /// <summary>Exact worst-state bytes of one entry, including JSON escaping.</summary>
         internal static long EntryWorstBytes(string uid, int recordRevision, string rowJson,
+            ObservationPairingBinding binding, DateTime enqueuedAtUtc)
+        {
+            // Only reuse when every other field has invariant encoded width:
+            // three unescaped ASCII UUIDs, revision 1, fixed UTC stamp and the
+            // worst-case constants below. All other shapes use the exact codec.
+            if (rowJson != null && recordRevision == 1 && enqueuedAtUtc.Kind == DateTimeKind.Utc
+                && MeasurementIds.IsUid(uid) && MeasurementIds.IsUid(binding.CaptureDeviceId)
+                && MeasurementIds.IsUid(binding.CaptureOwnerUserId))
+            {
+                Size size;
+                if (Sizes.TryGetValue(rowJson, out size)) return size.Bytes;
+                return CacheMiss(uid, rowJson, binding, enqueuedAtUtc);
+            }
+            return MeasureEntry(uid, recordRevision, rowJson, binding, enqueuedAtUtc);
+        }
+
+        private static long CacheMiss(string uid, string rowJson, ObservationPairingBinding binding, DateTime utc)
+        {
+            return Sizes.GetValue(rowJson, row => new Size(MeasureEntry(uid, 1, row, binding, utc))).Bytes;
+        }
+
+        private static long MeasureEntry(string uid, int recordRevision, string rowJson,
             ObservationPairingBinding binding, DateTime enqueuedAtUtc)
         {
             var dto = new ObservationLedgerEntryDto(uid, recordRevision, ObservationLedgerState.Quarantine,
@@ -643,7 +673,9 @@ namespace ThreeSM.EnduranceConnector
             return Utf8(MeasurementJson.Serialize(dto));
         }
 
-        internal static long RootWorstBytes()
+        internal static long RootWorstBytes() { return Root.Value; }
+
+        private static long MeasureRoot()
         {
             var dto = new ObservationLedgerSnapshotDto(ObservationLedgerSnapshotDto.CurrentVersion,
                 new DateTime(9999, 12, 31, 23, 59, 59, 999, DateTimeKind.Utc),

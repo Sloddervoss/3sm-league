@@ -141,8 +141,8 @@ namespace ThreeSM.EnduranceConnector
 
         internal static Wire.Visit Encode(string parent, Payload payload, string scope, string secret, DateTime now)
         {
-            var v = Wire.Parse(parent, scope, secret);
-            var obj = MeasurementJson.DeserializeDictionary(parent);
+            Map obj;
+            var v = Wire.Parse(parent, scope, secret, out obj);
             if (payload is Stop) return Project(v, obj, (Stop)payload, secret, now);
             return Project(v, obj, (Gate)payload, secret, now);
         }
@@ -155,12 +155,21 @@ namespace ThreeSM.EnduranceConnector
                 segmentId = (string)obj["segmentId"], entryAt = (string)((Map)obj["entry"])["capturedAt"],
                 exitAt = (string)((Map)obj["exit"])["capturedAt"]
             };
-            return Parse(MeasurementJson.Serialize(body), v.Scope, secret, now, obj);
+            // We know the kind at admission. Still round-trip the frozen bytes
+            // through the same strict typed validator used during recovery.
+            var json = MeasurementJson.Serialize(body);
+            CheckEnvelope(json, secret);
+            return Validate<T>(json, v.Scope, now, obj);
+        }
+
+        private static void CheckEnvelope(string json, string secret)
+        {
+            Require(json.Length <= 4096 && Wire.Utf8.GetByteCount(json) <= 4096 && (secret == null || !json.Contains(secret)));
         }
 
         internal static Wire.Visit Parse(string json, string scope, string secret, DateTime now, Map parent = null)
         {
-            Require(json.Length <= 4096 && Wire.Utf8.GetByteCount(json) <= 4096 && (secret == null || !json.Contains(secret)));
+            CheckEnvelope(json, secret);
             var kind = (string)MeasurementJson.DeserializeDictionary(json)["kind"];
             Require(kind == "stop" || kind == "gate");
             return kind == "stop" ? Validate<Stop>(json, scope, now, parent) : Validate<Gate>(json, scope, now, parent);
@@ -185,7 +194,7 @@ namespace ThreeSM.EnduranceConnector
                 if (s.fuelBeforeLitres.HasValue) Number(s.fuelBeforeLitres.Value,250);
                 if (s.fuelAfterLitres.HasValue) Number(s.fuelAfterLitres.Value,250);
                 decimal total = s.waitingSeconds + s.stallStandingSeconds + s.unknownStandingSeconds;
-                Require(total <= 180.002m && (parent == null || Math.Abs(total - (decimal)(double)parent["standingSeconds"]) <= .002m));
+                Require(total <= 180.002m && (parent == null || Math.Abs(total - (decimal)ParentNumber(parent["standingSeconds"])) <= .002m));
             }
             else
             {
@@ -195,8 +204,8 @@ namespace ThreeSM.EnduranceConnector
                 var a = Crossing(g.a,g.aPct,out aTicks); var b = Crossing(g.b,g.bPct,out bTicks);
                 Require(Wire.Stamp(g.a.lo.capturedAt) >= epoch && Wire.Stamp(g.b.hi.capturedAt) <= now.AddSeconds(60)
                     && aTicks < entry.Ticks && bTicks > exit.Ticks && a < b);
-                if (parent != null) Require((double)a < (double)((Map)parent["entry"])["sessionTimeSeconds"]
-                    && (double)b > (double)((Map)parent["exit"])["sessionTimeSeconds"]);
+                if (parent != null) Require((double)a < ParentNumber(((Map)parent["entry"])["sessionTimeSeconds"])
+                    && (double)b > ParentNumber(((Map)parent["exit"])["sessionTimeSeconds"]));
                 Number(g.pitSegmentSeconds,600);
                 Require(g.pitSegmentSeconds > 0 && Math.Abs(b - a - g.pitSegmentSeconds) <= .003m);
                 Require(g.referenceCount >= 0 && g.referenceCount <= 12 && g.normalSegmentSeconds.HasValue == (g.referenceCount >= 3));
@@ -206,5 +215,8 @@ namespace ThreeSM.EnduranceConnector
             return new Wire.Visit { Uid = body.visitUid + "/" + body.kind, Epoch = body.policyUpdatedAt, Version = body.policyVersion,
                 Entry = entry, Connector = new Version(body.connectorVersion), Scope = scope, Json = json };
         }
+
+        // The strict visit reader preserves JSON integers as Int32.
+        private static double ParentNumber(object value) => value is int ? (int)value : (double)value;
     }
 }

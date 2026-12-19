@@ -40,8 +40,7 @@ namespace ThreeSM.EnduranceConnector
         internal bool Valid(string transport, V3Session session, V3Identity id)
         {
             DateTime policy;
-            int number;
-            var race = Regex.Match(session.ObservedSessionId, @"\Asim-(?:sub|event|uid)([1-9][0-9]{0,9})-s(?:0|[1-9][0-9]{0,2}|1000)\z");
+
             return !string.IsNullOrEmpty(Binding) && StartSequence == false && Utc.Kind == DateTimeKind.Utc
                 && (PolicyVersion == 1 || PolicyVersion == 2)
                 && DateTime.TryParseExact(PolicyTime, Stamp, CultureInfo.InvariantCulture,
@@ -49,9 +48,18 @@ namespace ThreeSM.EnduranceConnector
                 && Regex.IsMatch(Segment ?? "", @"\Aseg-[0-9a-f]{12}\z")
                 && Regex.IsMatch(Version ?? "", @"\A[0-9]{1,5}(?:\.[0-9]{1,5}){3}\z")
                 && Regex.IsMatch(transport, @"\Asimhub-[0-9a-f]{32}\z")
-                && race.Success && int.TryParse(race.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out number)
+                && ValidRace(session.ObservedSessionId)
                 && session.SessionType == "Race" && session.SessionTimeSeconds <= 604800
                 && Text(id.CurrentDriverId) && Text(id.CarId) && (id.TrackConfig == null || Text(id.TrackConfig));
+        }
+
+        private static bool ValidRace(string race)
+        {
+            // Avoid capturing and copying the number every tick. Only a ten-digit
+            // positive decimal can exceed Int32.MaxValue in this grammar.
+            if (!Regex.IsMatch(race, @"\Asim-(?:sub|event|uid)[1-9][0-9]{0,9}-s(?:0|[1-9][0-9]{0,2}|1000)\z")) return false;
+            int start = race.StartsWith("sim-event", StringComparison.Ordinal) ? 9 : 7;
+            return race.IndexOf('-', start) - start < 10 || string.CompareOrdinal(race, start, "2147483647", 0, 10) <= 0;
         }
 
         private static bool Text(string value)
@@ -238,6 +246,12 @@ namespace ThreeSM.EnduranceConnector
             public PitVisitEvidence Pending;
             public int? PlayerIndex;
             public string PlayerRowName;
+
+            // Cache only derived strings for this trace. Compare scalar snapshots,
+            // not references to mutable V3 frames, ticks or SDK buffers.
+            public (string Transport, string Session) RaceParts;
+            public (int? Track, string Config, string Car, string Driver, string Name) IdentityParts;
+            public string RaceKey, TrackKey;
         }
 
         private readonly List<double> _entries = new List<double>();
@@ -249,6 +263,12 @@ namespace ThreeSM.EnduranceConnector
         private PitVisitSupplement _gateParent;
         private bool _tracking;
         private bool _outsideStall;
+        // Guarded by _gates. Reuse formatted keys only for identical source values;
+        // permission, clocks, evidence and SDK continuity are still checked per tick.
+        private (string Race, string Binding, string Segment, string Version, string PolicyTime,
+            int PolicyVersion, long AuthorityEpoch, int? Incidents, double? Unique, double? Session) _epochParts;
+        private (string Car, int? Player, double? Wetness, double TemperatureBand) _conditionParts;
+        private string _gateEpoch, _gateCar, _gateConditions;
 
         internal void InterruptGates()
         {
@@ -258,6 +278,9 @@ namespace ThreeSM.EnduranceConnector
                 _tracking = false;
                 _outsideStall = false;
                 _gateParent = null;
+                _epochParts = default;
+                _conditionParts = default;
+                _gateEpoch = _gateCar = _gateConditions = null;
             }
         }
         private string _trackKey;
@@ -386,9 +409,20 @@ namespace ThreeSM.EnduranceConnector
             var rawTime = raw.StopNumber("LapLastLapTime");
             var previousVisit = _car.Visit;
             var position = raw.StopNumber("LapDistPct");
-            var evidence = ObserveRaceCore(session.SessionType, Part(transport) + session.ObservedSessionId,
-                IdentityKey(id), session.SessionTimeSeconds, position, speed, pit,
+            var raceParts = (transport, session.ObservedSessionId);
+            var identityParts = (id.TrackId, id.TrackConfig, id.CarId, id.CurrentDriverId, id.CurrentDriverName);
+            var raceKey = _car.RaceParts == raceParts ? _car.RaceKey : Part(transport) + session.ObservedSessionId;
+            var trackKey = _car.IdentityParts == identityParts ? _car.TrackKey : IdentityKey(id);
+            var evidence = ObserveRaceCore(session.SessionType, raceKey,
+                trackKey, session.SessionTimeSeconds, position, speed, pit,
                 (int)laps.Value, lapValid, incidents, rawTime ?? fallbackTime, !rawTime.HasValue, stall, fuel, utc, flags);
+            if (_car.Valid)
+            {
+                _car.RaceParts = raceParts;
+                _car.IdentityParts = identityParts;
+                _car.RaceKey = raceKey;
+                _car.TrackKey = trackKey;
+            }
             _car.PlayerIndex = (int)player.Value;
             _car.PlayerRowName = playerRowName;
             _car.Context = _car.AwaitCounter ? tick?.Snapshot() : tick;
@@ -488,11 +522,25 @@ namespace ThreeSM.EnduranceConnector
             // continuous roll corroborated by both stall sources is classified.
             if (free) _outsideStall = _car.InLane;
             _outsideStall &= sdk.Stall == 0 && tick.InPitStall == false && s.InPitStall == false;
+            var epoch = (_raceClock.Key, tick.Binding, tick.Segment, tick.Version, tick.PolicyTime,
+                tick.PolicyVersion, tick.AuthorityEpoch, incidents, sdk.Unique, sdk.Session);
+            if (_epochParts != epoch)
+            {
+                _gateEpoch = _raceClock.Key + Part(tick.Binding) + Part(tick.Segment) + Part(tick.Version) + Part(tick.PolicyTime)
+                    + "/" + tick.PolicyVersion + "/" + tick.AuthorityEpoch + "/" + incidents + "/" + sdk.Unique + "/" + sdk.Session;
+                _epochParts = epoch;
+            }
+            var band = Math.Floor(s.TrackTempC.Value / 5);
+            var conditions = (id.CarId, _car.PlayerIndex, sdk.Wetness, band);
+            if (_conditionParts != conditions)
+            {
+                _gateCar = Part(id.CarId) + _car.PlayerIndex;
+                _gateConditions = sdk.Wetness + "/" + band;
+                _conditionParts = conditions;
+            }
             var t = new PitGateTick {
-                Epoch = _raceClock.Key + Part(tick.Binding) + Part(tick.Segment) + Part(tick.Version) + Part(tick.PolicyTime)
-                    + "/" + tick.PolicyVersion + "/" + tick.AuthorityEpoch + "/" + incidents + "/" + sdk.Unique + "/" + sdk.Session,
-                Driver = id.CurrentDriverId, Car = Part(id.CarId) + _car.PlayerIndex, Layout = _trackKey,
-                Conditions = sdk.Wetness + "/" + Math.Floor(s.TrackTempC.Value / 5),
+                Epoch = _gateEpoch, Driver = id.CurrentDriverId, Car = _gateCar, Layout = _trackKey,
+                Conditions = _gateConditions,
                 Sequence = sdk.Sequence, Seconds = s.ResetSourceTime.Value, Pct = sdk.Pct.Value, Utc = tick.Utc,
                 CompletedLaps = completed, OnPitRoad = _car.InLane, Valid = true, Clean = clean,
                 EntryUid = free && _car.Reserved != null ? Guid.Parse(_car.Reserved.visitUid) : Guid.Empty,

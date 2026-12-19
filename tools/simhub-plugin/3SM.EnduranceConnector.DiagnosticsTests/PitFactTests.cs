@@ -71,6 +71,20 @@ internal static class PitFactTests
             using var parent = new PitVisitDelivery(dir,relay,()=>ms,()=>now);
             Ready(parent);
             Test("parent",parent.Enqueue(Key,Parent));
+            var sample = Gate();
+            var encoded = Fact.Encode(Parent,sample,Key,Token,now);
+            var startBytes = GC.GetAllocatedBytesForCurrentThread();
+            var again = Fact.Encode(Parent,sample,Key,Token,now);
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - startBytes;
+            Test("encode_gate_bytes_" + allocated, allocated < 72000 && encoded.Json == again.Json
+                && Fact.Parse(again.Json,Key,Token,now).Json == encoded.Json);
+            var escaped = Parent.Replace("sim-sub12345-s2", "sim-s\\u0075b12345-\\u00732")
+                .Replace(":591}", ":591.0}").Replace(":641}", ":641.0}");
+            Test("encode_escapes", Fact.Encode(escaped,sample,Key,Token,now).Json == encoded.Json);
+            bool rejected = false;
+            try { Fact.Encode(escaped,sample,Key,"sim-sub12345-s2",now); }
+            catch (FormatException) { rejected = true; }
+            Test("encode_projected_secret", rejected);
             using (var d = Open())
             {
                 d.UpdateAuthority(Key,true,Url,Token);

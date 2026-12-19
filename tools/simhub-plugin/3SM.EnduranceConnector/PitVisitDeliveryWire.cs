@@ -86,9 +86,11 @@ namespace ThreeSM.EnduranceConnector
             Require(n >= 0 && n <= max && (places < 0 || Math.Round(n, places) == n));
             return n;
         }
-        private static void Shape(Map obj, string names)
+        private static readonly string[] VisitFields = Fields.Split(' ');
+        private static readonly string[] EdgeFields = { "capturedAt", "sessionTimeSeconds", "lapDistancePct", "onPitRoad" };
+
+        private static void Shape(Map obj, string[] keys)
         {
-            string[] keys = names.Split(' ');
             Require(obj.Count == keys.Length);
             foreach (var key in keys) Require(obj.ContainsKey(key));
         }
@@ -105,7 +107,7 @@ namespace ThreeSM.EnduranceConnector
         }
         private static DateTime Edge(Map edge, bool entering, out double time, out double pct)
         {
-            Shape(edge, "capturedAt sessionTimeSeconds lapDistancePct onPitRoad");
+            Shape(edge, EdgeFields);
             Require(Equals(edge["onPitRoad"], entering));
             time = Number(edge["sessionTimeSeconds"], 604800);
             pct = Number(edge["lapDistancePct"], 1, 5) % 1;
@@ -113,9 +115,15 @@ namespace ThreeSM.EnduranceConnector
         }
         internal static Visit Parse(string json, string scope, string secret)
         {
+            Map ignored;
+            return Parse(json, scope, secret, out ignored);
+        }
+
+        internal static Visit Parse(string json, string scope, string secret, out Map obj)
+        {
             Require(json.Length <= 4096 && Utf8.GetByteCount(json) <= 4096 && (secret == null || !json.Contains(secret)));
-            var obj = new Reader(json).Root();
-            Shape(obj, Fields);
+            obj = new Reader(json).Root();
+            Shape(obj, VisitFields);
             var v = new Visit { Json = json, Scope = scope, Uid = (string)obj["visitUid"], Epoch = (string)obj["policyUpdatedAt"], Version = Integer(obj["policyVersion"], 1, 2) };
             Require(Regex.IsMatch(v.Uid, @"\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z") && Equals(obj["revision"], 1));
             Require(Regex.IsMatch((string)obj["transportSessionId"], @"\Asimhub-[0-9a-f]{32}\z"));
@@ -186,8 +194,9 @@ namespace ThreeSM.EnduranceConnector
                 if (Literal("null")) return null;
                 var token = Numeric.Match(text, pos); Require(token.Success); pos += token.Length;
                 int integer;
-                if (int.TryParse(token.Value, NumberStyles.AllowLeadingSign, Inv, out integer)) return integer;
-                var number = double.Parse(token.Value, NumberStyles.Float, Inv);
+                var digits = token.Value;
+                if (int.TryParse(digits, NumberStyles.AllowLeadingSign, Inv, out integer)) return integer;
+                var number = double.Parse(digits, NumberStyles.Float, Inv);
                 Require(!double.IsInfinity(number)); return number;
             }
             private bool Literal(string s)
@@ -198,18 +207,25 @@ namespace ThreeSM.EnduranceConnector
             private string Quoted()
             {
                 Require(Take('"'));
-                var result = new StringBuilder();
+                var start = pos;
+                StringBuilder result = null;
                 while (pos < text.Length)
                 {
                     char c = text[pos++]; Require(c >= ' ');
-                    if (c == '"') { var value = result.ToString(); Utf8.GetByteCount(value); return value; }
+                    if (c == '"')
+                    {
+                        var value = result == null ? text.Substring(start, pos - start - 1) : result.ToString();
+                        Utf8.GetByteCount(value);
+                        return value;
+                    }
                     if (c == '\\')
                     {
+                        if (result == null) result = new StringBuilder().Append(text, start, pos - start - 1);
                         c = text[pos++];
                         if (c == 'u') { c = (char)int.Parse(text.Substring(pos, 4), NumberStyles.AllowHexSpecifier, Inv); pos += 4; }
                         else { int index = "\"\\/bfnrt".IndexOf(c); Require(index >= 0); c = "\"\\/\b\f\n\r\t"[index]; }
                     }
-                    result.Append(c);
+                    result?.Append(c);
                 }
                 throw new FormatException();
             }
