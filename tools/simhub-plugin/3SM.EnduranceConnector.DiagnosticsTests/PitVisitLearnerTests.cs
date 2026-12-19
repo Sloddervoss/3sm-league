@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using ThreeSM.EnduranceConnector;
 
 /// <summary>
@@ -304,7 +305,95 @@ internal static class PitVisitLearnerTests
                 c("pitvisit_delivery/" + problem, bodies.Count == 0 && invalid.PitVisits == null, "geen aannames over ontbrekend bewijs");
             }
         });
+        Try(c, "pitwait", () => VisitParts(c));
         return passed;
+    }
+
+    private static void VisitParts(Action<string, bool, string> check)
+    {
+        const string device = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", owner = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        const string key = device + "/" + owner + "/1", policy = "2026-10-30T00:00:00.123456Z";
+        var utc = new DateTime(2026, 10, 31, 10, 0, 0, DateTimeKind.Utc);
+        var bodies = new System.Collections.Generic.List<string>();
+        PitVisitEvidence Run(string mode, int wrap = 25)
+        {
+            bodies.Clear();
+            var learner = new PitVisitLearner();
+            var frame = V3PayloadFixtureTests.BuildRepresentativeFrame();
+            frame.TransportSessionId = "simhub-0123456789abcdef0123456789abcdef";
+            frame.Session = new V3Session { SessionType = "Race", SessionState = "racing", IsInCar = true, ObservedSessionId = "sim-sub12345-s2" };
+            bool rolling = mode.StartsWith("drive");
+            for (int i = 0; i <= 42; ++i)
+            {
+                bool pit = i >= 1 && i < 41;
+                bool still = mode == "frozen" || !rolling && i >= 10 && i < 20;
+                int Motion(int n) => n - (rolling ? 0 : Math.Clamp(n - 9, 0, 10));
+                double pos = (1.0005 + .001 * (Motion(i) - Motion(wrap))) % 1;
+                int lap = i < wrap || (i == wrap && mode != "sync" && mode != "frozen") || (i == wrap + 1 && mode == "late") ? 5 : 6;
+                if (i == wrap + 1 && mode == "jump") lap++;
+                if (i == wrap + 1 && mode == "swap") frame.Identity.CurrentDriverId = "new";
+                if (i == wrap + 1 && mode == "reverse") pos = .0001;
+                frame.Session.SessionTimeSeconds = 100 + i * .1 + (mode == "gap" && i > wrap ? .5 : 0);
+                if (mode == "drive-gap" && i >= 15) frame.Session.SessionTimeSeconds += .4;
+                frame.Track.OnPitRoad = pit;
+                var raw = new RawChannelReader(new { RawData = new { SessionData = new { DriverInfo = new { DriverCarIdx = 1 } }, Telemetry = new {
+                    PlayerCarIdx = 1, OnPitRoad = pit, IsOnTrackCar = true, IsOnTrack = true, LapDistPct = pos, LapCompleted = lap, PlayerCarTowTime = 0 } } }, null);
+                var tick = new PitVisitTick { Binding = key, Segment = "seg-0123456789ab", Version = "0.8.0.0", StartSequence = false,
+                    PolicyVersion = 1, PolicyTime = policy, Utc = utc.AddMilliseconds(i * 100),
+                    InPitStall = mode == "unknown" || mode == "drive-missing" && i == 16 ? null : mode == "drive-conflict" && i == 16 || still && i >= 14,
+                    FuelLitres = i == 1 ? 20 : i == 41 ? (mode == "missing" ? null : mode == "invalid" ? double.NaN : rolling ? 20 : 24) : 33 };
+                if (mode == "no-entry" && i == 1) tick.FuelLitres = null;
+                if (mode == "drive-gain" && i == 41) tick.FuelLitres = 30;
+                if (mode == "epoch" && i == wrap + 1) tick.AuthorityEpoch++;
+                var json = learner.ObserveTick(frame.TransportSessionId, frame.Identity, frame.Session, raw, still ? 0 : 50, true, 32, 0, null, "A", tick);
+                if (json != null) bodies.Add(json);
+                if (i == wrap && mode != "sync" && (learner.Visits != 0 || bodies.Count != 0)) throw new Exception("premature visit");
+            }
+            var result = learner.AttachPending(frame);
+            if (learner.AttachPending(frame) != null || frame.PitVisits != null || learner.Visits != bodies.Count) throw new Exception("duplicate route");
+            return result;
+        }
+        var stop = Run("sync");
+        check("pitwait/parts", stop?.LaneSeconds == 4 && stop.StandingSeconds == 1 && stop.WaitingSeconds == .4 && stop.StallStandingSeconds == .5
+            && stop.UnknownStandingSeconds == .1 && stop.FuelDeltaLitres == 4 && stop.DriveThrough == false && stop.StretchSeconds == null, "overgang onbekend; netto peilverschil");
+        foreach (var mode in new[] { "missing", "invalid" })
+        {
+            stop = Run(mode);
+            check("pitwait/" + mode, stop?.LaneSeconds == 4 && stop.FuelDeltaLitres == null && stop.FuelAfterLitres == null, "geen laatste peil hergebruiken");
+        }
+        check("pitwait/drive", Run("drive") is { DriveThrough: true, FuelDeltaLitres: 0, StandingSeconds: 0 }, "doorrit met dekking");
+        check("pitwait/no-entry", Run("no-entry") is { FuelBeforeLitres: null, FuelAfterLitres: 24, FuelDeltaLitres: null }, "geen startpeil");
+        check("pitwait/unknown", Run("unknown") is { UnknownStandingSeconds: 1, StallStandingSeconds: 0, WaitingSeconds: 0 }, "geen vakbewijs");
+        check("pitwait/drive-gap", Run("drive-gap") is { DriveThrough: null, LaneSeconds: 4.4 }, "geen doorrit bij meetgat");
+        check("pitwait/drive-gain", Run("drive-gain") is { DriveThrough: null, FuelDeltaLitres: 10 }, "peilstijging strijdig met doorrit");
+        foreach (var mode in new[] { "drive-missing", "drive-conflict" })
+            check("pitwait/" + mode, Run(mode) is { DriveThrough: null, LaneSeconds: 4 }, "geen doorritclaim");
+        foreach (var mode in new[] { "late", "gap", "jump", "swap", "reverse", "epoch", "frozen" })
+            check("pitwait/" + mode, Run(mode) == null && bodies.Count == 0, "geen bewijs bij twijfel");
+        foreach (int wrap in new[] { 1, 25, 41 })
+        {
+            stop = Run("delay", wrap);
+            var body = MeasurementJson.Deserialize<PitVisitBody>(bodies.Single());
+            check("pitwait/edge-" + wrap, stop?.VisitUid == body.visitUid && Guid.Parse(body.visitUid).ToString("D")[14] == '4'
+                && body.entry.capturedAt == "2026-10-31T10:00:00.100000Z" && body.exit.capturedAt == "2026-10-31T10:00:04.100000Z"
+                && body.entry.sessionTimeSeconds == 100.1 && body.exit.sessionTimeSeconds == 104.1 && stop.FuelDeltaLitres == 4
+                && body.laneSeconds == 4 && MeasurementJson.DeserializeDictionary(bodies[0]).Count == 24, "oorspronkelijke flank, geen wirewijziging");
+        }
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var grant = System.Text.Json.JsonSerializer.Serialize(new { accepted = true, observation = new { enabled = true, available = true, mode = "on",
+            policy = new { captureAllowed = true, policyVersion = 1 }, identity = new { deviceId = device, ownerUserId = owner }, pitVisitsV1 = new { policyUpdatedAt = policy } } });
+        var token = Guid.NewGuid().ToString("N");
+        try
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                using var journal = new PitVisitDelivery(dir, new System.Net.Http.HttpClientHandler(), () => 0, () => utc.AddMinutes(1));
+                journal.UpdateAuthority(key, true, "https://relay.invalid/functions/v1/simhub-ingest-v3", token);
+                journal.ObserveResponse(key, grant);
+                check("pitwait/journal-" + i, journal.Pending == i && journal.Enqueue(key, bodies[0]) && journal.Pending == 1, "één UID na heropenen");
+            }
+        }
+        finally { if (System.IO.Directory.Exists(dir)) System.IO.Directory.Delete(dir, true); }
     }
 
     internal static TelemetryEnvelopeV3 Replay(string fault = "", Action<string> deliver = null, Action<PitVisitEvidence> observeStop = null,
