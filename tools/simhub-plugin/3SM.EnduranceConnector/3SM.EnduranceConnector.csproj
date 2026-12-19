@@ -93,6 +93,7 @@
     <Compile Include="PitServiceTracker.cs" />
     <Compile Include="PitVisitLearner.cs" />
     <Compile Include="PitGateTracker.cs" />
+    <Compile Include="PitFactWire.cs" />
     <Compile Include="PitVisitDelivery.cs" />
     <Compile Include="PitVisitDeliveryWire.cs" />
     <Compile Include="SectorProgressMonitor.cs" />

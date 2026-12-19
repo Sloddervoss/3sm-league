@@ -34,9 +34,11 @@ namespace ThreeSM.EnduranceConnector
         private CancellationTokenSource active;
         private Task work = Task.CompletedTask;
         // A handler may outlive Dispose and the journal lease. Reserve only the
-        // UID across instances, never a journal, credential or grant. At most
+        // UID (UID/kind for facts) across instances, never a journal, credential or grant. At most
         // one journal's worth of outstanding sends, even across repeated opens.
-        private static readonly HashSet<string> outstanding = new HashSet<string>();
+        private static readonly HashSet<string> visitsInFlight = new HashSet<string>(), factsInFlight = new HashSet<string>();
+        private readonly HashSet<string> outstanding;
+        private readonly bool facts;
         private Version grantedConnector;
         internal long GrantGeneration { get { lock (gate) return fence; } }
         private readonly int deadlineMs;
@@ -47,13 +49,22 @@ namespace ThreeSM.EnduranceConnector
         internal int PolicyVersion { get { lock (gate) return Ready() ? version : 0; } }
 
         internal PitVisitDelivery(string directory) : this(directory, null, Clock(), () => DateTime.UtcNow) { }
+        internal static PitVisitDelivery OpenFacts(string directory, HttpMessageHandler handler = null,
+            Func<long> milliseconds = null, Func<DateTime> utcNow = null, int deadline = 8000)
+        {
+            return new PitVisitDelivery(directory, handler, milliseconds ?? Clock(), utcNow ?? (() => DateTime.UtcNow), deadline, true);
+        }
         private static Func<long> Clock()
         {
             var timer = Stopwatch.StartNew();
             return () => timer.ElapsedMilliseconds;
         }
         internal PitVisitDelivery(string directory, HttpMessageHandler handler, Func<long> milliseconds, Func<DateTime> utcNow, int deadline = 8000)
+            : this(directory, handler, milliseconds, utcNow, deadline, false) { }
+        private PitVisitDelivery(string directory, HttpMessageHandler handler, Func<long> milliseconds, Func<DateTime> utcNow, int deadline, bool facts)
         {
+            this.facts = facts;
+            outstanding = facts ? factsInFlight : visitsInFlight;
             millis = milliseconds; utc = utcNow; deadlineMs = deadline;
             client = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }, handler == null)
             {
@@ -62,7 +73,7 @@ namespace ThreeSM.EnduranceConnector
             try
             {
                 if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathRooted(directory)) throw new IOException();
-                file = Path.Combine(directory, "pit-visits-v1.bin");
+                file = Path.Combine(directory, facts ? "pit-facts-v1.bin" : "pit-visits-v1.bin");
                 Directory.CreateDirectory(directory);
                 lease = new FileStream(file + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                 File.Delete(file + ".tmp");
@@ -87,14 +98,14 @@ namespace ThreeSM.EnduranceConnector
             fence++; version = 0; epoch = null; grantedConnector = null;
             if (active != null) active.CancelAfter(0);
         }
-        private static Uri Target(string url)
+        private Uri Target(string url)
         {
             Uri source;
             if (url == null || url.Length > 512 || !Uri.TryCreate(url, UriKind.Absolute, out source)
                 || source.Scheme != Uri.UriSchemeHttps || source.UserInfo.Length != 0 || source.Host.Length == 0
                 || source.AbsolutePath != "/functions/v1/simhub-ingest-v3" || source.Query.Length != 0 || source.Fragment.Length != 0
                 || !source.IsWellFormedOriginalString()) return null;
-            return new Uri(source, "/functions/v1/simhub-pit-visits-v1");
+            return new Uri(source, facts ? "/functions/v1/simhub-pit-facts-v1" : "/functions/v1/simhub-pit-visits-v1");
         }
         internal void UpdateAuthority(string bindingKey, bool allowed, string ingestUrl, string bearerToken)
         {
@@ -136,9 +147,13 @@ namespace ThreeSM.EnduranceConnector
                 if (disposed || binding == null || bindingKey != binding) return;
                 using (var permission = CheckMarker()) if (permission == null) return;
                 // Compare and install under the same lock as HTTP revocation.
-                if (generation.HasValue && generation.Value != fence) return;
+                if ((facts && !generation.HasValue) || (generation.HasValue && generation.Value != fence)) return;
                 string updated = null; int policy = 0; bool denied = false;
-                try { policy = Wire.Capability(bindingKey, responseJson, out updated, out denied); }
+                try
+                {
+                    policy = Wire.Capability(bindingKey, responseJson, out updated, out denied);
+                    if (facts && policy != 0 && !PitFactWire.Granted(responseJson, updated)) policy = 0;
+                }
                 catch (Exception) { policy = 0; }
                 if (!Ready() || policy == 0 || policy != version || updated != epoch) Revoke();
                 if (denied) Purge();
@@ -157,17 +172,29 @@ namespace ThreeSM.EnduranceConnector
         }
         internal bool Enqueue(string bindingKey, string bodyJson)
         {
+            return !facts && Admit(bindingKey, bodyJson, null, null);
+        }
+        internal bool EnqueueFact(string bindingKey, long captureGeneration, string parentJson, PitFactWire.Payload payload)
+        {
+            return facts && Admit(bindingKey, parentJson, captureGeneration, payload);
+        }
+        private bool Admit(string bindingKey, string bodyJson, long? generation, PitFactWire.Payload payload)
+        {
             lock (gate)
             {
                 if (!Ready() || fault || binding != bindingKey) return false;
                 Visit visit;
-                try { visit = Wire.Parse(bodyJson, scope, token); }
+                if (facts && generation != fence) return false;
+                try
+                {
+                    visit = facts ? PitFactWire.Encode(bodyJson, payload, scope, token, utc()) : Wire.Parse(bodyJson, scope, token);
+                }
                 catch (Exception) { return false; }
                 if (!Matches(visit) || Expired(visit)) return false;
                 var prior = rows.Find(v => v.Uid == visit.Uid);
                 if (prior != null)
                     using (var permission = CheckMarker())
-                        return permission != null && !prior.Blocked && prior.Json == bodyJson;
+                        return permission != null && !prior.Blocked && prior.Json == visit.Json && Ready();
                 if (rows.Count >= Capacity) Prune(v => v.Blocked);
                 if (fault || rows.Count >= Capacity || !Ready()) return false;
                 rows.Add(visit);
@@ -237,7 +264,7 @@ namespace ThreeSM.EnduranceConnector
                     if (await Task.WhenAny(pending, Task.Delay(deadlineMs)).ConfigureAwait(false) != pending)
                     {
                         reserved = false; // Transfer exclusive release to the drain.
-                        _ = Drain(pending, row.Uid);
+                        _ = Drain(pending, row.Uid, outstanding);
                         lock (gate) if (Current(row, ticket)) Complete(row, 0, false);
                         return;
                     }
@@ -247,7 +274,8 @@ namespace ThreeSM.EnduranceConnector
                         if (status == 200 || status == 403 || status == 426)
                         {
                             var data = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                            if (status == 200) ack = data.Length <= 4096 && Wire.Ack(Wire.Utf8.GetString(data), row.Uid);
+                            if (status == 200) ack = data.Length <= 4096 && (facts
+                                ? PitFactWire.Ack(Wire.Utf8.GetString(data), row.Uid) : Wire.Ack(Wire.Utf8.GetString(data), row.Uid));
                             else if (status == 403) denied = data.Length <= 4096 && Wire.Error(Wire.Utf8.GetString(data), "policy_denied");
                             else upgrade = data.Length <= 4096 && Wire.Error(Wire.Utf8.GetString(data), "connector_update_required");
                         }
@@ -280,7 +308,7 @@ namespace ThreeSM.EnduranceConnector
                 }
             }
         }
-        private static async Task Drain(Task<HttpResponseMessage> pending, string uid)
+        private static async Task Drain(Task<HttpResponseMessage> pending, string uid, HashSet<string> outstanding)
         {
             try { (await pending.ConfigureAwait(false)).Dispose(); }
             catch (Exception) { }
@@ -344,7 +372,8 @@ namespace ThreeSM.EnduranceConnector
                 for (int i = 0; i < count; i++)
                 {
                     var savedScope = reader.ReadString();
-                    var visit = Wire.Parse(reader.ReadString(), savedScope, null);
+                    var json = reader.ReadString();
+                    var visit = facts ? PitFactWire.Parse(json, savedScope, null, utc()) : Wire.Parse(json, savedScope, null);
                     visit.Blocked = reader.ReadBoolean();
                     if (rows.Any(r => r.Uid == visit.Uid)) throw new InvalidDataException();
                     rows.Add(visit);
