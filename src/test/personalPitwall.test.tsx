@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   copyText: vi.fn(async () => true),
   shareWithOs: vi.fn(async (): Promise<"shared" | "unsupported" | "cancelled"> => "shared"),
   sandboxRpc: vi.fn(),
+  updates: vi.fn(),
 }));
 
 vi.mock("@/contexts/AuthContext", () => ({
@@ -31,7 +32,8 @@ vi.mock("@/contexts/AuthContext", () => ({
 vi.mock("@/components/Navbar", () => ({ default: () => <nav data-testid="navbar" /> }));
 vi.mock("@/components/Footer", () => ({ default: () => <footer data-testid="footer" /> }));
 vi.mock("@/integrations/supabase/client", () => ({
-  supabase: { rpc: h.sandboxRpc },
+  supabase: { rpc: (name: string, ...args: unknown[]) => name === "get_simhub_update_status"
+    ? h.updates() : h.sandboxRpc(name, ...args) },
 }));
 vi.mock("@/features/endurance/pitwall/useTyreModel", () => ({
   useTyreModel: () => ({
@@ -235,7 +237,12 @@ const renderPage = (node: React.ReactNode) => {
   return render(<QueryClientProvider client={client}><MemoryRouter>{node}</MemoryRouter></QueryClientProvider>);
 };
 
+const status = (device_id: string, required = false) => ({
+  device_id, installed: "0.4.2.1", minimum: required ? "0.4.2.2" : null, recommended: null, required, available: false,
+});
+
 beforeEach(() => {
+  h.updates.mockReset().mockImplementation(async () => ({ data: h.devices.map(d => status(String(d.id))) }));
   h.devices = [device()];
   h.detail = detailFor("dev-1", "Mijn PC");
   h.createPersonalShare.mockReset();
@@ -258,6 +265,30 @@ afterEach(() => {
 });
 
 describe("personal Pitwall owner", () => {
+  it("removes cached advice on hold while keeping revocation available", async () => {
+    h.devices = [device({ share_active: true })];
+    const client = new QueryClient();
+    const view = render(<QueryClientProvider client={client}><MemoryRouter><PersonalPitwallPage /></MemoryRouter></QueryClientProvider>);
+    const band = () => view.container.querySelector("[data-pitwall-decision-band]");
+    await waitFor(() => expect(band()).not.toBeNull());
+    h.updates.mockResolvedValue({ data: [status("dev-1", true)] });
+    await client.invalidateQueries({ queryKey: ["simhub", "updates"] });
+    await waitFor(() => expect(band()).toBeNull());
+    expect(screen.getByText(/Minimum: 0.4.2.2/)).toBeVisible();
+    expect(screen.getByRole("button", { name: /Delen stoppen/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Nieuwe link/ })).toBeDisabled();
+    expect(screen.getByText(/0 live/i)).toBeVisible();
+  });
+
+  it("does not present a missing status as LIVE or a mandatory update", async () => {
+    h.updates.mockResolvedValue({ data: [] });
+    renderPage(<PersonalPitwallPage />);
+    expect(await screen.findByText("Versiestatus onbekend")).toBeVisible();
+    expect(screen.getByText(/0 live/i)).toBeVisible();
+    expect(screen.queryByText(/Update verplicht/)).toBeNull();
+    expect(h.sandboxRpc.mock.calls.some(([name]) => name === "pitwall_sandbox_v1")).toBe(false);
+  });
+
   it("beheert pitstopdelen zonder connector en schrijft nooit vanuit een onbekende voorkeur", async () => {
     h.devices = [];
     let readable = false;
