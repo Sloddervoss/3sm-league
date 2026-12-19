@@ -1,7 +1,7 @@
 """From repo root: PGBIN=/absolute/postgres/bin python3 supabase/tests/linechain/run.py.
 Linux, libseccomp, cached Deno dependencies, .NET 8 SDK. Never uses an existing cluster.
 Default: one lap per POST, draining between frames. --batch exercises the normal
-three-lap limit with the same assertions; lease order can expose lost shadow rows.
+three-lap limit, all Race claim permutations, split leases and delayed materialization.
 """
 import ctypes as c
 import errno
@@ -106,17 +106,21 @@ def main(tmp):
              '-p:NuGetAudit=false', '--artifacts-path', tmp/'build')
         dll, = (tmp/'build/bin').glob('*/release/' + PROJECT.name + '.dll')
         batch = '1' if '--batch' in sys.argv else '0'
-        for mode in ('race', 'dry', 'practice', 'swap'):
-            name = 'linechain_' + mode
+        cases = [(mode, batch, '') for mode in ('race', 'dry', 'practice', 'swap')]
+        if batch == '1':
+            cases.extend(('race', '1', order) for order in ('432', '423', '243', '234', '324', '342'))
+            cases.extend(('race', '0', kind) for kind in ('backlog', 'mixed', 'late'))
+        for mode, batch, scenario in cases:
+            name = 'linechain_' + mode + scenario
             call(BIN/'createdb', '-T', DB, name)
-            fixtures = tmp/mode
+            fixtures = tmp/name
             result = call('dotnet', dll, '--only-normal-observation', stdout=sp.PIPE,
                           env=dict(os.environ, LINE_V1_FIXTURES=str(fixtures), LINE_V1_CHAIN=mode,
                                    LINE_V1_BATCH=batch))
             print(mode, result.stdout.splitlines()[-1], flush=True)
             call('deno', 'run', '--cached-only', '--deny-net', '--no-lock', '--allow-env', '--allow-read',
                  '--allow-run=' + str(BIN/'psql') + ',deno', TESTS/'linechain/edge.ts', fixtures, mode, batch,
-                 env=dict(os.environ, PGDATABASE=name))
+                 scenario, env=dict(os.environ, PGDATABASE=name))
     finally:
         call(*ctl, '-m', 'fast', 'stop')
 

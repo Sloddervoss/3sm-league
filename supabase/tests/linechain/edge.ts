@@ -1,12 +1,16 @@
 // Executed by run.py. Replace Deno's listener and SDK fetch only, not the handler or serializer.
 import assert from "node:assert/strict";
-const [dir, mode, batch] = Deno.args;
+const [dir, mode, batch, scenario = ""] = Deno.args;
+const backlog = scenario === "backlog", late = scenario === "late";
+const mixed = scenario === "mixed";
+const delayed = late || mixed;
 const psql = Deno.env.get("PSQL_BIN")!;
 const decoder = new TextDecoder();
 const db = Deno.env.get("PGDATABASE");
 assert(
   ["race", "practice", "dry", "swap"].includes(mode) &&
-    db === `linechain_${mode}`,
+    /^(?:[234]{3}|backlog|mixed|late)?$/.test(scenario) &&
+    db === `linechain_${mode}${scenario}`,
 );
 assert(Deno.env.get("PGHOST")?.startsWith("/"));
 function query(statement: string, service = false) {
@@ -187,7 +191,31 @@ for (const file of files) {
     ),
     1,
   );
-  assert.equal(once().materialized, 1);
+  if ((backlog || delayed) && count > 1) {
+    if (delayed && count === 2) {
+      assert.equal(
+        query(`with held as (update pitwall_learning.jobs
+        set next_attempt_at=now()+interval '1 hour' where status='pending'
+        returning id) select count(*) from held`),
+        1,
+      );
+    }
+    if (count < 4) continue;
+    assert.equal(once().materialized, delayed ? 2 : 3);
+  } else assert.equal(once().materialized, 1);
+  if (scenario && count === 4) {
+    const order = delayed ? "43" : backlog ? "432" : scenario;
+    // Schedule real jobs, not sorted worker responses. Split the backlog so
+    // only lap 4 is leased and confirmed in the first validation cycle.
+    const pending = query(`with scheduled as (update pitwall_learning.jobs j
+      set next_attempt_at=case when ${backlog} and c.lap<>4 then now()+interval '1 hour'
+        else now()-interval '10 seconds'+strpos('${order}',c.lap::text)*interval '1 second' end
+      from pitwall_learning.line_current c where c.revision=j.source_revision_id
+      and j.status='pending' returning c.lap,j.next_attempt_at)
+      select json_agg(lap order by next_attempt_at,lap desc) from scheduled`);
+    assert.equal(pending.join(""), order);
+    console.log("scheduled", scenario, pending);
+  }
   if (batch === "1") {
     console.log(
       "pending by claim key",
@@ -196,7 +224,36 @@ for (const file of files) {
       join simhub_lap_summaries l on l.summary_uid=r.source_uid where j.status<>'done'`),
     );
   }
-  assert.equal(once().jobs, frame.lapSummaries.length);
+  if ((backlog || delayed) && count === 4) {
+    if (mixed) {
+      // Same claim, but materialization sorts after both validations.
+      assert.equal(
+        query(
+          `with released as (update pitwall_learning.jobs set next_attempt_at=now()
+        where status='pending' and kind='materialize_capture_batch' returning id) select count(*) from released`,
+        ),
+        1,
+      );
+    }
+    const first = once();
+    assert.equal(first.jobs, mixed ? 3 : late ? 2 : 1);
+    assert.equal(first.materialized, mixed ? 1 : 0);
+    const readSeal = () =>
+      query(`select jsonb_build_array(sealed_at,confirmed_at,frozen,pace,pins)
+      from pitwall_learning.line_shadow where lap=4`);
+    const seal = readSeal();
+    assert(seal[0] && seal[1]);
+    assert.equal(
+      query(
+        `with released as (update pitwall_learning.jobs set next_attempt_at=now()
+      where status='pending' returning id) select count(*) from released`,
+      ),
+      delayed ? 1 : 2,
+    );
+    if (late) assert.equal(once().materialized, 1);
+    assert.equal(once().jobs, delayed ? 1 : 2);
+    assert.deepEqual(readSeal(), seal);
+  } else assert.equal(once().jobs, frame.lapSummaries.length);
   assert.equal(
     query(
       `select count(*) from pitwall_learning.source_revisions r join simhub_lap_summaries l on l.summary_uid=r.source_uid and r.content_hash=l.content_hash and r.record_revision=l.record_revision where r.payload->'observation'=jsonb_strip_nulls(l.observation)`,
@@ -233,6 +290,11 @@ assert.deepEqual(
 );
 for (const row of rows) {
   assert(row.sealed_at && !row.closed_at && !row.attempt);
+  assert.equal(row.fact.sessionStartedAt, rows[0].fact.startedAt);
+  if ((batch === "1" || backlog || delayed) && row.lap < 4) {
+    assert.equal(row.frozen, null);
+    assert.equal(row.confirmed_at, null);
+  }
   const line = expected.get(row.lap)!;
   for (const [key, value] of Object.entries(line)) {
     assert.deepEqual(row.fact[key], value);
@@ -251,7 +313,8 @@ for (const row of rows) {
 }
 const last = rows.at(-1);
 assert(last.confirmed_at);
-if (mode !== "swap") {
+if (late) assert.equal(last.pace, null);
+else if (mode !== "swap") {
   assert.equal(last.pace.seconds, 90);
   assert.equal(last.pace.targetLap, 6);
   assert.deepEqual(
@@ -259,7 +322,7 @@ if (mode !== "swap") {
     rows.map((r: { revision: string }) => r.revision),
   );
 }
-if (mode === "race") {
+if (mode === "race" && !late) {
   assert.equal(last.frozen.reason, "no-fit");
   assert.equal(last.frozen.features.baseline, 3);
   assert.deepEqual(last.frozen.features.forecast.baselineSamples, [3, 3, 3]);

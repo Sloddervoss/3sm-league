@@ -157,25 +157,44 @@ BEGIN
  PERFORM 1 FROM source_revisions r JOIN account_policy a ON a.owner_user_id=r.owner_user_id
   JOIN public.simhub_devices d ON d.id::text=r.device_id WHERE r.id=rid FOR SHARE OF a,d;
  SELECT * INTO v FROM line_current WHERE revision=rid;
- IF NOT FOUND OR v.ended NOT BETWEEN clock_timestamp()-interval '5 minutes' AND clock_timestamp() THEN RETURN deny; END IF;
+ IF NOT FOUND OR v.ended>clock_timestamp() THEN RETURN deny; END IF;
  SELECT min((fact->>'sessionStartedAt')::bigint) INTO origin FROM line_shadow WHERE device=v.device AND session_key=v.session_key;
- origin:=coalesce(origin,(v.base->>'startedAt')::bigint);
- IF origin>(v.base->>'startedAt')::bigint OR EXISTS(SELECT FROM line_shadow WHERE device=v.device AND session_key=v.session_key
+ IF EXISTS(SELECT FROM line_shadow WHERE device=v.device AND session_key=v.session_key
      AND (closed_at IS NOT NULL OR observed<>v.observed OR fact->>'sessionType'<>v.base->>'sessionType')) THEN RETURN deny; END IF;
  at_ms:=ceil(extract(epoch FROM clock_timestamp())*1000);
  f.revision:=rid; f.device:=v.device; f.owner_id:=v.owner_id; f.transport:=v.transport; f.observed:=v.observed; f.started:=v.started;
- f.fact:=v.base||jsonb_build_object('knownAt',at_ms,'sessionStartedAt',origin,'context',v.context_key,'session',v.session_key);
+ f.fact:=v.base;
  IF line_frame(f) IS NULL THEN RETURN deny; END IF;
  -- An exact newer revision can arrive before maintenance removes its
  -- superseded predecessor. Never replace a still-current or sealed forecast.
- DELETE FROM line_shadow old WHERE old.context_key=v.context_key AND old.session_key=v.session_key AND old.lap=v.lap
+ DELETE FROM line_shadow old WHERE old.context_key=v.context_key AND old.session_key=v.session_key AND old.lap BETWEEN v.lap-19 AND v.lap
   AND old.revision<>rid AND NOT EXISTS(SELECT FROM line_current c WHERE c.revision=old.revision);
+ -- Stage facts, not decisions. A claim can start with the newest lap and
+ -- earlier validation jobs may be in a different lease. Match all frame
+ -- keys and both time bounds; only this lease may seal its own revision.
+ WITH available AS MATERIALIZED (
+   SELECT c.*,least(origin,min((c.base->>'startedAt')::bigint) OVER ()) AS first_ms
+   FROM line_current c JOIN jobs j ON j.source_revision_id=c.revision
+   WHERE j.kind='source_validate' AND j.status IN ('pending','leased')
+     AND c.device=v.device AND c.context_key=v.context_key AND c.session_key=v.session_key
+     AND c.observed=v.observed AND c.transport=v.transport AND c.lap<=v.lap
+     AND c.started<=v.started AND c.ended<=v.ended
+ )
  INSERT INTO line_shadow(revision,owner_id,device,context_key,session_key,lap,observed,transport,started,fact)
- VALUES(rid,v.owner_id,v.device,v.context_key,v.session_key,v.lap,v.observed,v.transport,v.started,f.fact) ON CONFLICT DO NOTHING;
+ SELECT revision,owner_id,device,context_key,session_key,lap,observed,transport,started,
+   base||jsonb_build_object('knownAt',at_ms,'sessionStartedAt',first_ms,'context',context_key,'session',session_key)
+ FROM available WHERE lap>v.lap-20 ORDER BY lap ON CONFLICT DO NOTHING;
  IF NOT EXISTS(SELECT FROM line_shadow WHERE revision=rid AND sealed_at IS NULL) THEN RETURN deny; END IF;
+ -- A genuinely late materialization can move the observed start earlier.
+ -- Never rewrite frozen forecasts, their timestamps, pace or input pins.
+ SELECT min((fact->>'sessionStartedAt')::bigint) INTO origin FROM line_shadow WHERE device=v.device AND session_key=v.session_key;
+ UPDATE line_shadow SET fact=jsonb_set(fact,'{sessionStartedAt}',to_jsonb(origin))
+ WHERE device=v.device AND session_key=v.session_key AND (fact->>'sessionStartedAt')::bigint>origin;
  WITH live AS MATERIALIZED (
    SELECT s.* FROM line_shadow s JOIN line_current c ON c.revision=s.revision AND c.context_key=s.context_key
-   WHERE s.context_key=v.context_key AND (s.revision=rid OR s.sealed_at IS NOT NULL)
+   WHERE s.context_key=v.context_key AND (s.sealed_at IS NOT NULL OR
+     (s.session_key=v.session_key AND s.observed=v.observed AND s.transport=v.transport
+      AND s.lap BETWEEN v.lap-19 AND v.lap AND s.started<=v.started AND c.ended<=v.ended))
    ORDER BY s.started DESC,s.revision LIMIT 2501
  ), ids AS (SELECT array_agg(revision) active FROM live)
  SELECT jsonb_agg(fact || jsonb_strip_nulls(jsonb_build_object(
@@ -232,7 +251,11 @@ BEGIN
   END IF;
  END IF;
  -- A stale/batched job can label an existing issue, never issue retrospectively.
- IF frame#>'{timing,completedLaps}' IS DISTINCT FROM to_jsonb(f.lap) OR EXISTS(SELECT FROM line_shadow
+ IF frame#>'{timing,completedLaps}' IS DISTINCT FROM to_jsonb(f.lap)
+    OR (f.fact->>'endedAt')::bigint < extract(epoch FROM clock_timestamp()-interval '5 minutes')*1000
+    OR EXISTS(SELECT FROM public.simhub_lap_summaries l WHERE l.device_id=f.device::text
+      AND l.observed_session_id=f.observed AND l.lap_number>f.lap)
+    OR EXISTS(SELECT FROM line_shadow
     WHERE device=f.device AND session_key=f.session_key AND lap>f.lap) THEN model:=NULL; pace_data:=NULL; fc:=NULL; END IF;
  IF f.fact->>'sessionType'<>'Race' OR frame#>>'{session,sessionState}' IS DISTINCT FROM 'racing' OR NOT (f.fact ? 'startMl') THEN
   model:=NULL; fc:=NULL;

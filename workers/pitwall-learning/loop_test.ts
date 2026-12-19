@@ -63,3 +63,16 @@ Deno.test("line refusals terminate before old qualification", async () => {
   }});
   if (seen.join() !== "claim_jobs,line_source,finish_job") throw new Error(seen.join());
 });
+
+Deno.test("a mixed claim materializes all captures before reading the line window", async () => {
+  const calls: string[] = [];
+  const jobs = ["source_validate", "materialize_capture_batch", "materialize_capture_batch"]
+    .map((kind, job_id) => ({ kind, job_id }));
+  const result = await runFuelCycle({ call<T>(key: string) {
+    calls.push(key);
+    return Promise.resolve((key === "claim_jobs" ? jobs : key === "line_source" ? { blocked: true } : { ok: true }) as T);
+  } });
+  if (result.retries || calls.join() !== "claim_jobs,materialize_capture_batch,materialize_capture_batch,line_source,finish_job") {
+    throw new Error(`unexpected calls: ${calls}`);
+  }
+});
