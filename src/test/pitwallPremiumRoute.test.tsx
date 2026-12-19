@@ -289,20 +289,42 @@ describe("pitwall-test premium — alleen op de testroute, klassiek blijft klass
     const root = premiumShell(view)!;
     const key = ["pitwall-test", "device", "device-1", "user-1"];
     const detail = details["device-1"];
-    const frame = (iso: string) => client.setQueryData(key, {
-      ...detail, telemetry: { ...detail.telemetry, received_at: iso, captured_at: iso, v3_normalized: { ...v3, capturedAt: iso } },
+    const frame = (iso: string, fuelLitres: number) => client.setQueryData(key, {
+      ...detail, telemetry: { ...detail.telemetry, received_at: iso, captured_at: iso,
+        v3_normalized: { ...v3, capturedAt: iso, fuel: { fuelLitres, fuelPerLapLitres: 3, fuelCapacityLitres: 100 } } },
     });
-    frame(new Date(Date.now() - 20_000).toISOString());
+    const call = () => root.querySelector('[data-pitwall-decision-band]');
+    frame(new Date().toISOString(), 50);
+    await waitFor(() => expect(call()).toHaveTextContent(/PIT OVER \d+ RONDES/));
+    expect(call()).toBeVisible();
+    const kpi = root.querySelector<HTMLElement>('.ptp-kpi')!;
+    expect(kpi).toHaveTextContent('1:42.400');
+    expect(kpi.nextElementSibling).toBe(call());
+    const summary = call()!.querySelector('summary')!;
+    expect(summary).toHaveTextContent('Details');
+    expect(summary.parentElement).not.toHaveAttribute('open');
+    fireEvent.click(summary);
+    expect(summary.parentElement).toHaveAttribute('open');
+    expect(call()!.querySelector('.pitwall-call-context')).toBeVisible();
+    frame(new Date(Date.now() - 20_000).toISOString(), 50);
     await waitFor(() => expect(root.querySelector('[data-pitwall-connection="stale"]')).not.toBeNull());
     expect(root.querySelector('.ptp-pit-benchmark [role="status"]')).toHaveTextContent(/meting|telemetrie/);
-    expect(root.querySelector('[data-pitwall-call="NO_ADVICE"]')).not.toBeNull();
-    expect(root.querySelector('.ptp-kpi')).not.toHaveTextContent('1:42.400');
-    const band = root.querySelector<HTMLElement>('[data-pitwall-decision-band]')!;
-    expect(band.style.getPropertyValue("--ptp-live-height")).toBe("123px");
+    expect(call()).toBeNull();
+    expect(summary).not.toBeInTheDocument();
+    expect(kpi.nextElementSibling).toBe(root.querySelector('.ptp-pit-benchmark'));
+    expect(root).not.toHaveTextContent(/PIT OVER|GEEN ADVIES|Bijtanken/);
+    expect(root.querySelector('.ptp-kpi')).toBe(kpi);
+    expect(kpi).not.toHaveTextContent('1:42.400');
+    expect(kpi.style.getPropertyValue("--ptp-live-height")).toBe("123px");
     fireEvent.resize(window);
-    expect(band.style.getPropertyValue("--ptp-live-height")).toBe("");
-    frame(new Date().toISOString());
-    await waitFor(() => expect(root.querySelector('.ptp-kpi')).toHaveTextContent('1:42.400'));
+    expect(kpi.style.getPropertyValue("--ptp-live-height")).toBe("");
+    frame(new Date().toISOString(), 3);
+    await waitFor(() => expect(call()).toHaveTextContent('PIT DEZE RONDE'));
+    expect(call()).toBeVisible();
+    expect(call()!.querySelector('details')).not.toHaveAttribute('open');
+    expect(root.querySelector('.ptp-kpi')).toBe(kpi);
+    expect(kpi).toHaveTextContent('1:42.400');
+    expect(kpi.nextElementSibling).toBe(call());
     expect(root.querySelector('.ptp-pit-benchmark [role="status"]')).toBeNull();
   });
 
