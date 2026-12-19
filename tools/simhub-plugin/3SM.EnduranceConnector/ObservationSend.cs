@@ -1431,7 +1431,7 @@ namespace ThreeSM.EnduranceConnector
                 || outcome.Completion == TransportCompletion.TimedOut)
             {
                 var defer = DeferOffered(envelope, nowUtc);
-                _bindingFence.TryExecuteIfCurrent(envelope.Binding, () => MarkLegacyFailed(plan, nowUtc));
+                _legacy.TryApplyFeedback(_bindingFence, envelope.Binding, () => MarkLegacyFailed(plan, nowUtc));
                 var result = new ObservationSendAttemptResult(
                     outcome.Completion == TransportCompletion.Canceled
                         ? ObservationSendStatus.Canceled : ObservationSendStatus.TimedOut,
@@ -1450,7 +1450,7 @@ namespace ThreeSM.EnduranceConnector
             if (outcome.Completion == TransportCompletion.Failed)
             {
                 var defer = DeferOffered(envelope, nowUtc);
-                _bindingFence.TryExecuteIfCurrent(envelope.Binding, () => MarkLegacyFailed(plan, nowUtc));
+                _legacy.TryApplyFeedback(_bindingFence, envelope.Binding, () => MarkLegacyFailed(plan, nowUtc));
                 var failed = new ObservationSendAttemptResult(ObservationSendStatus.TransportFailed,
                     attemptId, outcome.Diagnostic);
                 failed.Posted = outcome.TaskObtained;
@@ -1493,7 +1493,7 @@ namespace ThreeSM.EnduranceConnector
             if (response.HttpStatus < 200 || response.HttpStatus >= 300)
             {
                 var defer = DeferOffered(envelope, nowUtc);
-                _bindingFence.TryExecuteIfCurrent(envelope.Binding, () => MarkLegacyFailed(plan, nowUtc));
+                _legacy.TryApplyFeedback(_bindingFence, envelope.Binding, () => MarkLegacyFailed(plan, nowUtc));
                 var http = new ObservationSendAttemptResult(ObservationSendStatus.Deferred,
                     attemptId, "http_" + response.HttpStatus.ToString(CultureInfo.InvariantCulture));
                 http.Posted = true;
@@ -1552,7 +1552,7 @@ namespace ThreeSM.EnduranceConnector
                 plan.LegacyBatch.MixedFeedback = true;
                 var receipt = MeasurementAckParser.Parse(response.Body, plan.LegacyBatch);
                 var ledger = _ledger.Entries;
-                _bindingFence.TryExecuteIfCurrent(envelope.Binding, () =>
+                _legacy.TryApplyFeedback(_bindingFence, envelope.Binding, () =>
                     _legacy.ScheduleMixed(receipt, envelope.Binding, ObservationRows(envelope), ledger));
             }
             if (resolution != null && envelope.Batch.ObservationCount > 0)
@@ -1573,7 +1573,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 try
                 {
-                    legacyApplied = _bindingFence.TryExecuteIfCurrent(envelope.Binding, delegate
+                    legacyApplied = _legacy.TryApplyFeedback(_bindingFence, envelope.Binding, delegate
                     {
                         legacyOutcome = ApplyLegacyAck(plan, resolution, response.Body, nowUtc);
                     });

@@ -214,6 +214,14 @@ namespace ThreeSM.EnduranceConnector
             lock (_gate) _authority = authority;
         }
 
+        // ActiveBinding already enters the fence under _gate. Take the same order
+        // for send feedback, holding both through persistence and rollback. Only
+        // re-enter this outbox from feedback; take ledger snapshots beforehand.
+        internal bool TryApplyFeedback(ObservationBindingFence fence, ObservationPairingBinding expected, Action feedback)
+        {
+            lock (_gate) return fence.TryExecuteIfCurrent(expected, feedback);
+        }
+
         internal string ActiveBinding
         {
             get { lock (_gate) return _authority == null ? null : _authority(); }

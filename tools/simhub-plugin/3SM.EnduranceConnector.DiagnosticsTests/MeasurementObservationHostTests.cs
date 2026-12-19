@@ -49,6 +49,8 @@ internal static class MeasurementObservationHostTests
     {
         var count = 0;
         Action<string, bool, string> counted = (name, ok, evidence) => { count++; check(name, ok, evidence); };
+        MixedLockOrder(counted, false).GetAwaiter().GetResult();
+        MixedLockOrder(counted, true).GetAwaiter().GetResult();
         LegacyBinding(counted).GetAwaiter().GetResult();
         QualityBoundaries(counted).GetAwaiter().GetResult();
         LazyLease(counted).GetAwaiter().GetResult();
@@ -124,6 +126,91 @@ internal static class MeasurementObservationHostTests
                 + "],\"duplicates\":[],\"superseded\":[],\"rejected\":[],\"stored\":true}";
         };
         return "{\"measurements\":{\"events\":" + series("measurementEvents") + ",\"laps\":" + series("lapSummaries") + "}}";
+    }
+
+    private static async Task MixedLockOrder(Action<string, bool, string> check, bool rebind)
+    {
+        var dir = DirectoryFor("mixed-lock");
+        var box = LegacyFixture.Open(Path.Combine(dir, "legacy.json"));
+        var seed = new MeasurementPipeline(box, new MeasurementIdFactory());
+        seed.Observe(new TelemetrySample { ObservedAtUtc = T0, LapNumber = 1, SessionTimeSeconds = 0 });
+        seed.Observe(new TelemetrySample { ObservedAtUtc = T0.AddSeconds(1), LapNumber = 1, SessionTimeSeconds = 1 });
+        seed.End("session_end");
+        var uid = box.Due(T0.AddHours(1), 5, 5).Laps[0].Uid;
+        var gate = typeof(MeasurementOutbox).GetField("_gate",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(box);
+        var inside = Barrier(); var resume = Barrier(); var replying = Barrier();
+        Thread observer = null, sender = null;
+        object fenceGate = null;
+        var fencedReads = 0; var unfencedReads = 0;
+        var handler = new Handler { Entered = Barrier(), Reply = body =>
+        {
+            var ack = AckAll(body);
+            if (!inside.Task.Wait(5000)) throw new TimeoutException("tick did not enter outbox");
+            sender = Thread.CurrentThread;
+            replying.SetResult(true);
+            return ack;
+        } };
+        using var http = new HttpClient(handler);
+        var transport = new HttpObservationSendTransport(http, 16384);
+        ObservationLedgerStore ledger = null;
+        var host = new ObservationProducerHost(box, new MeasurementIdFactory(), Identity(), () => true, () => true,
+            fence => ledger = new ObservationLedgerStore(Path.Combine(dir, "obs.json"), fence),
+            transport, () => "{}", null, () => T0.AddMinutes(1), central: id =>
+            {
+                if (Thread.CurrentThread == sender && Monitor.IsEntered(gate))
+                {
+                    if (Monitor.IsEntered(fenceGate)) fencedReads++; else unfencedReads++;
+                }
+                if (Thread.CurrentThread == observer && Monitor.IsEntered(gate))
+                {
+                    inside.TrySetResult(true);
+                    if (!resume.Task.Wait(10000)) throw new TimeoutException("tick not released");
+                }
+                return true;
+            });
+        Tick(host, 0, 1); Tick(host, 1, 1); Tick(host, 2, 2); Tick(host, 3, 2); host.EndSession("session_end");
+        var offered = ledger.Entries;
+        fenceGate = typeof(ObservationBindingFence).GetField("_gate",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(ledger.BindingFence);
+        // Use the same stores and fence, but launch directly so the synchronous HTTP
+        // handler can rendezvous with Observe without holding OwnedTransport's host lock.
+        var coordinator = new ObservationSendCoordinator(ledger, box, transport, () => Identity().Token,
+            () => "{}", new ObservationSendOptions { Enabled = true }, null);
+        var send = Task.Factory.StartNew(() => coordinator.SendOnceAsync("{}", Endpoint, T0.AddMinutes(2),
+            CancellationToken.None), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+        await Bounded(handler.Entered.Task);
+        var tick = Task.Run(() => { observer = Thread.CurrentThread; Tick(host, 4, 3); });
+        try
+        {
+            await Bounded(replying.Task);
+            // No sleeps: the in-memory HTTP reply runs inline until ACK contends for the outbox.
+            if (!SpinWait.SpinUntil(() => (sender.ThreadState & ThreadState.WaitSleepJoin) != 0, 5000))
+                throw new TimeoutException("ACK did not contend");
+            if (rebind) await Bounded(Task.Run(() => ledger.BindingFence.Rebind(Identity(8).Binding)));
+        }
+        finally { resume.TrySetResult(true); }
+        // Do not Dispose on timeout: Stop itself needs the deadlocked host monitor.
+        var both = Task.WhenAll(tick, send);
+        if (await Task.WhenAny(both, Task.Delay(5000)) != both)
+            throw new TimeoutException("mixed ACK/tick after release: send=" + send.Status + " tick=" + tick.Status);
+        await both;
+        var result = await send;
+        sender = null; // This continuation may run inline on the sender; Stop is not ACK feedback.
+        coordinator.Dispose(); host.Stop(); await Bounded(host.Settlement);
+        var disk = LegacyFixture.Open(box.Path); disk.Load();
+        var durable = new ObservationLedgerStore(Path.Combine(dir, "obs.json"), ledger.BindingFence);
+        // Stop flushes the concurrent tick only if its generation is still current.
+        var retained = 0;
+        foreach (var row in durable.Entries)
+            foreach (var original in offered) if (row.Uid == original.Uid) retained++;
+        check("QMIX-lock-" + rebind, handler.Body.Contains(uid) && result.OfferedObservationRows == 2 && unfencedReads == 0
+            && (rebind ? fencedReads == 0 && !result.LegacyCleanupApplied && durable.DeliveredTotal == 0 && durable.EntryCount == 2 && retained == 2
+                && box.Contains(uid) && disk.Contains(uid)
+                : fencedReads >= 2 && result.Status == ObservationSendStatus.Delivered && durable.DeliveredTotal == 2
+                && durable.EntryCount == 1 && retained == 0 && !box.Contains(uid) && !disk.Contains(uid)),
+            "status=" + result.Status + " durable=" + durable.EntryCount + " legacy=" + disk.LapCount
+            + " fenced=" + fencedReads + " unfenced=" + unfencedReads + " retained=" + retained);
     }
 
     private static async Task LegacyBinding(Action<string, bool, string> check)
