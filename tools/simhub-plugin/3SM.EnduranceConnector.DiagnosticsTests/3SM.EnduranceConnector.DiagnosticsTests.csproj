@@ -18,6 +18,7 @@
     <Compile Include="..\3SM.EnduranceConnector\PaceCapture.cs" Link="PaceCapture.cs" />
     <Compile Include="..\3SM.EnduranceConnector\PitVisitLearner.cs" Link="PitVisitLearner.cs" />
     <Compile Include="..\3SM.EnduranceConnector\PitGateTracker.cs" Link="PitGateTracker.cs" />
+    <Compile Include="..\3SM.EnduranceConnector\PitFactWire.cs" Link="PitFactWire.cs" />
     <Compile Include="..\3SM.EnduranceConnector\PitVisitDelivery.cs" Link="PitVisitDelivery.cs" />
     <Compile Include="..\3SM.EnduranceConnector\PitVisitDeliveryWire.cs" Link="PitVisitDeliveryWire.cs" />
     <Compile Include="..\3SM.EnduranceConnector\SectorProgressMonitor.cs" Link="SectorProgressMonitor.cs" />

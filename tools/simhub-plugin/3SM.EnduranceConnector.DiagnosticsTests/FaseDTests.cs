@@ -462,6 +462,7 @@ internal static class FaseDTests
             {
                 Group("PitVisitLearnerTests", () => PitVisitLearnerTests.Run(Check));
                 Group("PitGateTrackerTests", () => PitGateTrackerTests.Run(Check));
+                Group("PitFactTests", () => PitFactTests.Run(Check));
                 Group("PitVisitDeliveryTests", () => PitVisitDeliveryTests.Run(Check));
                 Group("PitwallWireTests", () => PitwallWireTests.Run(Check));
                 Group("V3PayloadFixtureTests", () => V3PayloadFixtureTests.Run(Check));
@@ -557,6 +558,7 @@ internal static class FaseDTests
               baselineChecks += Group("LapAttributionTests", () => LapAttributionTests.Run(Check));
             baselineChecks += Group("PitVisitLearnerTests", () => PitVisitLearnerTests.Run(Check));
             baselineChecks += Group("PitGateTrackerTests", () => PitGateTrackerTests.Run(Check));
+            baselineChecks += Group("PitFactTests", () => PitFactTests.Run(Check));
             baselineChecks += Group("PitVisitDeliveryTests", () => PitVisitDeliveryTests.Run(Check));
             baselineChecks += Group("SectorProgressTests", () => SectorProgressTests.Run(Check));
             baselineChecks += Group("MeasurementCoreTests", () => MeasurementCoreTests.Run(Check));
