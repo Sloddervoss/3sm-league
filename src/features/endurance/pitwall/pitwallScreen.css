@@ -144,6 +144,16 @@ main:has([data-pitwall-mode="endurance"]) > .relative { order: 2; }
     & .truncate { white-space: normal; overflow-wrap: anywhere; }
     & > .ml-auto { gap: 4px 8px; }
   }
+  /* Do not let font loading or translation push just the car onto a new
+     line. Distribute the available team/driver/car fields across one row. */
+  [data-pitwall-mode="endurance"] > [data-pitwall-context][data-pitwall-connection] {
+    & > :is(div:first-child, .ml-auto, p) { flex-basis: 100%; }
+    & > div:not(:first-child, .ml-auto) {
+      flex: 1 1 0;
+      display: block;
+    }
+    & > div:not(:first-child):nth-last-of-type(2) { flex-grow: 1.4; }
+  }
   [data-pitwall-look].space-y-3 > :is([data-pitwall-kpi], [data-pitwall-decision-band]):not([hidden]) {
     margin-block: 5px 0;
   }
