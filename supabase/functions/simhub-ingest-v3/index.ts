@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.110.7";
-import { assertAllowedOrigin, consumeEdgeRateLimit, jsonResponse, readBoundedJson, sha256Hex } from "../_shared/simhub.ts";
+import { assertAllowedOrigin, consumeEdgeRateLimit, deviceToken, jsonResponse, readBoundedJson, sha256Hex } from "../_shared/simhub.ts";
+import { pitVisitCapability } from "./pitVisitCapability.ts";
 import { tyreLayouts } from "./tyreLayouts.generated.ts";
 import { resolveTelemetryContext } from "./context.ts";
 import type { TelemetryContextClient } from "./context.ts";
@@ -83,12 +84,7 @@ const OBSERVATION_V1_ENABLED = (Deno.env.get("SIMHUB_OBSERVATION_V1_ENABLED") ??
 const TYRE_SHADOW_SESSIONS_V2 = Deno.env.get("TYRE_SHADOW_SESSIONS_V2") === "true";
 let observationCapability = initialObservationCapability();
 
-const deviceToken = (request: Request): string => {
-  const authorization = request.headers.get("authorization") || "";
-  if (!authorization.toLowerCase().startsWith("bearer ")) return "";
-  const token = authorization.slice(7).trim();
-  return token.length >= 32 && token.length <= 160 ? token : "";
-};
+const PIT_VISITS_ENABLED = Deno.env.get("SIMHUB_PIT_VISITS_V1_ENABLED") === "true";
 
 const clientAddress = (request: Request): string => (
   request.headers.get("cf-connecting-ip")
@@ -290,6 +286,11 @@ Deno.serve(async (request) => {
         tokenHash,
         (fn, args) => service.rpc(fn, args),
       );
+      // Overlap the optional grant with history work. No cache across requests.
+      const pendingVisit = PIT_VISITS_ENABLED && observationMode === "on" && observationCapability.available
+        ? pendingPolicy.then(policy => pitVisitCapability(policy, context.deviceId, context.ownerUserId,
+          signal => service.rpc("simhub_pit_visit_grant_v1", { p_token_hash: tokenHash }).abortSignal(signal)))
+        : undefined;
 
       // 0.7.4.0: bewezen rondetijden van de connector. Best-effort, net als de
       // tegenstandersteekproef hieronder: een fout kost de tijd, niet het frame.
@@ -425,6 +426,7 @@ Deno.serve(async (request) => {
       // null of malformaat laat `policy` weg en de bestaande 202/ACK blijft
       // ongewijzigd (fail-closed).
       const policy = await pendingPolicy;
+      const pitVisitsV1 = pendingVisit && await pendingVisit;
 
       return jsonResponse(request, {
         accepted: true,
@@ -436,6 +438,7 @@ Deno.serve(async (request) => {
           mode: observationMode,
           available: observationCapability.available,
           ...(policy ? { policy } : {}),
+          ...(pitVisitsV1 && observationCapability.available ? { pitVisitsV1 } : {}),
           ...observationUpgradeMetadata(observationMode, policy,
             Deno.env.get("SIMHUB_OBSERVATION_V2_DEPLOYED") === "true", context.deviceId, context.ownerUserId),
         },
