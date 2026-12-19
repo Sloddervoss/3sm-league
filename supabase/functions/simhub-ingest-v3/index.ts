@@ -1,6 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.110.7";
 import { assertAllowedOrigin, consumeEdgeRateLimit, deviceToken, jsonResponse, readBoundedJson, sha256Hex } from "../_shared/simhub.ts";
 import { pitVisitCapability } from "./pitVisitCapability.ts";
+import { privateWearEvidence, wearReady } from "./wearEvidenceV1.ts";
 import { tyreLayouts } from "./tyreLayouts.generated.ts";
 import { resolveTelemetryContext } from "./context.ts";
 import type { TelemetryContextClient } from "./context.ts";
@@ -88,6 +89,7 @@ let observationCapability = initialObservationCapability();
 const PIT_VISITS_ENABLED = Deno.env.get("SIMHUB_PIT_VISITS_V1_ENABLED") === "true";
 const PIT_FACTS_ENABLED = Deno.env.get("SIMHUB_PIT_FACTS_V1_ENABLED") === "true";
 const LINE_V1_ENABLED = Deno.env.get("SIMHUB_LINE_V1_ENABLED") === "true";
+const WEAR_ENABLED = Deno.env.get("SIMHUB_WEAR_EVIDENCE_V1_ENABLED") === "true";
 
 const clientAddress = (request: Request): string => (
   request.headers.get("cf-connecting-ip")
@@ -96,6 +98,7 @@ const clientAddress = (request: Request): string => (
 );
 
 Deno.serve(async (request) => {
+  const started = performance.now();
   if (request.method === "OPTIONS") return jsonResponse(request, { ok: true });
   if (request.method !== "POST") return jsonResponse(request, { error: "method_not_allowed" }, 405);
 
@@ -276,6 +279,9 @@ Deno.serve(async (request) => {
         return jsonResponse(request, { error: "internal_error", measurements, aggregates: aggregateStatus }, 500);
       }
 
+      const canCaptureWear = () => WEAR_ENABLED && observationMode === "on" &&
+        wearReady(row, context.normalized!.capturedAt, context.deviceId, context.ownerUserId, observationCapability, started);
+
       // S2E5: het identity-scoped policyfeit komt nu mee in het resultaat van
       // de persist-RPC hierboven — dezelfde service-role-transactie, dezelfde
       // gevalideerde tokenhash. Er is dus geen tweede hop meer op dit pad.
@@ -367,6 +373,8 @@ Deno.serve(async (request) => {
               track: frame.identity.trackId, layout, compound: tyres.compoundId,
               capturedAt: frame.capturedAt, inCar: frame.session.isInCar, kind, policyVersion: tyrePolicy.policyVersion }
             : null;
+          const wearEvidenceV1 = frame && canCaptureWear()
+            ? privateWearEvidence(root.tyres, tyres, frame.capturedAt, context.deviceId!, context.ownerUserId!) : undefined;
           const tyreRow = {
             sessionKey: transport,
             frameSequence: sequence,
@@ -392,17 +400,20 @@ Deno.serve(async (request) => {
             onPitRoad: context.normalized?.track?.onPitRoad ?? null,
             fuelLitres: context.normalized?.fuel?.fuelLitres ?? null,
             fuelCapacityLitres: context.normalized?.fuel?.fuelCapacityLitres ?? null,
-            raw: shadowEvidence ? { ...tyres, shadowRaceV1: shadowEvidence }
-              : sessionEvidence ? { ...tyres, shadowSessionV2: sessionEvidence } : tyres,
+            raw: {
+              ...tyres,
+              ...(shadowEvidence ? { shadowRaceV1: shadowEvidence } : sessionEvidence ? { shadowSessionV2: sessionEvidence } : {}),
+              ...(wearEvidenceV1 ? { wearEvidenceV1 } : {}),
+            },
           };
           const { error: tyreError } = await service.rpc("simhub_record_tyre_observations", {
-            p_token_hash: await sha256Hex(token),
+            p_token_hash: tokenHash,
             p_rows: [tyreRow],
           });
-          if (tyreError) console.warn("simhub-ingest-v3 tyreObservations niet opgeslagen", tyreError.message);
+          if (tyreError) console.warn("simhub-ingest-v3 tyreObservations niet opgeslagen");
         }
-      } catch (tyreErr) {
-        console.warn("simhub-ingest-v3 tyreObservations non-fatal", (tyreErr as Error).message ?? "unknown");
+      } catch {
+        console.warn("simhub-ingest-v3 tyreObservations non-fatal");
       }
 
       // 0.4.3: server-side opponent sampled history (UI-independent). Best-effort:
@@ -450,6 +461,7 @@ Deno.serve(async (request) => {
         measurements,
         aggregates: aggregateStatus,
         ...(lineV1 && observationCapability.available ? { lineV1: true } : {}),
+        ...(canCaptureWear() ? { wearEvidenceV1: true } : {}),
         observation: {
           enabled: OBSERVATION_V1_ENABLED,
           mode: observationMode,
