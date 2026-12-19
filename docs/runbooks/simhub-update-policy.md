@@ -3,6 +3,8 @@
 Geen uitrolopdracht. De oude Edge is leidend tot de volledige overname is bewezen.
 De lege Git-lijst is **geen** terugvalkopie. Nooit de live map vervangen vóór stap 4.
 
+`get_simhub_update_fleet()` is een aparte leesroute voor Connectoroverzicht, apparaatdetail en Pitwall Test. Vereist een ingelogde gebruiker en expliciet `can_manage_simhub() = true`. Zelfde zes velden en effectieve grens als de eigen status, zonder eigenaarsgegevens. Geen beheerwijziging via deze route. Controleer twee apparaten met dezelfde versie: alleen het geselecteerde apparaat toont de verplichte update; na een nieuwere geaccepteerde versie verdwijnt de blokkade. HTTP 403 op zichzelf is geen versiebewijs.
+
 ## Overname na aparte toestemming
 
 1. Bevries beheer. Maak een afgeschermde, geverifieerde back-up van de huidige Edge-map inclusief de hostvariant van `updateHold.ts`, buiten checkout en releasepad, en een herstelbare DB-back-up. Vergelijk met `7a7c423eb9389b0ccdcf2035af7773d6e9013597`: alléén de selectie mag verschillen. Stop bij afwijkende versiegrens of aantal. Geen namen, UUID's, hashes of tokens in rapport, argumenten, geschiedenis of logs.

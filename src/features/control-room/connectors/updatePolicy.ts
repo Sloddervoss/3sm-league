@@ -38,7 +38,7 @@ export function deviceUpdate(policy: Policy | undefined, installed?: string | nu
 }
 
 // Keep the receiver: Supabase's rpc method reads this.rest.
-type UpdateClient = { rpc(name: "get_simhub_update_admin" | "set_simhub_update_admin" | "get_simhub_update_status",
+type UpdateClient = { rpc(name: "get_simhub_update_admin" | "set_simhub_update_admin" | "get_simhub_update_status" | "get_simhub_update_fleet",
   args?: { p_minimum: string | null; p_recommended: string | null }): PromiseLike<{ data: unknown; error: unknown }> };
 const client = supabase as unknown as UpdateClient;
 
@@ -66,10 +66,22 @@ export function useUpdatePolicy(userId?: string) {
 }
 
 export function useOwnUpdates(userId?: string) {
+  return useDeviceUpdates("own", userId);
+}
+
+export function useFleetUpdates(userId?: string) {
+  return useDeviceUpdates("fleet", userId);
+}
+
+export function updatePaused(update?: DeviceUpdate) {
+  return !update || update.state === "required" || Boolean(update.minimum && update.state === "unknown");
+}
+
+function useDeviceUpdates(scope: "own" | "fleet", userId?: string) {
   const query = useQuery({
-    queryKey: ["simhub", "updates", "own", userId], enabled: !!userId,
+    queryKey: ["simhub", "updates", scope, userId], enabled: !!userId,
     queryFn: async () => {
-      const { data, error } = await client.rpc("get_simhub_update_status");
+      const { data, error } = await client.rpc(scope === "own" ? "get_simhub_update_status" : "get_simhub_update_fleet");
       if (error || !Array.isArray(data)) throw new Error("Device updates unavailable");
       const updates = new Map<string, DeviceUpdate>();
       for (const row of data) {

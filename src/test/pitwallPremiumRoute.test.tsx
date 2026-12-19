@@ -152,11 +152,16 @@ const details: Record<string, ReturnType<typeof detailFor>> = {
 };
 
 let minimum: string | null = null;
+let upgraded = false;
 let slowLap=false;
 const calls = vi.fn();
 const rpc = vi.fn(async (fn: string, args: Record<string, unknown> = {}) => {
   calls(fn, args);
-  if (fn === "get_simhub_update_admin") return { data: { minimum, recommended: null }, error: null };
+  if (fn === "get_simhub_update_fleet") return { data: fleet.map(row => ({
+    device_id: row.device_id, installed: upgraded && row.device_id === "device-1" ? minimum : row.connector_version,
+    minimum: row.device_id === "device-1" ? minimum : null, recommended: null,
+    required: !!minimum && !upgraded && row.device_id === "device-1", available: false,
+  })), error: null };
   if (fn === "get_simhub_fleet") return { data: fleet, error: null };
   if (fn === "get_simhub_device_details") {
     const id = String(args.p_device_id ?? "");
@@ -229,6 +234,7 @@ const originalMatchMedia = window.matchMedia;
 beforeEach(() => {
   localStorage.clear();
   minimum = null;
+  upgraded = false;
   calls.mockClear();
   window.matchMedia = originalMatchMedia;
 });
@@ -306,10 +312,28 @@ describe("pitwall-test premium — alleen op de testroute, klassiek blijft klass
     await waitFor(() => expect(view.container.textContent).toContain("Update verplicht · telemetrie geblokkeerd"));
     expect(view.container.querySelector('[data-pitwall-slot="standings"]')).toBeNull();
     expect(view.container.textContent).not.toContain("LIVE TELEMETRIE");
+    expect(view.container.querySelector('[data-pitwall-decision-band]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /BEEST/ }));
+    await waitFor(() => expect(view.container.querySelector('[data-pitwall-slot="standings"]')).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: /DESKTOP-GR4NN00/ }));
+    await waitFor(() => expect(view.container.querySelector('[data-pitwall-slot="standings"]')).toBeNull());
     const detail = details["device-1"];
     const next = { ...detail, health: { ...detail.health, connector_version: minimum } };
-    await act(async () => { client.setQueryData(["pitwall-test", "device", "device-1", "user-1"], next); });
+    await act(async () => {
+      client.setQueryData(["pitwall-test", "device", "device-1", "user-1"], next);
+      upgraded = true;
+      await client.invalidateQueries({ queryKey: ["simhub", "updates"] });
+    });
     await waitFor(() => expect(view.container.querySelector('[data-pitwall-slot="standings"]')).not.toBeNull());
+    expect(view.container.textContent).not.toContain("Update verplicht");
+    await act(async () => {
+      client.setQueryData(["pitwall-test", "device", "device-1", "user-1"], {
+        ...next, health: { ...next.health, client_last_ingest_http_status: 403 },
+      });
+    });
+    expect(await screen.findByText("Telemetrie geweigerd")).toBeVisible();
+    expect(view.container.textContent).not.toContain("Update verplicht");
+    expect(view.container.querySelector('[data-pitwall-slot="standings"]')).toBeNull();
   });
 
   it("opent standaard de nieuwe weergave met dock, timing, vier panelen, pitstops en bandenmodel", async () => {

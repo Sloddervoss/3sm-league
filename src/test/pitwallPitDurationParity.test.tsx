@@ -252,7 +252,7 @@ const rpc = () => {
       }
       return { data: await feed, error: null };
     }
-    if (fn === "get_simhub_update_admin") return { data: { minimum: null, recommended: null }, error: null };
+    if (fn === "get_simhub_update_fleet") return { data: h.adminDevices.map(row => ({ device_id: row.device_id, installed: row.connector_version, minimum: null, recommended: null, required: false, available: false })), error: null };
     if (fn === "get_simhub_fleet") return { data: h.adminDevices, error: null };
     if (fn === "get_simhub_device_details") {
       const id = String(args.p_device_id ?? "");
