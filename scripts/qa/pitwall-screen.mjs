@@ -94,8 +94,10 @@ inject('    cell.requests.focusExtraData =', `
 // fulfil mocked requests offline, so stop those responses as well.
 inject('async function measureCell(browser, route, lang, viewport) {', `
 async function exerciseOffline(page, route, cell) {
-  await page.route('**/*', request => request.abort('internetdisconnected'));
+  // Notify online-aware pollers before cutting off mocked traffic. Aborting
+  // first can reject an online policy refresh (status unknown, not cached).
   await page.context().setOffline(true);
+  await page.route('**/*', request => request.abort('internetdisconnected'));
   if (await page.evaluate(() => navigator.onLine)) throw Error('Browser still online');
   // The spectator route must clear its frame and leave focus on a failed
   // poll. Racing the next poll to click controls would test stale data.
