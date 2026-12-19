@@ -2260,7 +2260,8 @@ namespace ThreeSM.EnduranceConnector
         {
             error = null;
             Dictionary<string, object> row;
-            try { row = MeasurementJson.DeserializeDictionary(rowJson); }
+            int observationBytes;
+            try { row = MeasurementJson.DeserializeDictionary(rowJson, out observationBytes); }
             catch (Exception) { error = "row_json_invalid"; return false; }
 
             string rowUid;
@@ -2282,7 +2283,9 @@ namespace ThreeSM.EnduranceConnector
                 return false;
             }
             double version;
-            if (!ObservationLedgerCandidate.TryNumber(observation, "version", out version) || (version != 1 && version != 2))
+            if (!ObservationLedgerCandidate.TryNumber(observation, "version", out version) || (version != 1 && version != 2)
+                || !ObservationWire.Valid(row, observation, version)
+                || (observation.ContainsKey("lineV1") && observationBytes > ObservationContract.MaxWireBytes))
             {
                 error = "row_observation_version";
                 return false;

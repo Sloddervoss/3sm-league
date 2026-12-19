@@ -204,6 +204,7 @@ namespace ThreeSM.EnduranceConnector
             _recordRevision = recordRevision;
             _state = state;
             _rowJson = rowJson;
+            _requirement = new Lazy<ObservationWireLevel>(() => ObservationWire.Required(rowJson));
             _reason = reason;
             _captureDeviceId = captureDeviceId;
             _captureOwnerUserId = captureOwnerUserId;
@@ -217,6 +218,8 @@ namespace ThreeSM.EnduranceConnector
         public string Uid { get { return _uid; } }
         public int RecordRevision { get { return _recordRevision; } }
         public ObservationLedgerState State { get { return _state; } }
+        private readonly Lazy<ObservationWireLevel> _requirement;
+        internal ObservationWireLevel Requirement { get { return _requirement.Value; } }
         public string RowJson { get { return _rowJson; } }
         public ObservationLedgerReason? Reason { get { return _reason; } }
         public string ReasonCode { get { return _reason.HasValue ? ObservationLedgerReasons.ToToken(_reason.Value) : null; } }
@@ -341,9 +344,10 @@ namespace ThreeSM.EnduranceConnector
             }
 
             Dictionary<string, object> parsed;
+            int observationBytes;
             try
             {
-                parsed = MeasurementJson.DeserializeDictionary(json);
+                parsed = MeasurementJson.DeserializeDictionary(json, out observationBytes);
             }
             catch (Exception)
             {
@@ -375,7 +379,10 @@ namespace ThreeSM.EnduranceConnector
                 return null;
             }
             double version;
-            if (!TryNumber(observation, "version", out version) || (version != 1 && version != 2))
+            if (!TryNumber(observation, "version", out version) || (version != 1 && version != 2)
+                || !ObservationWire.Valid(parsed, observation, version)
+                || observation.ContainsKey("lineV1") != (row.Observation.LineV1 != null)
+                || (row.Observation.LineV1 != null && observationBytes > ObservationContract.MaxWireBytes))
             {
                 diagnostic = "row_observation_version_invalid";
                 return null;
@@ -432,6 +439,54 @@ namespace ThreeSM.EnduranceConnector
                 return true;
             }
             return false;
+        }
+    }
+
+    internal enum ObservationWireLevel { V1, V2, Line }
+
+    // Frozen bytes are the authority, also after restart. Never reserialize to downgrade.
+    internal static class ObservationWire
+    {
+        internal static ObservationWireLevel Required(string json)
+        {
+            var row = MeasurementJson.DeserializeDictionary(json);
+            var observation = (Dictionary<string, object>)row["observation"];
+            return observation.ContainsKey("lineV1") ? ObservationWireLevel.Line
+                : (double)observation["version"] == 2 ? ObservationWireLevel.V2 : ObservationWireLevel.V1;
+        }
+
+        private static bool Int(Dictionary<string, object> line, string key, int min, int max, out int value)
+        {
+            value = 0;
+            double raw;
+            if (!ObservationLedgerCandidate.TryNumber(line, key, out raw) || !(raw >= min && raw <= max)
+                || Math.Truncate(raw) != raw) return false;
+            value = (int)raw;
+            return true;
+        }
+
+        internal static bool Valid(Dictionary<string, object> row, Dictionary<string, object> observation, double version)
+        {
+            if (row.ContainsKey("lineV1")) return false;
+            object raw;
+            if (!observation.TryGetValue("lineV1", out raw)) return true;
+            var line = raw as Dictionary<string, object>;
+            if (version != 2 || line == null) return false;
+            string type, regime;
+            int start, end, gap, initial, final, coast;
+            if (!ObservationLedgerCandidate.TryString(line, "sessionType", out type)
+                || (type != "Race" && type != "Practice" && type != "Offline Testing")
+                || !ObservationLedgerCandidate.TryString(line, "regime", out regime)
+                || (regime != "free" && regime != "traffic" && regime != "caution" && regime != "unknown")
+                || !Int(line, "startMs", 0, int.MaxValue, out start) || !Int(line, "endMs", 0, int.MaxValue, out end)
+                || end - start < 1000 || end - start > 1800000
+                || !Int(line, "startGapMs", 1, 250, out gap) || !Int(line, "endGapMs", 1, 250, out gap)) return false;
+            var pair = line.ContainsKey("startMl") || line.ContainsKey("endMl");
+            if (pair && (!Int(line, "startMl", 0, 250000, out initial) || !Int(line, "endMl", 0, 250000, out final)
+                || initial - final < 200 || initial - final > 15000)) return false;
+            var pedal = line.ContainsKey("coastMs");
+            return (!pedal || Int(line, "coastMs", 0, end - start, out coast))
+                && line.Count == 6 + (pair ? 2 : 0) + (pedal ? 1 : 0);
         }
     }
 

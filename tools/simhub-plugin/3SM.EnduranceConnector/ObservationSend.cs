@@ -1187,7 +1187,8 @@ namespace ThreeSM.EnduranceConnector
 
         internal async Task<ObservationSendAttemptResult> SendOnceAsync(string coreBodyJson,
             Uri endpoint, DateTime nowUtc, CancellationToken cancellationToken,
-            Func<bool> eligible, Func<string, string> finalizeBody, WearLaunchGate.Permit permit)
+            Func<bool> eligible, Func<string, string> finalizeBody, WearLaunchGate.Permit permit,
+            ObservationWireLevel level = ObservationWireLevel.V1)
         {
             if (!TryBeginOperation())
                 throw new ObjectDisposedException("ObservationSendCoordinator");
@@ -1260,7 +1261,7 @@ namespace ThreeSM.EnduranceConnector
                     try
                     {
                         var result = await SendUnderLeaseAsync(coreBodyJson, coreBytes, endpoint, nowUtc,
-                            attemptId, cancellationToken, eligible, finalizeBody, permit).ConfigureAwait(false);
+                            attemptId, cancellationToken, eligible, finalizeBody, permit, level).ConfigureAwait(false);
                         result.SafeToBypass = result.Status == ObservationSendStatus.PermissionChanged
                             || Interlocked.Read(ref _transportInvocationAttempt) != attemptId;
                         return result;
@@ -1291,7 +1292,7 @@ namespace ThreeSM.EnduranceConnector
         private async Task<ObservationSendAttemptResult> SendUnderLeaseAsync(
             string coreBodyJson, int coreBodyBytes, Uri endpoint, DateTime nowUtc,
             long attemptId, CancellationToken cancellationToken, Func<bool> eligible,
-            Func<string, string> finalizeBody, WearLaunchGate.Permit permit)
+            Func<string, string> finalizeBody, WearLaunchGate.Permit permit, ObservationWireLevel level)
         {
             if (eligible != null && !eligible())
                 return new ObservationSendAttemptResult(ObservationSendStatus.Disabled, attemptId, "host_not_eligible");
@@ -1304,6 +1305,10 @@ namespace ThreeSM.EnduranceConnector
                 return new ObservationSendAttemptResult(ObservationSendStatus.Refused, attemptId, "ledger_failed_closed");
             var legacyDue = _legacy.Due(nowUtc, int.MaxValue, int.MaxValue);
             var observationDue = DueObservation(nowUtc);
+            // Hold unsupported rows unchanged, without blocking compatible rows behind them.
+            // Foreign generations still take the planner's regular quarantine path.
+            observationDue.RemoveAll(entry => ObservationBindingFence.SameBinding(entry.Binding, current)
+                && entry.Requirement > level);
 
             ObservationSendPlan plan;
             try

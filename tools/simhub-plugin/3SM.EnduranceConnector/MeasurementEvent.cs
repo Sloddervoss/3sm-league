@@ -787,12 +787,19 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         public static Dictionary<string, object> DeserializeDictionary(string json)
         {
+            int unused;
+            return DeserializeDictionary(json, out unused);
+        }
+
+        internal static Dictionary<string, object> DeserializeDictionary(string json, out int observationBytes)
+        {
             if (json == null) throw new ArgumentNullException("json");
             var reader = new JsonReader(json, 0);
             var value = reader.ReadValue(0) as Dictionary<string, object>;
             if (value == null) throw new FormatException("json is geen object");
             // Geen trailing data accepteren: een half gelezen antwoord is geen antwoord.
             if (!reader.AtEnd()) throw new FormatException("trailing data");
+            observationBytes = reader.ObservationBytes;
             return value;
         }
 
@@ -801,6 +808,7 @@ namespace ThreeSM.EnduranceConnector
             private readonly string _text;
             private int _index;
             private const int MaxDepth = 32;
+            internal int ObservationBytes { get; private set; }
 
             public JsonReader(string text, int index)
             {
@@ -846,7 +854,12 @@ namespace ThreeSM.EnduranceConnector
                     SkipWhitespace();
                     if (_index >= _text.Length || _text[_index] != ':') throw new FormatException(": verwacht");
                     _index++;
-                    result[key] = ReadValue(depth + 1);
+                    // Ambiguous capability, ACK or frozen evidence must never be last-writer-wins.
+                    if (result.ContainsKey(key)) throw new FormatException("dubbele sleutel");
+                    int start = _index;
+                    result.Add(key, ReadValue(depth + 1));
+                    if (depth == 0 && key == "observation")
+                        ObservationBytes = Encoding.UTF8.GetByteCount(_text.Substring(start, _index - start));
                     SkipWhitespace();
                     if (_index >= _text.Length) throw new FormatException("} verwacht");
                     var separator = _text[_index];

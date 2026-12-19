@@ -731,6 +731,7 @@ namespace ThreeSM.EnduranceConnector
         [DataMember(Name = "driverNameContinuity", Order = 6, EmitDefaultValue = false)] private readonly MeasurementObservationDriverNameContinuityV1Dto _continuity;
         [DataMember(Name = "context", Order = 7, EmitDefaultValue = false)] private readonly MeasurementObservationContextV1Dto _context;
         [DataMember(Name = "fuelQuality", Order = 8, EmitDefaultValue = false)] private readonly MeasurementFuelQualityDto _fuelQuality;
+        [DataMember(Name = "lineV1", Order = 9, EmitDefaultValue = false)] private readonly MeasurementLineV1Dto _lineV1;
 
         public MeasurementObservationV1Dto(int version,
             MeasurementObservationCaptureV1Dto capture,
@@ -749,7 +750,8 @@ namespace ThreeSM.EnduranceConnector
             _continuity = continuity;
             _context = context;
             _fuelQuality = fuelQuality;
-            LineV1 = version == 2 ? lineV1 : null;
+            if (version != 2 && lineV1 != null) throw new ArgumentException("line_requires_v2");
+            _lineV1 = lineV1;
         }
 
         public int Version { get { return _version; } }
@@ -760,21 +762,21 @@ namespace ThreeSM.EnduranceConnector
         public MeasurementObservationDriverNameContinuityV1Dto DriverNameContinuity { get { return _continuity; } }
         public MeasurementObservationContextV1Dto Context { get { return _context; } }
         public MeasurementFuelQualityDto FuelQuality { get { return _fuelQuality; } }
-        // Local typed output only. No DataMember until the negotiated codec is installed.
-        public MeasurementLineV1Dto LineV1 { get; }
+        public MeasurementLineV1Dto LineV1 { get { return _lineV1; } }
     }
 
+    [DataContract]
     public sealed class MeasurementLineV1Dto
     {
-        public string SessionType { get; private set; }
-        public int StartMs { get; private set; }
-        public int EndMs { get; private set; }
-        public int StartGapMs { get; private set; }
-        public int EndGapMs { get; private set; }
-        public string Regime { get; private set; }
-        public int? StartMl { get; private set; }
-        public int? EndMl { get; private set; }
-        public int? CoastMs { get; private set; }
+        [DataMember(Name = "sessionType", Order = 1)] public string SessionType { get; private set; }
+        [DataMember(Name = "startMs", Order = 2)] public int StartMs { get; private set; }
+        [DataMember(Name = "endMs", Order = 3)] public int EndMs { get; private set; }
+        [DataMember(Name = "startGapMs", Order = 4)] public int StartGapMs { get; private set; }
+        [DataMember(Name = "endGapMs", Order = 5)] public int EndGapMs { get; private set; }
+        [DataMember(Name = "regime", Order = 6)] public string Regime { get; private set; }
+        [DataMember(Name = "startMl", Order = 7, EmitDefaultValue = false)] public int? StartMl { get; private set; }
+        [DataMember(Name = "endMl", Order = 8, EmitDefaultValue = false)] public int? EndMl { get; private set; }
+        [DataMember(Name = "coastMs", Order = 9, EmitDefaultValue = false)] public int? CoastMs { get; private set; }
 
         public MeasurementLineV1Dto(string sessionType, int startMs, int endMs, int startGapMs,
             int endGapMs, string regime, int? startMl, int? endMl, int? coastMs)

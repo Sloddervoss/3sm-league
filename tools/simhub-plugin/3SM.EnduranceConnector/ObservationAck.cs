@@ -106,7 +106,8 @@ namespace ThreeSM.EnduranceConnector
             }
 
             Dictionary<string, object> row;
-            try { row = MeasurementJson.DeserializeDictionary(rowJson); }
+            int observationBytes;
+            try { row = MeasurementJson.DeserializeDictionary(rowJson, out observationBytes); }
             catch (Exception) { diagnostic = "row_json_unreadable"; return null; }
 
             string rowUid;
@@ -134,7 +135,8 @@ namespace ThreeSM.EnduranceConnector
                 if (observation == null) { diagnostic = "row_observation_missing"; return null; }
                 double version;
                 if (!ObservationLedgerCandidate.TryNumber(observation, "version", out version)
-                    || version != 1)
+                    || (version != 1 && version != 2) || !ObservationWire.Valid(row, observation, version)
+                    || (observation.ContainsKey("lineV1") && observationBytes > ObservationContract.MaxWireBytes))
                 {
                     diagnostic = "row_observation_version_invalid";
                     return null;
@@ -151,7 +153,7 @@ namespace ThreeSM.EnduranceConnector
                     return null;
                 }
             }
-            else if (observation != null)
+            else if (observation != null || row.ContainsKey("lineV1"))
             {
                 diagnostic = "legacy_row_has_observation";
                 return null;

@@ -51,42 +51,51 @@ namespace ThreeSM.EnduranceConnector
         public static bool AllowsProspectiveUpgrade(string json, ObservationPairingBinding binding)
         {
             long version; string reason;
-            if (binding == null || !TryRead(json, out version, out reason)) return false;
-            try
-            {
-                var root = MeasurementJson.DeserializeDictionary(json);
-                object accepted;
-                if (!root.TryGetValue("accepted", out accepted) || !(accepted is bool) || !(bool)accepted) return false;
-                var observation = root["observation"] as Dictionary<string, object>;
-                object raw;
-                if (!observation.TryGetValue("identity", out raw)) return false;
-                var identity = raw as Dictionary<string, object>;
-                return identity != null && identity.ContainsKey("deviceId") && identity.ContainsKey("ownerUserId")
-                    && string.Equals(identity["deviceId"] as string, binding.CaptureDeviceId, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(identity["ownerUserId"] as string, binding.CaptureOwnerUserId, StringComparison.OrdinalIgnoreCase);
-            }
-            catch (Exception) { return false; }
+            Dictionary<string, object> root;
+            return binding != null && TryRead(json, out version, out reason, out root) && Matches(root, binding);
+        }
+
+        internal static bool Matches(Dictionary<string, object> root, ObservationPairingBinding binding)
+        {
+            bool accepted;
+            if (!StrictBool(root, "accepted", out accepted) || !accepted) return false;
+            var observation = (Dictionary<string, object>)root["observation"];
+            object raw;
+            if (!observation.TryGetValue("identity", out raw)) return false;
+            var identity = raw as Dictionary<string, object>;
+            return identity != null && identity.ContainsKey("deviceId") && identity.ContainsKey("ownerUserId")
+                && string.Equals(identity["deviceId"] as string, binding.CaptureDeviceId, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(identity["ownerUserId"] as string, binding.CaptureOwnerUserId, StringComparison.OrdinalIgnoreCase);
         }
 
         public static bool SupportsV2(string json)
         {
             long version; string reason;
-            if (!TryRead(json, out version, out reason)) return false;
-            try
-            {
-                var observation = MeasurementJson.DeserializeDictionary(json)["observation"] as Dictionary<string, object>;
-                object raw;
-                if (!observation.TryGetValue("observationSchemas", out raw)) return false;
-                var schemas = raw as List<object>;
-                if (schemas == null) return false;
-                foreach (var schema in schemas) if (schema is double && (double)schema == 2) return true;
-            }
-            catch (Exception) { }
+            Dictionary<string, object> root;
+            return TryRead(json, out version, out reason, out root) && HasSchemaTwo(root);
+        }
+
+        internal static bool HasSchemaTwo(Dictionary<string, object> root)
+        {
+            var observation = (Dictionary<string, object>)root["observation"];
+            object raw;
+            if (!observation.TryGetValue("observationSchemas", out raw)) return false;
+            var schemas = raw as List<object>;
+            if (schemas == null) return false;
+            foreach (var schema in schemas) if (schema is double && (double)schema == 2) return true;
             return false;
         }
 
         public static bool TryRead(string json, out long policyVersion, out string reasonCode)
         {
+            Dictionary<string, object> root;
+            return TryRead(json, out policyVersion, out reasonCode, out root);
+        }
+
+        internal static bool TryRead(string json, out long policyVersion, out string reasonCode,
+            out Dictionary<string, object> root)
+        {
+            root = null;
             policyVersion = 0;
             if (string.IsNullOrWhiteSpace(json))
             {
@@ -100,7 +109,6 @@ namespace ThreeSM.EnduranceConnector
                 return false;
             }
 
-            Dictionary<string, object> root;
             try { root = MeasurementJson.DeserializeDictionary(json); }
             catch (Exception)
             {
@@ -237,10 +245,11 @@ namespace ThreeSM.EnduranceConnector
     public sealed class ObservationReadinessState
     {
         internal ObservationReadinessState(bool ready, string reasonCode, long acquiredAtMilliseconds,
-            ObservationPairingBinding binding, bool schemaV2 = false)
+            ObservationPairingBinding binding, bool schemaV2 = false, bool lineV1 = false)
         {
             Ready = ready;
             SchemaV2 = schemaV2;
+            LineV1 = ready && schemaV2 && lineV1;
             ReasonCode = reasonCode;
             AcquiredAtMilliseconds = acquiredAtMilliseconds;
             Binding = binding;
@@ -248,6 +257,7 @@ namespace ThreeSM.EnduranceConnector
 
         public bool Ready { get; private set; }
         public bool SchemaV2 { get; private set; }
+        public bool LineV1 { get; private set; }
         public string ReasonCode { get; private set; }
         public long AcquiredAtMilliseconds { get; private set; }
         internal ObservationPairingBinding Binding { get; private set; }
@@ -421,10 +431,17 @@ namespace ThreeSM.EnduranceConnector
 
             long policyVersion;
             string reasonCode;
-            if (!ObservationReadinessReader.TryRead(body, out policyVersion, out reasonCode))
+            Dictionary<string, object> root;
+            if (!ObservationReadinessReader.TryRead(body, out policyVersion, out reasonCode, out root))
                 return Denied(reasonCode, now, request.Binding);
+            var schemaV2 = ObservationReadinessReader.HasSchemaTwo(root);
+            object grant;
+            var lineV1 = schemaV2 && httpStatus == 202 && request.Binding.IsComplete
+                && root.TryGetValue("lineV1", out grant)
+                && grant is bool && (bool)grant
+                && ObservationReadinessReader.Matches(root, request.Binding);
             return new ObservationReadinessState(true, ObservationReadinessReasons.Ready, now, request.Binding,
-                ObservationReadinessReader.SupportsV2(body));
+                schemaV2, lineV1);
         }
 
         private bool TryNow(out long now)

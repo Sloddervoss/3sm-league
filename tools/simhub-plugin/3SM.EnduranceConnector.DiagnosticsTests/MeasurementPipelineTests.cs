@@ -63,6 +63,7 @@ internal static class MeasurementPipelineTests
     public static int Run(Action<string, bool, string> check)
     {
         var count = LineMeasurementTests.Run(check);
+        count += LineWireTests.Run(check);
         void Check(string id, bool ok, string evidence)
         {
             check(id, ok, evidence);
