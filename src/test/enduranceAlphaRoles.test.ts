@@ -11,7 +11,7 @@ const auth = readFileSync("src/contexts/AuthContext.tsx", "utf8");
 const page = readFileSync("src/features/endurance/shell/EndurancePage.tsx", "utf8");
 const navbar = readFileSync("src/components/Navbar.tsx", "utf8");
 const vehiclePanel = readFileSync("src/features/endurance/workspace/VehicleVotePanel.tsx", "utf8");
-const actorContext = readFileSync("src/features/endurance/core/ActorContext.tsx", "utf8");
+const actorContext = readFileSync("src/features/endurance/core/EnduranceActorProvider.tsx", "utf8");
 const sharedQueries = readFileSync("src/hooks/data/useSharedQueries.ts", "utf8");
 const stintPlanner = readFileSync("src/features/endurance/stints/StintPlanner.tsx", "utf8");
 

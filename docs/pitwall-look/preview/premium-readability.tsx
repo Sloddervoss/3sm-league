@@ -154,7 +154,7 @@ function SharedViewerStrip() {
   );
 }
 
-function Harness() {
+export function Harness() {
   const v3 = useMemo(() => fixtureV3(offline), []);
   const detail = useMemo(() => fixtureDetail(offline), []);
   const strategy = useMemo(() => fixtureStrategy(v3), [v3]);

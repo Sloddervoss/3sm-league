@@ -3,9 +3,8 @@ import {
   buildResultImportHostingCostDraft,
   classifyImportParticipants,
   findLockedCarMismatches,
-  type CarLockData,
-  type ResultImportParticipant,
-} from "./ResultImportWorkspace";
+} from "./resultImportRules";
+import type { CarLockData, ResultImportParticipant } from "./ResultImportWorkspace";
 
 describe("result-import racehosting", () => {
   const sprintRace = {

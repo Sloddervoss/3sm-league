@@ -1,18 +1,10 @@
-import { createContext, type Dispatch, type ReactNode, useContext, useEffect, useMemo, useReducer } from "react";
-import { reduceEnduranceState, type EnduranceAction } from "./actions";
+import { EnduranceStoreContext } from "./enduranceStoreContext";
+import { type ReactNode, useEffect, useMemo, useReducer } from "react";
+import { reduceEnduranceState } from "./actions";
 import { assertLocalEnduranceEnvironment } from "./environment";
 import { createEnduranceSeed } from "./seed";
 import { getActivePersona } from "./selectors";
-import { ENDURANCE_SCHEMA_VERSION, ENDURANCE_STORAGE_KEY, type EndurancePersona, type EnduranceState } from "./types";
-
-interface EnduranceStoreValue {
-  state: EnduranceState;
-  activePersona: EndurancePersona;
-  dispatch: Dispatch<EnduranceAction>;
-  reset: () => void;
-}
-
-const EnduranceStoreContext = createContext<EnduranceStoreValue | null>(null);
+import { ENDURANCE_SCHEMA_VERSION, ENDURANCE_STORAGE_KEY, type EnduranceState } from "./types";
 
 const isValidState = (value: unknown): value is EnduranceState => {
   if (!value || typeof value !== "object") return false;
@@ -26,7 +18,7 @@ const isValidState = (value: unknown): value is EnduranceState => {
     && Array.isArray(state.auditLog);
 };
 
-export const loadEnduranceState = (): EnduranceState => {
+const loadEnduranceState = (): EnduranceState => {
   assertLocalEnduranceEnvironment();
   if (typeof window === "undefined") return createEnduranceSeed();
   try {
@@ -57,11 +49,4 @@ export const EnduranceStoreProvider = ({ children }: { children: ReactNode }) =>
       {children}
     </EnduranceStoreContext.Provider>
   );
-};
-
-// eslint-disable-next-line react-refresh/only-export-components
-export const useEnduranceStore = () => {
-  const context = useContext(EnduranceStoreContext);
-  if (!context) throw new Error("useEnduranceStore moet binnen EnduranceStoreProvider worden gebruikt.");
-  return context;
 };

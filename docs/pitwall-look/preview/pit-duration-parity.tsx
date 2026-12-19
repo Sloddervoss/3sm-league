@@ -33,7 +33,7 @@ const stop = (visitKey: string): PersonalPitFeed => ({
 const ownerFeed = stop("pit-owner-1");
 const adminFeed = stop("pit-admin-1");
 
-function Fixture() {
+export function Fixture() {
   return (
     <div
       className="min-h-screen bg-[#07080A] p-6 text-slate-200"

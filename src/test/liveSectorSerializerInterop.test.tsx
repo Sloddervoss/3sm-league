@@ -1,8 +1,9 @@
-import {afterAll,beforeAll,describe,expect,it} from 'vitest';
+import {assert,afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {readFileSync,writeFileSync} from 'node:fs';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {parsePaceCapture} from '../../supabase/functions/_shared/paceCapture';
+import type { PGlite } from '@electric-sql/pglite';
+import {type PaceHistory,parsePaceCapture} from '../../supabase/functions/_shared/paceCapture';
 import {parseTelemetryV3Envelope} from '../../supabase/functions/_shared/simhub';
 import {buildSectorTimingIndex} from '../features/endurance/pitwall/sectorTiming';
 import {SectorTimingCell} from '../features/endurance/pitwall/SectorTimingCell';
@@ -13,8 +14,8 @@ const input=process.env.SECTOR_CSHARP_STREAMS;
 const engine=process.env.PGLITE_MODULE;
 const streams=input?JSON.parse(readFileSync(input,'utf8')).streams:[];
 const rootFrame=JSON.parse(readFileSync('tools/simhub-plugin/3SM.EnduranceConnector.DiagnosticsTests/Fixtures/v3-frame-baseline.json','utf8'));
-const reports:any[]=[];
-let db:any;
+const reports:Record<string, unknown>[]=[];
+let db:PGlite;
 describe.skipIf(!input || !engine)('actual C# sender → V3 parser → PostgreSQL → projector → Pitwall',()=>{
  beforeAll(async()=>{
   const {PGlite}=await import(/* @vite-ignore */ engine!);db=await PGlite.create();
@@ -29,7 +30,7 @@ describe.skipIf(!input || !engine)('actual C# sender → V3 parser → PostgreSQ
   await db?.close();
  });
  for(const stream of streams)it(`${stream.sectorCount} sectors / ${stream.kind}: lossless independent results through real consumers`,async()=>{
-  let history:any=null;const seen=new Set<string>();let mixed=false,negative=false,priorToFullLap=false;const projections:any[]=[];
+  let history:PaceHistory | null=null;const seen=new Set<string>();let mixed=false,negative=false,priorToFullLap=false;const projections:PaceHistory[]=[];
   for(const wire of stream.wires){
    const capture=JSON.parse(wire).paceCapture;
    expect(Buffer.byteLength('"paceCapture":'+JSON.stringify(capture),'utf8')).toBeLessThanOrEqual(4096);
@@ -38,14 +39,15 @@ describe.skipIf(!input || !engine)('actual C# sender → V3 parser → PostgreSQ
    const normalized=parseTelemetryV3Envelope({...rootFrame,paceCapture:capture});
    expect(normalized.fuel.fuelLitres).toBe(rootFrame.fuel.fuelLitres);
    expect(normalized.paceCapture?.sectorUpdates).toEqual(capture.sectorUpdates);
-   history=(await db.query('select public.simhub_pace_merge_v1($1::jsonb,$2::jsonb,$3,$4::timestamptz) h',[history?JSON.stringify(history):null,JSON.stringify(normalized.paceCapture),'interop-transport','2026-11-17T20:00:00Z'])).rows[0].h;
-   const projected=(await db.query('select public.simhub_pace_project_v1($1::jsonb,$2) h',[JSON.stringify(history),'not-the-opponent'])).rows[0].h;
-   const car=projected.cars.find((c:any)=>c.id==='stream-car');expect(car).toBeDefined();
+   history=(await db.query<{h:PaceHistory}>('select public.simhub_pace_merge_v1($1::jsonb,$2::jsonb,$3,$4::timestamptz) h',[history?JSON.stringify(history):null,JSON.stringify(normalized.paceCapture),'interop-transport','2026-11-17T20:00:00Z'])).rows[0].h;
+   const projected=(await db.query<{h:PaceHistory}>('select public.simhub_pace_project_v1($1::jsonb,$2) h',[JSON.stringify(history),'not-the-opponent'])).rows[0].h;
+   const car=projected.cars.find(c=>c.id==='stream-car');assert(car?.sectors);
    expect(car.sectors.length).toBeLessThanOrEqual(stream.sectorCount);
    const timing=buildSectorTimingIndex(projected,[{id:'stream-car'}]).get('stream-car');expect(timing).toBeDefined();
    for(const update of capture.sectorUpdates){
     seen.add(update.status);
-    const persisted=car.sectors.find((s:any)=>s.sectorIndex===update.sectorIndex);
+    const persisted=car.sectors.find(s=>s.sectorIndex===update.sectorIndex);
+    assert(persisted);
     expect(persisted.lap).toBeGreaterThanOrEqual(update.lap);
     if(persisted.lap===update.lap){expect(persisted.revision).toBeGreaterThanOrEqual(update.revision);if(persisted.revision===update.revision)expect(persisted).toEqual(update);}
    }
@@ -59,12 +61,12 @@ describe.skipIf(!input || !engine)('actual C# sender → V3 parser → PostgreSQ
    }
    mixed ||= timing!.mixedLaps;
    // A normal poll without a new capture must not erase old results at five seconds.
-   const retained=(await db.query('select public.simhub_pace_merge_v1($1::jsonb,null,$2,$3::timestamptz) h',[JSON.stringify(history),'interop-transport','2026-11-17T20:00:06Z'])).rows[0].h;
+   const retained=(await db.query<{h:PaceHistory}>('select public.simhub_pace_merge_v1($1::jsonb,null,$2,$3::timestamptz) h',[JSON.stringify(history),'interop-transport','2026-11-17T20:00:06Z'])).rows[0].h;
    expect(retained).toEqual(history);
    projections.push(projected);
   }
   expect(priorToFullLap).toBe(true);expect(seen.has('provisional')).toBe(true);expect(seen.has('verified')).toBe(true);expect(mixed).toBe(true);
-  if(stream.kind==='clean'){expect(negative).toBe(true);expect(history.cars.find((c:any)=>c.id==='stream-car').sectors).toHaveLength(stream.sectorCount);}
+  if(stream.kind==='clean'){expect(negative).toBe(true);expect(history?.cars.find(c=>c.id==='stream-car')?.sectors).toHaveLength(stream.sectorCount);}
   else expect(seen.has('invalidated')).toBe(true);
   reports.push({sectorCount:stream.sectorCount,kind:stream.kind,frames:stream.wires.length,statuses:[...seen],priorToFullLap,mixed,negative,passed:true,projections});
  },30000);

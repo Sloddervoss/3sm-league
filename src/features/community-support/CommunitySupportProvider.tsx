@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { CommunitySupportContext } from "./supportContext";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { z } from "zod";
 import { useAuth } from "@/contexts/AuthContext";
 import type {
@@ -265,7 +266,7 @@ const saveRaceCostDrafts = (current: CommunitySupportState, drafts: SupportRaceC
   return { ...current, raceCosts };
 };
 
-type CommunitySupportStore = {
+export type CommunitySupportStore = {
   state: CommunitySupportState;
   loading: boolean;
   persistenceError: string | null;
@@ -287,8 +288,6 @@ type CommunitySupportStore = {
   resolvePayment: (id: string, action: "confirm" | "not_found", grossAmount?: number, feeAmount?: number, resolutionNote?: string) => boolean;
   clearLocalData: () => Promise<boolean>;
 };
-
-const CommunitySupportContext = createContext<CommunitySupportStore | null>(null);
 
 export const CommunitySupportProvider = ({ children }: { children: ReactNode }) => {
   const { user, isAdmin, isSuperAdmin } = useAuth();
@@ -533,10 +532,4 @@ export const CommunitySupportProvider = ({ children }: { children: ReactNode }) 
     clearLocalData,
   }), [state, loading, persistenceError, addLedgerEntry, removeLedgerEntry, addRecurringCost, toggleRecurringCost, removeRecurringCost, saveRaceCost, saveRaceCosts, initializeRaceCosts, removeRaceCost, addProduct, toggleProduct, toggleProductPublication, removeProduct, updateSettings, addPaymentIntent, resolvePayment, clearLocalData]);
   return <CommunitySupportContext.Provider value={value}>{children}</CommunitySupportContext.Provider>;
-};
-
-export const useCommunitySupport = () => {
-  const context = useContext(CommunitySupportContext);
-  if (!context) throw new Error("useCommunitySupport must be used within CommunitySupportProvider");
-  return context;
 };
