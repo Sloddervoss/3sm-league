@@ -55,6 +55,55 @@ Deno.test("pace uses filtered strategy times rather than the last lap; no tank r
   assert.equal(report.pace.races[0].metrics?.baselineMae, 0);
 });
 
+for (const tank of [false, true]) {
+  Deno.test(`validate final pace target before pairing (tank=${tank})`, () => {
+    const data = demo(), rows = data.races[0].rows;
+    if (!tank) {
+      for (const q of rows) {
+        delete q.startMl;
+        delete q.endMl;
+        delete q.frozen;
+      }
+    }
+    const target = rows.at(-1)!;
+    rows.at(-2)!.endGapMs = target.startGapMs = 1;
+    target.endGapMs = 250;
+    target.endedUs += 999;
+    const control = evaluate(data);
+    assert.equal(control.pace.races[0].paired, 6);
+    assert.equal(control.fuel.races[0].paired, tank ? 6 : 0);
+    assert.equal(control.decision, "NO-GO");
+    assert.equal(control.practiceEvidence, false);
+    assert.ok(control.pace.veto.includes("interval-coverage"));
+
+    for (const change of [
+      { endedUs: undefined }, { startedUs: undefined }, { endGapMs: undefined }, { startGapMs: undefined },
+      { endGapMs: 9999 }, { endGapMs: 251 }, { startGapMs: 0 }, { startGapMs: 1.5 },
+      { startedAt: target.startedAt + 1000 }, { startedUs: target.startedUs - 1 },
+      { endedUs: target.endedUs + 1 }, { startedUs: target.startedUs + 0.5 },
+      { endedUs: target.endedUs - 0.5 },
+    ]) {
+      const copy = structuredClone(data);
+      Object.assign(copy.races[0].rows.at(-1)!, change);
+      assert.throws(() => evaluate(copy), /invalid-row/, String(Object.keys(change)));
+    }
+
+    // Individually valid timestamps need not describe the same crossing.
+    target.startedUs++;
+    for (const missing of [false, true]) {
+      if (missing) rows.pop();
+      const report = evaluate(data), first = report.pace.races[0];
+      assert.equal(first.opportunities, 6);
+      assert.equal(first.issued, 6);
+      assert.equal(first.paired, 5);
+      assert.equal(first.issuedUnpaired, 1);
+      assert.ok(first.veto.includes("pair-coverage"));
+      assert.equal(report.decision, "NO-GO");
+      assert.equal(report.practiceEvidence, false);
+    }
+  });
+}
+
 Deno.test("independent denominator includes gaps, missing label and late confirmation", () => {
   const data = demo();
   const r = data.races[0];

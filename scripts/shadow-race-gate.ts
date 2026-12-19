@@ -94,8 +94,8 @@ type Chance = {
 const none = () => ({ issued: false, reference: false });
 const seconds = (q: LineLap) => (q.endMs - q.startMs) / 1000;
 function adjacent(a: Saved, b: Saved) {
-  return a.segment === b.segment && a.endMs === b.startMs && a.endedUs === b.startedUs &&
-    a.endGapMs === b.startGapMs;
+  return a.lap + 1 === b.lap && a.segment === b.segment && a.endMs === b.startMs &&
+    a.endedUs === b.startedUs && a.endedAt === b.startedAt && a.endGapMs === b.startGapMs;
 }
 function chances(input: Replay) {
   const all: Chance[] = [];
@@ -261,12 +261,18 @@ function validate(d: Replay) {
         q.sessionStartedAt,
         q.startedAt,
         q.endedAt,
+        q.startedUs,
+        q.endedUs,
         q.startMs,
         q.endMs,
         q.knownAt,
         q.policyVersion,
         q.scope.track,
       ].every((x) => Number.isSafeInteger(x) && x >= 0) ||
+      // Match processLineWindow even for targets never replayed as fuel or source rows.
+      ![q.startGapMs, q.endGapMs].every((n) => Number.isInteger(n) && n >= 1 && n <= 250) ||
+      Math.floor(q.startedUs / 1000) - 250 !== q.startedAt ||
+      Math.floor(q.endedUs / 1000) - 250 !== q.endedAt ||
       q.policyVersion < 1 || q.lap < 1 || q.startedAt < q.sessionStartedAt || q.endedAt <= q.startedAt ||
       q.knownAt < q.endedAt || seconds(q) < 1 || seconds(q) > 1800 ||
       ![q.startMl, q.endMl].every((v) => v === undefined || Number.isSafeInteger(v) && v >= 0)
