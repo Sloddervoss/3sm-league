@@ -64,19 +64,20 @@ internal static class MeasurementAnchorTests
         anchors.Observe(WearSample(1.0, Wear(80, 80, 50, 50), 1, 45), null, false);
         Check("A05", anchors.Drain().Count == 0, "een temperatuurverandering alleen levert geen wear-anker");
 
-        // Twee banden vervangen met een opgehoogde set-teller: bevestigd, per hoek.
+        // Two observed increases, but a total counter cannot identify mounted wheels.
         anchors.Observe(WearSample(20.0, Wear(100, 100, 50, 50), 2), "pit-seg-tyre-1", true);
         var twoTyres = anchors.Drain();
         var anchor = twoTyres.Count == 1 ? twoTyres[0] : null;
-        Check("A06", anchor != null && anchor.Kind == TyreAnchorTracker.KindWearRefreshConfirmed && anchor.Confirmed,
-            "wear omhoog plus TireSetsUsed omhoog is een bevestigde verversing");
-        Check("A07", anchor.SetGeneration.Corner(0) == 1 && anchor.SetGeneration.Corner(1) == 1
+        Check("A06", anchor != null && anchor.Kind == TyreAnchorTracker.KindWearValueChanged && !anchor.Confirmed
+            && anchor.ChangedCorners == 2 && anchor.WearBefore.Corner(0) == 80 && anchor.WearAfter.Corner(1) == 100,
+            "both increases preserved as observations, no proof of fitting");
+        Check("A07", anchor.SetGeneration.Corner(0) == 0 && anchor.SetGeneration.Corner(1) == 0
             && anchor.SetGeneration.Corner(2) == 0 && anchor.SetGeneration.Corner(3) == 0,
-            "setgeneratie telt alleen de twee hoeken die echt veranderden");
+            "no invented generation from an aggregate counter");
         Check("A08", anchor.Evidence.Channels.Contains("tire_sets_used") && anchor.Evidence.Channels.Contains("wear_percent")
             && anchor.Evidence.Source == "tire_sets_used",
             "het bewijs noemt de gebruikte kanalen, niet alleen 'er was bewijs'");
-        Check("A09", anchor.Record.Validate().Count == 0, "het bevestigde anker is een geldige rij");
+        Check("A09", anchor.Record.Validate().Count == 0, "het kandidaatanker is een geldige rij");
         var json = anchor.Record.ToJson();
         Check("A10", json.Contains("\"scale\":\"remaining_percent\"") && json.Contains("\"version\":1")
             && json.Contains("\"wearBefore\"") && json.Contains("\"wearAfter\""),
@@ -144,8 +145,9 @@ internal static class MeasurementAnchorTests
             "losing the worst zone does not prove a new tyre");
         zones[1] = new double?[] { 99, 99, 99 };
         anchors.Observe(WearSample(2, new TyreZoneReading(zones, null).MeasurementWear(), 3), null, false);
-        Check("A22", anchors.Drain().Single().Confirmed && anchors.Generation.Corner(1) == 1,
-            "other fully measured corners remain eligible");
+        var partial = anchors.Drain().Single();
+        Check("A22", !partial.Confirmed && partial.ChangedCorners == 1 && partial.WearAfter.Corner(1) == 99
+            && anchors.Generation.Corner(1) == 0, "other fully measured corners remain observable, not fitted");
         var snapshots = new TyreSnapshotTracker();
         snapshots.Update(new TyreZoneReading(zones, null), 200, 1, 3, false, T0, "same");
         anchors.Observe(WearSample(3, snapshots.MeasurementWear(), 3), null, false);
@@ -155,6 +157,15 @@ internal static class MeasurementAnchorTests
         anchors.Observe(WearSample(4, snapshots.MeasurementWear(), 4), null, false);
         Check("A23", anchors.Drain().Single().Kind == TyreAnchorTracker.KindSessionStart,
             "clock restart without a new ID cannot confirm a change");
+        foreach (var delta in new[] { -1, 0, 1 })
+        {
+            anchors = Tracker(out _, 8000);
+            for (int i = 0; i <= 4; i++)
+                anchors.Observe(WearSample(i, Wear(i < 2 ? 80 : 95, 80, 80, 80), i < 2 + delta ? 0 : 1), "pit-5", false);
+            var change = anchors.Drain().Skip(1).Single();
+            Check("A24/" + delta, !change.Confirmed && change.Record.WearAfterObservedAtUtc == T0.AddSeconds(2)
+                && change.SetGeneration.Corner(0) == 0, "initialization never confirms or retimes a change");
+        }
         TyreGateTests.SnapshotChecks(Check);
         return count;
     }

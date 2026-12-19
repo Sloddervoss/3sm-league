@@ -148,9 +148,10 @@ internal static class MeasurementPipelineTests
         Check("L14", lapFive != null && lapSix != null && lapFive.PitVisitIds[0] == lapSix.PitVisitIds[0],
             "beide rondes verwijzen naar hetzelfde pitVisitId");
         var wearEvent = pitOutbox.Due(T0.AddSeconds(20), 20, 5).Events
-            .Select(e => e.RowJson).FirstOrDefault(json => json.Contains("wear_refresh_confirmed"));
-        Check("L15", wearEvent != null && wearEvent.Contains("\"fl\":1") && wearEvent.Contains("\"fr\":0"),
-            "de nieuwe linkervoorband is bevestigd en de setgeneratie telt alleen FL");
+            .Select(e => e.RowJson).SingleOrDefault(json => json.Contains("wear_value_changed") && json.Contains("\"fl\":100"));
+        Check("L15", wearEvent != null && wearEvent.Contains("\"fl\":0") && wearEvent.Contains("\"fr\":0")
+            && saved.All(e => !e.RowJson.Contains("wear_refresh_confirmed")),
+            "FL increase retained without claiming a fitted tyre from pit intent and total counter");
         Check("L16", lapSix != null && lapSix.WearObservationIds != null
             && lapSix.WearObservationIds.Any(uid => wearEvent != null && wearEvent.Contains(uid)),
             "de ronde verwijst naar die wear-waarneming");
