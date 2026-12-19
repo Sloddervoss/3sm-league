@@ -435,6 +435,19 @@ internal static class MeasurementObservationSendTests
     }
 
     // -------------------------------------------------------------------- tests
+    private static void SeedSplitParent(MeasurementOutbox box, MeasurementIdFactory ids)
+    {
+        var pipeline = new MeasurementPipeline(box, ids, new SamplerOptions());
+        for (int i = 0; i <= 6000; ++i)
+        {
+            var wear = Math.Round(98.12 - Math.Floor(i / 350.0) * .32, 2);
+            pipeline.Observe(new TelemetrySample { ObservedAtUtc = T0.AddMilliseconds(i * 50),
+                SdkTick = 500000 + i, SessionTimeSeconds = i * .05, LapNumber = 1 + i / 2000,
+                ObservedSessionId = "sim-sub12345678-s1", TrackTempC = 23, AirTempC = 21,
+                LatAccelG = .2, LongAccelG = .1, FuelLitres = 40, Wear = new WearReading(wear, wear, wear, wear) });
+        }
+    }
+
     private static void SplitReplay(string mode, Action<string, bool, string> check)
     {
         var dir = NewDirectory();
@@ -443,18 +456,7 @@ internal static class MeasurementObservationSendTests
         var now = T0.AddMinutes(3);
         var ids = new MeasurementIdFactory();
         var bulk = mode == "legacy" || mode == "mixed";
-        if (bulk)
-        {
-            var pipeline = new MeasurementPipeline(box, ids, new SamplerOptions());
-            for (int i = 0; i <= 6000; ++i)
-            {
-                var wear = Math.Round(98.12 - Math.Floor(i / 350.0) * .32, 2);
-                pipeline.Observe(new TelemetrySample { ObservedAtUtc = T0.AddMilliseconds(i * 50),
-                    SdkTick = 500000 + i, SessionTimeSeconds = i * .05, LapNumber = 1 + i / 2000,
-                    ObservedSessionId = "sim-sub12345678-s1", TrackTempC = 23, AirTempC = 21,
-                    LatAccelG = .2, LongAccelG = .1, FuelLitres = 40, Wear = new WearReading(wear, wear, wear, wear) });
-            }
-        }
+        if (bulk) SeedSplitParent(box, ids);
         else
         {
             if (mode == "lanes")
@@ -511,9 +513,77 @@ internal static class MeasurementObservationSendTests
             "rows=" + rows.Count + " posts=" + string.Join(",", groups) + " confirmed=" + exact.Count + " pending=" + box.EventCount);
     }
 
+    private static void RetryTurns(int groups, bool mixed, Action<string, bool, string> check)
+    {
+        var dir = NewDirectory();
+        var box = Outbox(dir);
+        var store = Store(dir);
+        var ids = new MeasurementIdFactory();
+        var valid = true;
+        if (groups > 0)
+        {
+            // The mixed parent's lap child drains; splitting events alone leaves two retrying siblings.
+            if (groups == 1) SeedSplitParent(box, ids);
+            else for (int i = 0; i < 2; i++) box.Enqueue(Event(ids, i + 1), out _);
+            var parent = MeasurementFramePlanner.Plan(box.Due(T0, 20, 3), Caps, 100, new MeasurementLimits()).Batch;
+            valid &= parent.Events.Count == (groups == 1 ? 18 : 2) && parent.Laps.Count == (groups == 1 ? 3 : 0);
+            var wire = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Receipts", "over.json"))
+                .Replace("received\":20", "received\":" + parent.Events.Count)
+                .Replace("received\":3", "received\":" + parent.Laps.Count);
+            box.ApplyAck(MeasurementAckParser.Parse(wire, parent), T0);
+        }
+        var retries = box.Due(T0.AddDays(1), 64, 32).Events.ToDictionary(e => e.Uid, e => 0);
+        Capture(store, Row(Uid(880)));
+        var next = 900;
+        var handler = new CapturingHandler();
+        var turns = new List<bool>();
+        var mixedPosts = 0;
+        handler.Respond = (index, request, token) => {
+            var due = box.Due(T0.AddDays(1), 64, 32);
+            var events = due.Events.Where(e => request.Body.Contains(e.RowJson)).ToList();
+            var laps = due.Laps.Where(e => request.Body.Contains(e.RowJson)).ToList();
+            var retry = events.Any(e => retries.ContainsKey(e.Uid));
+            var observation = request.Body.Contains(Uid(880));
+            valid &= request.Bytes.Length < 24000 && laps.Count + (observation ? 1 : 0) <= 3;
+            if (retry)
+            {
+                valid &= laps.Count == 0 && !observation && events.Count == (groups == 1 ? 18 : 1);
+                foreach (var e in events) retries[e.Uid]++;
+            }
+            else if (laps.Count > 0)
+            {
+                turns.Add(observation);
+                if (events.Count > 0) mixedPosts++;
+            }
+            // Confirm only legacy rows, leaving the observation due for another cycle.
+            string Accept(List<OutboxEntry> rows) => Series(true, rows.Count, "[" + string.Join(",",
+                rows.Select(e => Id(e.Uid, e.RecordRevision))) + "]", "[]", "[]", "[]", null);
+            var eventAck = retry ? Series(false, events.Count, "[]", "[]", "[]", "[]", "aggregates_unsupported") : Accept(events);
+            return Task.FromResult(JsonResponse(202, "{\"measurements\":{\"events\":" + eventAck + ",\"laps\":" + Accept(laps) + "}}"));
+        };
+        for (int i = 0; i < 36; i++)
+        {
+            box = Outbox(dir); box.Load();
+            store = Store(dir); store.Load();
+            for (int j = box.LapCount; j < 9; j++) box.EnqueueLap(Row(Uid(next++), false), out _);
+            valid &= box.LapCount == 9;
+            if (mixed && turns.Count % 2 == 1 && box.EventCount == retries.Count) box.Enqueue(Event(ids, i + 10), out _);
+            Send(Coordinator(store, box, handler, null, Enabled()), Core, T0.AddMinutes(3 + 2 * i));
+            valid &= handler.RequestCount == i + 1;
+        }
+        check("split-turns-" + groups + (mixed ? "-mixed" : ""), valid && store.EntryCount == 1
+            && retries.Values.All(n => n >= 4) && (!mixed || mixedPosts == turns.Count / 2)
+            && turns.Count >= 12 && Enumerable.Range(0, turns.Count - 2).All(i => turns.Skip(i).Take(3).Count(v => v) == 1),
+            "posts=" + handler.RequestCount + " lapsPosts=" + turns.Count + " mixed=" + mixedPosts + " observations=" + turns.Count(v => v));
+    }
+
     public static int Run(Action<string, bool, string> check)
     {
         var count = 0;
+        RetryTurns(0, false, Check);
+        RetryTurns(1, false, Check);
+        RetryTurns(2, false, Check);
+        RetryTurns(2, true, Check);
         void Check(string id, bool ok, string evidence)
         {
             check(id, ok, evidence);

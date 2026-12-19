@@ -66,6 +66,8 @@ namespace ThreeSM.EnduranceConnector
             var groups = new List<string[]>();
             var rotated = new List<string[]>();
             var fromGroup = prior != null && prior.Groups.Any(g => g.Any(sent.Contains));
+            // Group selection hides ordinary observations; it must not consume their reserved turn.
+            if (fromGroup) next.Turn = prior.Turn;
             foreach (var group in prior?.Groups ?? new string[0][])
             {
                 if (group.Length == 0 && fromGroup) groups.Add(group);
