@@ -1943,6 +1943,8 @@ namespace ThreeSM.EnduranceConnector
                         PolicyTime = _visitDelivery?.PolicyUpdatedAt, PolicyVersion = _visitDelivery?.PolicyVersion ?? 0
                     };
                 }
+                tick.InPitStall = raw.StopFlag("PlayerCarInPitStall");
+                tick.FuelLitres = CaptureValueRules.FuelLitres(RawChannelReader.CaptureNumber(GetRaw(manager, Settings.FuelProperty)));
                 var body = _pitVisits.ObserveTick(_sessionId, ReadPitIdentity(manager, snapshot, player?.Id, player?.Name), session, raw,
                     GetNullableDouble(manager, Settings.SpeedProperty, false), player == null ? null : PaceBool(player, "LapValid"),
                     _pitRaceFlags, NonNegativeOrNull(GetNullableInt(manager, Settings.IncidentsProperty)),
