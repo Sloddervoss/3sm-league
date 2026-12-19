@@ -93,8 +93,18 @@ test('authorized Race: two visits, measured service, clean interior laps and con
   const [before] = await opportunities();
   assert.equal(before.blocksWithTwoPotentialAnchors,0);
   const unconfirmed = await replay();
-  assert.deepEqual(unconfirmed.report.rejected,{unknown_pit:4});
+  assert.deepEqual(unconfirmed.report.rejected,{unknown_pit:4,wear_increase:4});
   assert.equal(unconfirmed.report.wheelSamples,0);
+  // A higher reading and a counter step do not prove the start of a new set.
+  // Positive control: two fuel-only stops, stable counters and comparable zones.
+  await db.exec(`UPDATE simhub_tyre_observations SET set_fl=1,set_fr=1,set_rl=1,set_rr=1,
+    sets_used=1,sets_available=4,raw=jsonb_set(raw,'{wearEvidenceV1,counterMs}',
+      (SELECT raw#>'{wearEvidenceV1,counterMs}' FROM simhub_tyre_observations WHERE frame_sequence=1));
+    UPDATE simhub_tyre_observations SET wear_fl=99,wear_fr=99,wear_rl=99,wear_rr=99,
+      raw=jsonb_set(raw,'{wearPercent}',(SELECT jsonb_object_agg(corner,jsonb_build_object('l',99,'m',99,'r',99))
+        FROM unnest(ARRAY['fl','fr','rl','rr']) corner)) WHERE frame_sequence IN (1,2);
+    INSERT INTO simhub_tyre_stop_anchors SELECT 1,'transport',2,1,1,'fuel',t+interval '22 seconds' FROM origin`);
+  assert.equal((await replay()).report.wheelSamples,0);
   await db.exec(`INSERT INTO simhub_tyre_stop_anchors SELECT 1,'transport',240,1,1,'fuel',t+interval '265 seconds' FROM origin`);
   const {report,samples} = await replay();
   assert.equal(report.cleanLaps,2);
@@ -103,7 +113,7 @@ test('authorized Race: two visits, measured service, clean interior laps and con
   const [race] = await opportunities();
   assert.equal(race.blocksWithTwoPotentialAnchors,1);
   assert.equal(race.exits,2);
-  assert.equal(race.linkedAnswers,1);
+  assert.equal(race.linkedAnswers,2);
   await db.exec('UPDATE simhub_tyre_observations SET observed_at=received_at WHERE frame_sequence=261');
   assert.deepEqual((await replay()).report.rejected,{invalid_frame:4});
   await db.exec('UPDATE pitwall_learning.account_policy SET personal_fit_enabled=false');
