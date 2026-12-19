@@ -54,6 +54,7 @@ WITH base AS MATERIALIZED (
    ORDER BY wheel
  ) zones,
    CASE WHEN jsonb_typeof(clocks->'epoch')='string' AND (clocks->>'epoch') COLLATE "C" ~ '^[0-9a-f]{32}$'
+     AND (clocks->>'epoch') NOT IN (replace(s.device_id::text,'-',''),replace(s.owner_user_id::text,'-',''))
      AND clocks=jsonb_build_object('epoch',clocks->'epoch','zoneMs',clocks->'zoneMs','counterMs',clocks->'counterMs')
      AND CASE WHEN jsonb_typeof(clocks->'zoneMs')='array' AND jsonb_typeof(clocks->'counterMs')='array'
        THEN jsonb_array_length(clocks->'zoneMs')=12 AND jsonb_array_length(clocks->'counterMs')=4 END

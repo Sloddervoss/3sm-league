@@ -169,6 +169,42 @@ test('both private streams preserve masks and old fields; aggregate never infers
   }
 });
 
+test('compact device and owner UUIDs invalidate only evidence in both streams', async t => {
+  const db = await fixture(t);
+  const device = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const owner = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const good = {epoch:'aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaab',zoneMs:Array(12).fill(1),counterMs:Array(4).fill(1)};
+  await db.exec(`DELETE FROM simhub_tyre_observations WHERE device_id<>1 OR session_key<>'1';
+    DELETE FROM simhub_devices WHERE id<>1;
+    DELETE FROM pitwall_learning.account_policy WHERE owner_user_id<>1;
+    ALTER TABLE pitwall_learning.account_policy ALTER owner_user_id TYPE uuid USING '${owner}'::uuid;
+    ALTER TABLE simhub_devices ALTER owner_user_id TYPE uuid USING '${owner}'::uuid,
+      ALTER id TYPE uuid USING '${device}'::uuid;
+    ALTER TABLE simhub_tyre_observations ALTER device_id TYPE uuid USING '${device}'::uuid;
+    ALTER TABLE simhub_tyre_stop_anchors ALTER device_id TYPE uuid USING '${device}'::uuid;
+    UPDATE simhub_lap_summaries SET device_id='${device}' WHERE device_id='1';
+    UPDATE simhub_tyre_observations SET raw=jsonb_set(raw,'{shadowRaceV1,owner}',to_jsonb('${owner}'::uuid))`);
+  const projections = [];
+  for (const id of [null,device,owner]) {
+    const evidence = id ? {...good,epoch:id.replaceAll('-','')} : good;
+    await db.query(`UPDATE simhub_tyre_observations SET raw=jsonb_set(raw,'{wearEvidenceV1}',$1::jsonb)`,[JSON.stringify(evidence)]);
+    for (const query of [operator,sql]) {
+      const rows = (await db.exec(query))[2].rows;
+      assert.equal(rows.length,1);
+      const {frames} = rows[0].json_build_object;
+      assert.equal(frames.length,1);
+      projections.push(frames[0]);
+    }
+    const audit = (await db.exec(aggregate))[2].rows[0].json_build_object;
+    assert.equal(audit.opportunitiesByKind.length,1);
+    assert.doesNotMatch(JSON.stringify(audit),/epoch|zoneMs|counterMs|aaaaaaaa|bbbbbbbb/);
+  }
+  const frame = projections[0];
+  assert.deepEqual(frame.evidence,good);
+  const rejected = {...frame,evidence:null};
+  assert.deepEqual(projections,[frame,frame,rejected,rejected,rejected,rejected]);
+});
+
 test('evidence is an exact, bounded frame-local allowlist, not raw or snapshot time', async t => {
   const db = await fixture(t);
   const at = Date.parse('2026-01-01T00:00:00Z');
