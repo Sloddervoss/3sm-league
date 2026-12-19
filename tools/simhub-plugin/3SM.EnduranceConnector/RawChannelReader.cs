@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace ThreeSM.EnduranceConnector
 {
@@ -450,6 +451,36 @@ namespace ThreeSM.EnduranceConnector
             return n == 0 ? (bool?)false : n == 1 ? (bool?)true : null;
         }
 
+        // A second source may veto a reading but must not supply a missing SDK green bit.
+        internal bool TryLineFlags(out uint flags)
+        {
+            flags = 0;
+            var value = ReadValue("SessionFlags");
+            if (value == null) return true;
+            if (value is Enum) value = Convert.ChangeType(value, Enum.GetUnderlyingType(value.GetType()), CultureInfo.InvariantCulture);
+            if (value is int) { flags = unchecked((uint)(int)value); return true; }
+            var n = CaptureNumber(value);
+            if (!n.HasValue || n > uint.MaxValue || n != Math.Truncate(n.Value)) return false;
+            flags = (uint)n.Value;
+            return true;
+        }
+
+        internal bool LineMatchesIfPresent(string name, double expected)
+        {
+            var value = ReadValue(name);
+            return value == null || CaptureNumber(value) == expected;
+        }
+
+        // Only cache the parse of this exact immutable string, never a previous
+        // player's answer. Weak keys do not retain session text after replacement.
+        private sealed class ElectricScalar
+        {
+            internal string Index;
+            internal bool? Electric;
+        }
+        private static readonly ConditionalWeakTable<string, ElectricScalar> ElectricBySource =
+            new ConditionalWeakTable<string, ElectricScalar>();
+
         // Some SimHub SDK builds omit DriverCarIsElectric from typed DriverInfo.
         // Read only the sibling scalar from this same SessionData.Raw field.
         // Never guess from fuel, a car name, a nested driver row or a prior poll.
@@ -467,7 +498,14 @@ namespace ThreeSM.EnduranceConnector
             var field = data.GetType().GetField("Raw", BindingFlags.Instance | BindingFlags.Public);
             var text = field?.GetValue(data) as string;
             if (string.IsNullOrEmpty(text) || text.Length > 2097152) return null;
-            bool found = false, inside = false, matched = false;
+            var parsed = ElectricBySource.GetValue(text, ParseElectric);
+            return parsed != null && parsed.Index == player.ToString(CultureInfo.InvariantCulture) ? parsed.Electric : null;
+        }
+
+        private static ElectricScalar ParseElectric(string text)
+        {
+            bool found = false, inside = false;
+            string index = null;
             bool? electric = null;
             using (var reader = new System.IO.StringReader(text))
             {
@@ -488,8 +526,8 @@ namespace ThreeSM.EnduranceConnector
                     const string ev = " DriverCarIsElectric:";
                     if (row.StartsWith(idx, StringComparison.Ordinal))
                     {
-                        if (matched || row.Substring(idx.Length).Trim() != player.ToString(CultureInfo.InvariantCulture)) return null;
-                        matched = true;
+                        if (index != null) return null;
+                        index = row.Substring(idx.Length).Trim();
                     }
                     if (row.StartsWith(ev, StringComparison.Ordinal))
                     {
@@ -499,7 +537,7 @@ namespace ThreeSM.EnduranceConnector
                     }
                 }
             }
-            return matched ? electric : null;
+            return new ElectricScalar { Index = index, Electric = electric };
         }
 
         internal double? PlayerClassFuelFraction(int player)

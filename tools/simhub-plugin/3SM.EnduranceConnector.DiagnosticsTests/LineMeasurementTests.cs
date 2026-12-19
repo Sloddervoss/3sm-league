@@ -23,7 +23,9 @@ internal static class LineMeasurementTests
         F("PlayerCarTowTime", mode == "tow" ? 1 : 0); B("IsOnTrack", true); B("IsOnTrackCar", true);
         B("OnPitRoad", mode == "pit"); B("PlayerCarInPitStall", false);
         channels.Add(("SessionTime", 5, BitConverter.GetBytes(mode == "clock" ? double.NaN : ms / 1000d)));
-        if (mode != "flags") channels.Add(("SessionFlags", 3, BitConverter.GetBytes(mode == "yellow" ? 0x4004 : mode == "wave" ? 0x8004 : mode == "start" ? 0x20000000 : mode == "red" ? 0x10 : 4)));
+        if (mode != "flags") channels.Add(("SessionFlags", mode == "int-flags" ? 2 : 3, BitConverter.GetBytes(
+            mode == "yellow" ? 0x4004 : mode == "wave" ? 0x8004 : mode == "start" ? 0x20000000 : mode == "red" ? 0x10 :
+            mode == "service" ? 0x10040004 : mode == "no-green" ? 0x10040000 : 4)));
         var distance = (ms % 10000) / 10000f;
         F("LapDistPct", distance); F("Throttle", mode == "pedal" ? float.NaN : ms % 10000 < 1000 ? 0 : 1); F("Brake", 0);
         if (mode != "dry") F("FuelLevel", 60 - ms * .0003f + (mode == "fill" ? 10 : 0));
@@ -46,12 +48,27 @@ internal static class LineMeasurementTests
         {
             Put(header, c.type); Put(header + 4, offset); Put(header + 8, c.bytes.Length / IrSdkImage.SizeOf(c.type));
             Encoding.ASCII.GetBytes(c.name).CopyTo(bytes, header + 16);
-            if (c.name == "FuelLevel") bytes[header + 112] = (byte)(mode == "unit" ? 'W' : 'l');
+            if (c.name == "FuelLevel") bytes[header + 112] = (byte)(mode == "unit" ? 'W' : mode == "upper" ? 'L' : 'l');
             c.bytes.CopyTo(bytes, data + offset); offset += c.bytes.Length; header += 144;
+        }
+        if (mode == "rotating" || mode == "truncated")
+        {
+            // Public shared-memory fixture: tick order 2004 / 2005 / 2003, not SessionTick.
+            Array.Resize(ref bytes, data + 3 * size);
+            Array.Copy(bytes, data, bytes, data + size, size);
+            Put(32, 3); Put(48, 2004); Put(64, 2005); Put(68, mode == "truncated" ? bytes.Length : data + size);
+            Put(80, 2003); Put(84, data + 2 * size); Put(data, lap - 1);
         }
         return IrSdkImage.Parse(bytes, bytes.Length);
     }
 
+    private sealed class Session
+    {
+        public string Raw;
+        public object DriverInfo { get; set; }
+    }
+
+    private const string Ice = "DriverInfo:\n DriverCarIdx: 0\n DriverCarIsElectric: 0\n Drivers:\n";
     private static List<LapAggregate> Ride(string scenario, string type = "Race")
     {
         var rows = new List<LapAggregate>();
@@ -80,12 +97,21 @@ internal static class LineMeasurementTests
                 AirTempC = 20, TrackTempC = 30, LatAccelG = 1, LongAccelG = 0
             };
             IrSdkImage.PopulateResetEvidence(s, sdk);
+            var session = new Session {
+                DriverInfo = new { DriverCarIdx = mode == "index" ? 1 : 0 },
+                Raw = mode == "electric" ? Ice.Replace("Electric: 0", "Electric: 1") : mode == "no-ev" ? null :
+                    mode == "wrong-car" ? Ice.Replace("Idx: 0", "Idx: 1") : mode == "duplicate" ? Ice + Ice : Ice
+            };
+            var telemetry = new { PlayerCarIdx = mode == "player" ? 1 : 0, SessionUniqueID = mode == "uid" ? 43 : 42,
+                SessionFlags = mode == "raw-yellow" ? 0x104u : 4u };
+            var raw = new RawChannelReader(new { RawData = new { SessionData = session, Telemetry = telemetry } }, null);
             IrSdkImage.PopulateLineEvidence(s, sdk, mode == "transition" ? "Practice" : type, mode != "ambiguous",
-                lap - 1, mode == "index" ? 1 : 0, mode == "raw-yellow" ? 0x104u : 4u, mode == "electric");
+                lap - 1, raw);
             if (mode == "stale") s.SessionTimeSeconds += 1;
             if (mode == "null-stall") s.InPitStall = null;
             if (mode == "duplicate-pit") { s.SdkTick -= 20; s.OnPitRoad = true; }
             if (mode == "driver-gap") s.CurrentDriverId = null;
+            if (mode == "driver-unknown") s.CurrentDriverId = " Unknown ";
             if (mode == "reset") s.ResetOrTow = true;
             if (mode == "rollback") s.SdkTick = 0;
             if (mode == "source-null") s.ResetSourceTime = null;
@@ -101,6 +127,23 @@ internal static class LineMeasurementTests
         void Test(bool ok, string detail) => check("LINE" + (++n), ok, detail);
         MeasurementLineV1Dto Line(LapAggregate r) => r.ObservationResult?.Observation?.LineV1;
         MeasurementLineV1Dto Second(string mode) => Ride(mode).Where(x => x.LapNumber == 2).Select(Line).SingleOrDefault();
+        var latest = Image(20000, 3, "rotating");
+        Test(latest?.TickCount == 2005 && latest.ReadScalar("Lap", IrSdkImage.TypeInt) == 3
+            && latest.ReadScalar("SessionTime", IrSdkImage.TypeDouble) == 20, "latest SDK tick and values from same slot");
+        Test(Image(20000, 3, "truncated") == null, "invalid newest slot cannot fall back to stale slot zero");
+        var data = new Session { Raw = Ice + new string(' ', 100000), DriverInfo = new { DriverCarIdx = 0 } };
+        var source = new { RawData = new { SessionData = data } };
+        var reader = new RawChannelReader(source, null);
+        Test(reader.StopFlag("DriverCarIsElectric", true) == null && reader.PlayerElectric(0) == false
+            && reader.PlayerElectric(1) == null, "typed EV missing; exact raw player only");
+        long startBytes = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 50; i++) new RawChannelReader(source, null).PlayerElectric(0);
+        Test(GC.GetAllocatedBytesForCurrentThread() - startBytes < 1000000, "no per-callback YAML rescan on unchanged source");
+        data.Raw = Ice.Replace("Electric: 0", "Electric: 1");
+        Test(reader.PlayerElectric(0) == true, "replace raw on same session object");
+        data.Raw = null;
+        Test(reader.PlayerElectric(0) == null, "lost raw never borrows previous value");
+        Test(Second("upper")?.StartMl == 57000, "SDK litres also accept uppercase L");
         foreach (var type in new[] { "Race", "Practice", "Offline Testing" })
         {
             var rows = Ride("", type);
@@ -113,7 +156,7 @@ internal static class LineMeasurementTests
         }
         foreach (var mode in new[] { "gap", "swap", "pit", "fill", "approach", "incident", "tow", "clock", "flags", "parade",
             "identity", "late", "revoked", "transition", "off", "v1", "ambiguous", "index", "stale", "red", "start", "null-stall",
-            "duplicate-pit", "driver-gap", "reset", "rollback", "source-null", "weak" })
+            "duplicate-pit", "driver-gap", "reset", "rollback", "source-null", "weak", "player", "uid", "int-flags", "driver-unknown" })
             Test(Second(mode) == null, "veto: " + mode);
         Test(Ride("late").Where(x => Line(x) != null).Select(x => x.LapNumber).SequenceEqual(new[] { 4 }), "late counter breaks both sides");
         var partial = Ride("edge-missing").Select(Line).Where(x => x != null).ToList();
@@ -122,7 +165,8 @@ internal static class LineMeasurementTests
         Test(Second("sdk-uid")?.EndMs == 20000, "SDK session uid, not transport");
         Test(Ride("", "Qualify").All(x => Line(x) == null), "unsupported session type");
         foreach (var mode in new[] { "yellow", "wave", "raw-yellow" }) Test(Second(mode)?.Regime == "caution", mode);
-        foreach (var mode in new[] { "unit", "electric" })
+        Test(Second("service")?.Regime == "free" && Second("no-green")?.Regime == "unknown", "hidden start lights and service permission are not green");
+        foreach (var mode in new[] { "unit", "electric", "wrong-car", "no-ev", "duplicate" })
         {
             var timeOnly = Second(mode);
             Test(timeOnly?.StartMs == 10000 && timeOnly.StartMl == null && timeOnly.EndMl == null, mode);

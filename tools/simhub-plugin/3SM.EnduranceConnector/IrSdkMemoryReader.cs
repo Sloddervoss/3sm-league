@@ -116,10 +116,18 @@ namespace ThreeSM.EnduranceConnector
                 if ((long)varHeaderOffset + (long)numVars * VariableHeaderSize > length) return null;
             }
 
-            // varBuf[0] is de buffer die de sim voor lezers klaarzet; tickCount dient alleen
-            // als bewijs dat er een frame is.
+            // Rotating slots: slot zero can lag behind, repeating a stale lap/time
+            // across a crossing. Use the highest buffer tick, not SessionTick.
+            if (length < MinimumHeaderBytes + (numBuf - 1) * 16) return null;
             var tickCount = ReadInt32(image, length, 48);
             var bufOffset = ReadInt32(image, length, 52);
+            for (var slot = 1; slot < numBuf; slot++)
+            {
+                var tick = ReadInt32(image, length, 48 + slot * 16);
+                if (tick <= tickCount) continue;
+                tickCount = tick;
+                bufOffset = ReadInt32(image, length, 52 + slot * 16);
+            }
             if (bufOffset < 0 || (long)bufOffset + bufLen > length) return null;
 
             var variables = new Dictionary<string, IrSdkVariable>(numVars, StringComparer.Ordinal);
@@ -239,7 +247,7 @@ namespace ThreeSM.EnduranceConnector
         }
 
         internal static void PopulateLineEvidence(TelemetrySample sample, IrSdkImage image,
-            string sessionType, bool uniquePlayer, int? completed, double? driverIndex, uint? simHubFlags, bool? electric)
+            string sessionType, bool uniquePlayer, int? completed, RawChannelReader channels)
         {
             sample.Line = null;
             if (!sample.LineV1Enabled || !uniquePlayer || image == null || !image.Connected
@@ -258,17 +266,24 @@ namespace ThreeSM.EnduranceConnector
             if (c == null || !(uid > 0) || (c.SessionUniqueId.HasValue && c.SessionUniqueId != uid)
                 || !c.SessionNumber.HasValue || c.SessionNumber != image.ReadScalar("SessionNum", TypeInt)
                 || !flags.HasValue || !(incidents >= 0) || !(distance >= 0 && distance <= 1)
-                || !(player >= 0 && player < RawChannelReader.CarSlots) || player != driverIndex) return;
+                || !(player >= 0 && player < RawChannelReader.CarSlots) || channels == null
+                || player != channels.StopNumber("DriverCarIdx", true)
+                || !channels.LineMatchesIfPresent("PlayerCarIdx", player.Value)
+                || !channels.LineMatchesIfPresent("SessionUniqueID", uid.Value)
+                || !channels.LineMatchesIfPresent("SessionNum", c.SessionNumber.Value)) return;
+            uint simHubFlags;
+            if (!channels.TryLineFlags(out simHubFlags)) return;
             var combined = (uint)flags.Value;
-            if (simHubFlags.HasValue) combined |= simHubFlags.Value;
+            combined |= simHubFlags & ~4u;
             if ((combined & 0xE0000011u) != 0) return; // start sequence, red, checkered
             // SessionUniqueID is a telemetry scalar, not a SubSessionID or transport id.
             if (!c.SessionUniqueId.HasValue)
                 sample.ObservationLapContext = new ObservationLapContext(c.CarId, c.TrackId, c.TrackName,
                     c.TrackConfig, (int)uid.Value, c.SessionNumber);
             IrSdkVariable level;
-            bool litres = electric == false && image._variables.TryGetValue("FuelLevel", out level)
-                && string.Equals(level.Unit, "l", StringComparison.OrdinalIgnoreCase);
+            bool litres = image._variables.TryGetValue("FuelLevel", out level)
+                && string.Equals(level.Unit, "l", StringComparison.OrdinalIgnoreCase)
+                && channels.PlayerElectric((int)player.Value) == false;
             sample.Line = new LineSignals {
                 SessionType = sessionType, Distance = distance.Value, Flags = combined,
                 Incidents = (int)incidents.Value, Player = (int)player.Value,
