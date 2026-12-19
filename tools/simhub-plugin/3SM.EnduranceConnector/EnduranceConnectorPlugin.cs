@@ -1820,7 +1820,7 @@ namespace ThreeSM.EnduranceConnector
                 // server moet het blok kennen; een oude receiver geeft 422 op een nieuwe key).
                 // 0.7.1: niet meer elk frame — zie PublishTyres (wijziging of 30 s-hartslag).
                 Tyres = Settings.TyreTelemetryEnabled
-                    ? PublishTyres(CaptureTyres(rawChannels, sessionTimeSeconds, completedLaps), Settings.TyreSnapshotIntervalMilliseconds, onPitRoad == true)
+                    ? PublishTyres(CaptureTyres(rawChannels, sessionTimeSeconds, completedLaps), Settings.TyreSnapshotIntervalMilliseconds, onPitRoad)
                     : null,
             };
             var evidence = _pitVisits.AttachPending(frame);
@@ -1877,7 +1877,7 @@ namespace ThreeSM.EnduranceConnector
         /// het banden-anker (de wear van de set die eraf ging). Een gedempt frame op precies
         /// die flank zou dat anker stil laten vallen.
         /// </summary>
-        private V3Tyres PublishTyres(V3Tyres fresh, int intervalMilliseconds, bool inPitLane)
+        private V3Tyres PublishTyres(V3Tyres fresh, int intervalMilliseconds, bool? inPitLane)
         {
             if (fresh == null) return null;
             var now = DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond;
