@@ -245,7 +245,10 @@ export const parseTyreTelemetry = (value: unknown): TyreTelemetry | null => {
   const path = "payload.tyres";
   const r = record(value, path);
   nonEmpty(r, path);
-  allowKeys(r, ["observedAt", "sessionTimeSeconds", "lap", "trigger", "wearPercent", "carcassTempC", "sets", "compoundId", "environment", "pitEntry", "pressuresBar"], path);
+  // Private wire extension: never include it in TyreTelemetry (latest/events).
+  // Only the accepted, policy-checked history path validates and projects it.
+  allowKeys(r, ["observedAt", "sessionTimeSeconds", "lap", "trigger", "wearPercent", "carcassTempC", "sets", "compoundId", "environment", "pitEntry", "pressuresBar", "wearEvidenceV1"], path);
+  if ("wearEvidenceV1" in r && Object.keys(r).length === 1) return null;
   // Deze vier velden werden toegelaten maar niet teruggegeven; daardoor schreef de
   // ingest observed_at altijd NULL en was elke bandenwaarneming onbestemd in de tijd.
   const trigger = (value: unknown): string | null => {
