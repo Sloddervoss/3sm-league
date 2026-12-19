@@ -47,6 +47,7 @@ const contextClient: TelemetryContextClient = {
       eq: (column, value) => ({
         maybeSingle: async (): Promise<{ data: unknown; error: unknown }> => {
           const { data, error } = await service.from(table).select(columns).eq(column, value).maybeSingle();
+          if (data && !("minimum" in data)) return { data: null, error: "missing_policy" };
           return { data, error };
         },
       }),
@@ -175,6 +176,9 @@ Deno.serve(async (request) => {
       if (context.result === "invalid_payload") return jsonResponse(request, { error: "invalid_payload" }, 422);
       if (context.result === "not_bound") return jsonResponse(request, { error: context.result }, 403);
       if (context.result === "not_authority") return jsonResponse(request, { error: context.result }, 403);
+
+      if (context.result === "version_check_unavailable") return jsonResponse(request, { error: context.result }, 503);
+      if (context.result === "connector_update_required") return jsonResponse(request, { error: context.result }, 403);
 
       // Transactionality, write-time authority, source baselines and all event
       // writes live in the service-role-only database RPC; Edge makes one call.

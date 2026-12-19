@@ -1,3 +1,4 @@
+import { needsUpdate } from "./updateHold.ts";
 import { parseTelemetryV3Envelope, normalizeTelemetryEnvelope } from "../_shared/simhub.ts";
 import type {
   NormalizedTelemetryEnvelope,
@@ -27,6 +28,8 @@ export type ResolvedTelemetryContext = {
     | "not_bound"
     | "not_authority"
     | "invalid_payload"
+    | "version_check_unavailable"
+    | "connector_update_required"
     | "unsupported_version";
   normalized: NormalizedTelemetryEnvelope | null;
 };
@@ -35,7 +38,7 @@ export type ResolvedTelemetryContext = {
  * Resolve telemetry context from an authenticated device token and raw payload body.
  *
  * Flow:
- *  1. Hash token, look up device from simhub_devices table
+ *  1. Hash token, look up device with server-owned update policy
  *  2. Parse body via version dispatch (normalizeTelemetryEnvelope handles V1/V2/V3)
  *  3. Resolve device binding (event/team) from device endurance columns
  *  4. Check primary authority (device_role = 'primary', device_status = 'active_binding')
@@ -65,12 +68,13 @@ export const resolveTelemetryContext = async (
   // 1. Hash token and look up device
   const tokenHash = await sha256(token);
   const { data: device, error: deviceError } = await supabase
-    .from("simhub_devices")
-    .select("id, owner_user_id, race_id, team_id, endurance_event_id, endurance_team_id, device_status, device_role, revoked_at, connector_id, device_name")
+    .from("simhub_ingest_devices")
+    .select("id, owner_user_id, race_id, team_id, endurance_event_id, endurance_team_id, device_status, device_role, revoked_at, connector_id, device_name, minimum, health_version")
     .eq("token_hash", tokenHash)
     .maybeSingle();
 
-  if (deviceError || !device) {
+  if (deviceError) return mkResult("version_check_unavailable", null);
+  if (!device) {
     return mkResult("invalid_device", null);
   }
   const dev = device as unknown as {
@@ -78,6 +82,7 @@ export const resolveTelemetryContext = async (
     endurance_event_id: string | null; endurance_team_id: string | null;
     device_status: string | null; device_role: string | null; revoked_at: string | null;
     connector_id: string | null; device_name: string | null;
+    minimum: string | null; health_version: string | null;
   };
   if (dev.revoked_at) {
     return mkResult("revoked", null, dev.id);
@@ -113,6 +118,10 @@ export const resolveTelemetryContext = async (
     console.error("[ingest] payload afgekeurd", { code: code ?? "invalid_payload" });
     return mkResult("invalid_payload", null, dev.id);
   }
+
+  if (normalized.protocolVersion === 3 && needsUpdate(
+    normalized.source?.connectorVersion ?? dev.health_version, dev.minimum ?? null,
+  )) return mkResult("connector_update_required", null, dev.id);
 
   // 3-4. Resolve binding + check authority
   const eventId: string | null = dev.endurance_event_id ?? null;
