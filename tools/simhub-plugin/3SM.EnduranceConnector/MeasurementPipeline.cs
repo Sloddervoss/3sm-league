@@ -54,6 +54,8 @@ namespace ThreeSM.EnduranceConnector
         private PitServiceTracker _pits;
         private PitVisit _pendingExit;
         private int? _pendingExitLap;
+        private const int MaxExitRepeats = 16; // Same callback budget as PitVisitLearner.
+        private int _exitRepeats;
         private TyreAnchorTracker _anchors;
         private string _segmentId;
         private string _observedSessionId;
@@ -79,6 +81,7 @@ namespace ThreeSM.EnduranceConnector
         {
             ClearIdentity();
             _sampler.Reset();
+            _pendingExit = null;
             _pits = null;
             _anchors = null;
             _segmentId = _observedSessionId = _captureBinding = null;
@@ -155,6 +158,7 @@ namespace ThreeSM.EnduranceConnector
             var binding = _outbox.ActiveBinding;
             if ((_segmentId != null || _interruptedSession != null) && _captureBinding != binding) DiscardSegment();
             if (binding == null) return;
+            var previousUtc = _utc;
             if (!EnsureSession(sample)) return;
 
             if (_partialLapSession == null) _sampler.Offer(sample);
@@ -193,8 +197,17 @@ namespace ThreeSM.EnduranceConnector
             if (_pendingExit != null)
             {
                 var evidence = _pendingExit.PendingLapEvidence;
-                if (sample.ResetOrTow == true || sample.LapNumber != _pendingExitLap
+                // Keep the original exit clocks: callbacks neither confirm nor renew the deadline.
+                if (evidence != null && sample.SdkTick == evidence.SdkTick)
+                {
+                    if (++_exitRepeats > MaxExitRepeats || sample.ObservedAtUtc < previousUtc
+                        || (sample.ObservedAtUtc - evidence.ObservedAtUtc).TotalSeconds > .25
+                        || !SameExitTick(evidence, sample))
+                        _pendingExit = null;
+                }
+                else if (sample.ResetOrTow == true || sample.LapNumber != _pendingExitLap
                     || (evidence != null && (sample.OnPitRoad != false || sample.ResetSourceLap != _pendingExitLap
+                        || sample.ObservedAtUtc < previousUtc || !SameExitContext(evidence, sample)
                         || !PitServiceTracker.FreshStep(evidence, sample)))
                     || sample.ObservedAtUtc < _pendingExit.ExitedAtUtc
                     || (sample.ObservedAtUtc - _pendingExit.ExitedAtUtc.Value).TotalSeconds > PitServiceTracker.MaxEdgeTelemetryGapSeconds)
@@ -211,6 +224,40 @@ namespace ThreeSM.EnduranceConnector
             foreach (var aggregate in closed) EnqueueSummary(aggregate);
             // Partial identity can label a summary, but cannot authorize visit capture.
             if (!StrongSession(_observedSessionId)) sample.SegmentId = null;
+        }
+
+        private static bool SameExitContext(TelemetrySample a, TelemetrySample b)
+        {
+            var x = a.ObservationLapContext;
+            var y = b.ObservationLapContext;
+            return a.SegmentId == b.SegmentId && a.ObservedSessionId == b.ObservedSessionId
+                && a.CurrentDriverId == b.CurrentDriverId && a.CurrentDriverName == b.CurrentDriverName
+                && (a.ObservationPairingBinding == b.ObservationPairingBinding
+                    || ObservationBindingFence.SameBinding(a.ObservationPairingBinding, b.ObservationPairingBinding))
+                && (x == y || (x != null && y != null && x.CarId == y.CarId && x.TrackId == y.TrackId
+                    && x.TrackName == y.TrackName && x.TrackConfig == y.TrackConfig
+                    && x.SessionUniqueId == y.SessionUniqueId && x.SessionNumber == y.SessionNumber));
+        }
+
+        private static bool SameExitTick(TelemetrySample a, TelemetrySample b)
+        {
+            var x = a.Line;
+            var y = b.Line;
+            return SameExitContext(a, b) && a.SessionTimeSeconds == b.SessionTimeSeconds
+                && a.ObservationSchemaVersion == b.ObservationSchemaVersion && a.LineV1Enabled == b.LineV1Enabled
+                && a.TrackTempC == b.TrackTempC && a.AirTempC == b.AirTempC
+                && a.LatAccelG == b.LatAccelG && a.LongAccelG == b.LongAccelG
+                && a.LapNumber == b.LapNumber && a.ResetSourceLap == b.ResetSourceLap
+                && a.ResetSourceTime == b.ResetSourceTime && a.ResetOrTow == b.ResetOrTow
+                && a.OnPitRoad == b.OnPitRoad && a.InPitStall == b.InPitStall && a.FuelLitres == b.FuelLitres
+                && a.PitServiceFlagsRaw == b.PitServiceFlagsRaw && a.RequestedFuelLitres == b.RequestedFuelLitres
+                && a.TyreSetsUsed == b.TyreSetsUsed && a.Wear?.IncompleteCorners == b.Wear?.IncompleteCorners
+                && a.Wear?.FrontLeft == b.Wear?.FrontLeft && a.Wear?.FrontRight == b.Wear?.FrontRight
+                && a.Wear?.RearLeft == b.Wear?.RearLeft && a.Wear?.RearRight == b.Wear?.RearRight
+                && (x == y || (x != null && y != null && x.Distance == y.Distance && x.Player == y.Player
+                    && x.SessionType == y.SessionType && x.Flags == y.Flags && x.Incidents == y.Incidents
+                    && x.Traffic == y.Traffic && x.FieldLow == y.FieldLow && x.FieldHigh == y.FieldHigh
+                    && x.Fuel == y.Fuel && x.Throttle == y.Throttle && x.Brake == y.Brake));
         }
 
         /// <summary>
@@ -455,6 +502,7 @@ namespace ThreeSM.EnduranceConnector
                     if (target == current.LapNumber + 1)
                     {
                         _pendingExit = visit;
+                        _exitRepeats = 0;
                         _pendingExitLap = target;
                     }
                 }
