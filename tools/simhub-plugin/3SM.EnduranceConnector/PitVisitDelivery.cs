@@ -34,6 +34,7 @@ namespace ThreeSM.EnduranceConnector
         private long observed, fence, nextSweep;
         private CancellationTokenSource active;
         private Task work = Task.CompletedTask;
+        private Task launch = Task.CompletedTask;
         // A handler may outlive Dispose and the journal lease. Reserve only the
         // UID (UID/kind for facts) across instances, never a journal, credential or grant. At most
         // one journal's worth of outstanding sends, even across repeated opens.
@@ -244,7 +245,7 @@ namespace ThreeSM.EnduranceConnector
             }
         }
 
-        internal void Pump()
+        internal void Pump(TaskScheduler scheduler = null)
         {
             lock (gate)
             {
@@ -258,7 +259,18 @@ namespace ThreeSM.EnduranceConnector
                 if (row == null && now < nextSweep) return;
                 nextSweep = now + 60000;
                 var ticket = fence;
-                work = Task.Run(() => Deliver(row, ticket));
+                scheduler = scheduler ?? TaskScheduler.Default;
+                // The outer task ends when Deliver returns its Task: SendAsync has
+                // started (or the attempt was abandoned). Only work tracks the ACK.
+                // Snapshot one launch under the shared gate, never a moving backlog.
+                var before = parent?.launch;
+                var dispatch = before != null && !before.IsCompleted
+                    ? before.ContinueWith(_ => Deliver(row, ticket), CancellationToken.None,
+                        TaskContinuationOptions.DenyChildAttach, scheduler)
+                    : Task.Factory.StartNew(() => Deliver(row, ticket), CancellationToken.None,
+                        TaskCreationOptions.DenyChildAttach, scheduler);
+                if (!facts && row != null) launch = dispatch;
+                work = dispatch.Unwrap();
             }
         }
         private bool Current(Visit row, long ticket)
@@ -297,6 +309,7 @@ namespace ThreeSM.EnduranceConnector
                         using (var permission = CheckMarker())
                         {
                             if ((parent != null && parentPermission == null) || permission == null || !Current(row, ticket)) return;
+                            // Keep this before the first await: Pump orders linked HTTP starts here.
                             pending = client.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancel.Token);
                         }
                     }
