@@ -69,7 +69,7 @@ namespace ThreeSM.EnduranceConnector
         private PitVisitDelivery _visitDelivery;
         private string _visitBinding;
         private bool _visitInitialized, _visitHadGrant;
-        private long _visitRequest, _visitEpoch;
+        private long _visitRequest, _visitEpoch, _visitRequestGeneration;
         private string _visitVersion;
         private string _visitSegment;
         private readonly PitwallWire _pitwallWire = new PitwallWire();
@@ -1766,7 +1766,11 @@ namespace ThreeSM.EnduranceConnector
         private long BeginVisitRequest(ObservationPairingBinding binding)
         {
             lock (_visitGate)
-                return _visitBinding != null && _visitBinding == PitVisitTick.Key(binding) ? ++_visitRequest : 0;
+            {
+                if (_visitBinding == null || _visitBinding != PitVisitTick.Key(binding) || _visitDelivery == null) return 0;
+                _visitRequestGeneration = _visitDelivery.GrantGeneration;
+                return ++_visitRequest;
+            }
         }
 
         private void ObserveVisitResponse(long request, int status, string json)
@@ -1782,7 +1786,8 @@ namespace ThreeSM.EnduranceConnector
                     var version = _visitDelivery.PolicyVersion;
                     // Delivery validates server identity against the original key.
                     // A non-202 or transport error can only withdraw the capability.
-                    _visitDelivery.ObserveResponse(_visitBinding, status == 202 ? json : null);
+                    _visitDelivery.ObserveResponse(_visitBinding, status == 202 ? json : null,
+                        status == 202 ? (long?)_visitRequestGeneration : null, _visitVersion);
                     var after = _visitDelivery.PolicyUpdatedAt;
                     if (_visitHadGrant && (before == null || before != after || version != _visitDelivery.PolicyVersion))
                         _visitEpoch++;

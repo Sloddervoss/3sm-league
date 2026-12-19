@@ -13,7 +13,7 @@ using Visit = ThreeSM.EnduranceConnector.PitVisitDeliveryWire.Visit;
 
 namespace ThreeSM.EnduranceConnector
 {
-    // One writer, one outstanding request. No authority (or negotiated readiness)
+    // One writer, one foreground request. No authority (or negotiated readiness)
     // survives disposal. Only the original, closed visits and their scopes do.
     internal sealed class PitVisitDelivery : IDisposable
     {
@@ -33,7 +33,12 @@ namespace ThreeSM.EnduranceConnector
         private long observed, fence, nextSweep;
         private CancellationTokenSource active;
         private Task work = Task.CompletedTask;
-        private readonly Dictionary<string, Task> draining = new Dictionary<string, Task>();
+        // A handler may outlive Dispose and the journal lease. Reserve only the
+        // UID across instances, never a journal, credential or grant. At most
+        // one journal's worth of outstanding sends, even across repeated opens.
+        private static readonly HashSet<string> outstanding = new HashSet<string>();
+        private Version grantedConnector;
+        internal long GrantGeneration { get { lock (gate) return fence; } }
         private readonly int deadlineMs;
         private bool established;
         internal Task Work { get { lock (gate) return work; } }
@@ -77,7 +82,7 @@ namespace ThreeSM.EnduranceConnector
         }
         private void Revoke()
         {
-            fence++; version = 0; epoch = null;
+            fence++; version = 0; epoch = null; grantedConnector = null;
             if (active != null) active.CancelAfter(0);
         }
         private static Uri Target(string url)
@@ -111,11 +116,24 @@ namespace ThreeSM.EnduranceConnector
                 established = valid;
             }
         }
-        internal void ObserveResponse(string bindingKey, string responseJson)
+        internal void PurgeRevoked()
+        {
+            lock (gate)
+            {
+                if (disposed) return;
+                Revoke();
+                binding = token = scope = null;
+                endpoint = null; established = false;
+                Purge();
+            }
+        }
+        internal void ObserveResponse(string bindingKey, string responseJson, long? generation = null, string connector = null)
         {
             lock (gate)
             {
                 if (disposed || binding == null || bindingKey != binding) return;
+                // Compare and install under the same lock as HTTP revocation.
+                if (generation.HasValue && generation.Value != fence) return;
                 string updated = null; int policy = 0; bool denied = false;
                 try { policy = Wire.Capability(bindingKey, responseJson, out updated, out denied); }
                 catch (Exception) { policy = 0; }
@@ -123,6 +141,7 @@ namespace ThreeSM.EnduranceConnector
                 if (denied) Purge();
                 if (policy == 0) return;
                 version = policy; epoch = updated; observed = millis();
+                Version.TryParse(connector, out grantedConnector);
                 if (rows.Exists(v => !Matches(v))) Purge();
                 else Prune(v => false);
             }
@@ -158,9 +177,11 @@ namespace ThreeSM.EnduranceConnector
             {
                 if (disposed || fault || !work.IsCompleted || rows.Count == 0) return;
                 var now = millis();
-                foreach (var key in draining.Where(pair => pair.Value.IsCompleted).Select(pair => pair.Key).ToArray()) draining.Remove(key);
-                var row = Ready() && draining.Count < 2
-                    ? rows.Find(v => !v.Blocked && v.Due <= now && !draining.ContainsKey(v.Uid) && Matches(v)) : null;
+                Visit row = null;
+                if (Ready())
+                    lock (outstanding)
+                        if (outstanding.Count < Capacity)
+                            row = rows.Find(v => !v.Blocked && v.Due <= now && !outstanding.Contains(v.Uid) && Matches(v));
                 if (row == null && now < nextSweep) return;
                 nextSweep = now + 60000;
                 var ticket = fence;
@@ -176,7 +197,7 @@ namespace ThreeSM.EnduranceConnector
             using (var request = new HttpRequestMessage(HttpMethod.Post, (Uri)null))
             using (var cancel = new CancellationTokenSource())
             {
-                int status = 0; bool ack = false, denied = false;
+                int status = 0; bool ack = false, denied = false, upgrade = false, reserved = false;
                 try
                 {
                     Task<HttpResponseMessage> pending;
@@ -192,6 +213,11 @@ namespace ThreeSM.EnduranceConnector
                         // Same critical section as revocation, including the actual
                         // handler launch. No scheduled continuation can reuse a grant.
                         if (!Current(row, ticket)) return;
+                        lock (outstanding)
+                        {
+                            if (outstanding.Count >= Capacity || !outstanding.Add(row.Uid)) return;
+                            reserved = true;
+                        }
                         active = cancel;
                         cancel.CancelAfter(deadlineMs);
                         pending = client.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancel.Token);
@@ -201,17 +227,20 @@ namespace ThreeSM.EnduranceConnector
                     // a late result to touch this journal (even after restart).
                     if (await Task.WhenAny(pending, Task.Delay(deadlineMs)).ConfigureAwait(false) != pending)
                     {
-                        lock (gate) draining[row.Uid] = Drain(pending);
+                        reserved = false; // Transfer exclusive release to the drain.
+                        _ = Drain(pending, row.Uid);
+                        lock (gate) if (Current(row, ticket)) Complete(row, 0, false);
                         return;
                     }
                     using (var response = await pending.ConfigureAwait(false))
                     {
                         status = (int)response.StatusCode;
-                        if (status == 200 || status == 403)
+                        if (status == 200 || status == 403 || status == 426)
                         {
                             var data = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
                             if (status == 200) ack = data.Length <= 4096 && Wire.Ack(Wire.Utf8.GetString(data), row.Uid);
-                            else denied = data.Length <= 4096 && Wire.PolicyDenied(Wire.Utf8.GetString(data));
+                            else if (status == 403) denied = data.Length <= 4096 && Wire.Error(Wire.Utf8.GetString(data), "policy_denied");
+                            else upgrade = data.Length <= 4096 && Wire.Error(Wire.Utf8.GetString(data), "connector_update_required");
                         }
                     }
                 }
@@ -221,20 +250,32 @@ namespace ThreeSM.EnduranceConnector
                     lock (gate)
                     {
                         if (active == cancel) active = null;
-                        if (Current(row, ticket))
+                        if (reserved) lock (outstanding) outstanding.Remove(row.Uid);
+                        if (reserved && denied && ticket == fence && !cancel.IsCancellationRequested)
+                        {
+                            // Expiring readiness cannot invalidate a proven denial.
+                            Revoke(); Purge();
+                        }
+                        else if (reserved && Current(row, ticket))
                         {
                             if (cancel.IsCancellationRequested) Complete(row, 0, false);
-                            else if (denied) { Revoke(); Purge(); }
+                            else if (upgrade && grantedConnector != null && row.Connector < grantedConnector)
+                            {
+                                // The immutable older payload cannot be upgraded. The
+                                // negotiated running version still has its own grant.
+                                row.Blocked = true; Save();
+                            }
                             else Complete(row, status, ack);
                         }
                     }
                 }
             }
         }
-        private static async Task Drain(Task<HttpResponseMessage> pending)
+        private static async Task Drain(Task<HttpResponseMessage> pending, string uid)
         {
             try { (await pending.ConfigureAwait(false)).Dispose(); }
             catch (Exception) { }
+            finally { lock (outstanding) outstanding.Remove(uid); }
         }
         private void Complete(Visit row, int status, bool ack)
         {
