@@ -130,7 +130,7 @@ internal static class LineWireTests
                         new RawChannelReader(new { RawData = new {
                             SessionData = new { DriverInfo = new { DriverCarIdx = 0, DriverCarIsElectric = false } },
                             Telemetry = new { PlayerCarIdx = 0, SessionUniqueID = 42, SessionFlags = 4u }
-                        } }, null));
+                        } }, null), s.CurrentDriverName);
                     return s;
                 });
             }

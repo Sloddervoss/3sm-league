@@ -11,6 +11,7 @@ namespace ThreeSM.EnduranceConnector
         internal uint Flags;
         internal int Incidents, Player;
         internal bool? Traffic;
+        internal ulong FieldLow, FieldHigh;
         internal double? Fuel, Throttle, Brake;
     }
 
@@ -30,6 +31,7 @@ namespace ThreeSM.EnduranceConnector
         private int _pendingLap;
         private MeasurementLineV1Dto _pending;
         private bool _fuel, _pedals, _traffic, _unknown, _caution;
+        private ulong _seenLow, _seenHigh;
         private double _coast;
 
         internal void Reset()
@@ -37,6 +39,7 @@ namespace ThreeSM.EnduranceConnector
             _last = null;
             _start = null;
             _pending = null;
+            _seenLow = _seenHigh = 0;
         }
 
         private static bool Known(string value)
@@ -89,7 +92,13 @@ namespace ThreeSM.EnduranceConnector
         {
             if (!Safe(s)) { Reset(); return; }
             var a = _last;
-            if (a == null) { _last = s.LineSnapshot(); return; }
+            if (a == null)
+            {
+                _seenLow = s.Line.FieldLow;
+                _seenHigh = s.Line.FieldHigh;
+                _last = s.LineSnapshot();
+                return;
+            }
             var before = a.Line;
             var after = s.Line;
             var dt = (s.ResetSourceTime.Value - a.ResetSourceTime.Value) * 1000;
@@ -100,6 +109,7 @@ namespace ThreeSM.EnduranceConnector
             // Repeated callbacks do not add coverage; contradictory duplicates break the chain.
             if (a.SdkTick == s.SdkTick && dt == 0 && a.LapNumber == s.LapNumber && before.Distance == after.Distance
                 && before.Flags == after.Flags && before.Fuel == after.Fuel && a.FuelLitres == s.FuelLitres
+                && before.FieldLow == after.FieldLow && before.FieldHigh == after.FieldHigh
                 && before.Traffic == after.Traffic && before.Throttle == after.Throttle && before.Brake == after.Brake) return;
             if (s.SdkTick <= a.SdkTick || dt < 1 - 1e-6 || dt > 250 + 1e-6 || wall == 0)
             { Reset(); return; }
@@ -110,6 +120,12 @@ namespace ThreeSM.EnduranceConnector
             // reattached to a guessed lap. Both sides need new passage evidence.
             if (change < 0 || change > 1 || travel < 0 || travel > .05 || (change == 1 && travel == 0))
             { Reset(); return; }
+            // A -1/-1 slot is indistinguishable from unused until seen. Remember
+            // occupied slots across passages, including a one-callback appearance.
+            // A newly seen slot also leaves earlier coverage of this lap uncertain.
+            _unknown |= after.FieldLow != _seenLow || after.FieldHigh != _seenHigh;
+            _seenLow |= after.FieldLow;
+            _seenHigh |= after.FieldHigh;
             _last = s.LineSnapshot();
             if (change == 0)
             {
@@ -145,6 +161,7 @@ namespace ThreeSM.EnduranceConnector
             _fuel &= s.Fuel.HasValue && CaptureValueRules.FuelLitres(sample.FuelLitres).HasValue;
             _pedals &= s.Throttle >= 0 && s.Throttle <= 1 && s.Brake >= 0 && s.Brake <= 1;
             _traffic |= s.Traffic == true;
+            _unknown |= s.FieldLow != _seenLow || s.FieldHigh != _seenHigh;
             _caution |= (s.Flags & (0x8 | 0x100 | 0x4000 | 0x8000)) != 0;
             // A green bit together with unclassified flags is not proof of free running.
             const uint startHidden = 0x10000000, servicePermitted = 0x00040000;
