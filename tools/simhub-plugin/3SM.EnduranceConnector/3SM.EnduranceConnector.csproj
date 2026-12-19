@@ -92,6 +92,7 @@
     <!-- 0.7.2.0: pitbezoeken (intentie vs resultaat) en wear-ankers met bewijs. -->
     <Compile Include="PitServiceTracker.cs" />
     <Compile Include="PitVisitLearner.cs" />
+    <Compile Include="PitGateTracker.cs" />
     <Compile Include="PitVisitDelivery.cs" />
     <Compile Include="PitVisitDeliveryWire.cs" />
     <Compile Include="SectorProgressMonitor.cs" />
