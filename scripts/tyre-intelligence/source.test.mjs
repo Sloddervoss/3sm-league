@@ -23,7 +23,7 @@ async function fixture(t) {
     CREATE TABLE simhub_tyre_observations AS SELECT id device_id,age_days::text session_key,
       now()-make_interval(days=>age_days) received_at,now() observed_at,1 frame_sequence,'test' driver_name,
       1 endurance_event_id,1 endurance_team_id,1 lap,false on_pit_road,10 fuel_litres,1 set_fl,1 set_fr,1 set_rl,1 set_rr,
-      90 wear_fl,90 wear_fr,90 wear_rl,90 wear_rr,'sim_refresh' trigger,
+      90 wear_fl,90 wear_fr,90 wear_rl,90 wear_rr,'sim_refresh' trigger,1 sets_used,255 sets_available,
       jsonb_build_object('shadowRaceV1',jsonb_build_object('owner',id,'inCar',true,'capturedAt',now(),
         'race',age_days,'driver','test','car','car','track',id,'layout','layout','compound','dry')) raw
       FROM simhub_devices CROSS JOIN (VALUES (1),(3),(31)) ages(age_days);
@@ -58,8 +58,13 @@ test('authorized Race: two visits, measured service, clean interior laps and con
     CREATE TABLE origin AS SELECT now()-interval '10 minutes' t;
     INSERT INTO simhub_tyre_observations
     SELECT 1,'transport',t+make_interval(secs=>s+0.1),t+make_interval(secs=>measured),s,'test',
-      1,1,lap,pit,fuel,c,c,c,c,w,w,w,w,'sim_refresh',
-      jsonb_build_object('shadowRaceV1',jsonb_build_object('owner',1,'inCar',true,'capturedAt',t+make_interval(secs=>s),
+      1,1,lap,pit,fuel,c,c,c,c,w,w,w,w,'sim_refresh',c,5-c,
+      jsonb_build_object('wearPercent',(SELECT jsonb_object_agg(corner,jsonb_build_object('l',w,'m',w,'r',w))
+        FROM unnest(ARRAY['fl','fr','rl','rr']) corner),
+        'wearEvidenceV1',jsonb_build_object('epoch',repeat('a',32),
+          'zoneMs',array_fill(floor(extract(epoch FROM t+make_interval(secs=>measured))*1000),ARRAY[12]),
+          'counterMs',array_fill(floor(extract(epoch FROM t+make_interval(secs=>CASE WHEN c=1 THEN 1 ELSE 20 END))*1000),ARRAY[4])),
+        'shadowRaceV1',jsonb_build_object('owner',1,'inCar',true,'capturedAt',t+make_interval(secs=>s),
         'race','race1','driver','test','car','car','track',42,'layout','layout','compound',0))
     FROM origin CROSS JOIN (VALUES
       (1,1,1,false,10,1,80),(2,1,1,true,10,1,80),(20,20,1,true,40,2,98),(21,20,1,false,40,2,98),
@@ -84,8 +89,7 @@ test('authorized Race: two visits, measured service, clean interior laps and con
     assert.equal(report.baselineMae,null);
     return {report, samples:[...collect(rows.slice(0,-1)).groups.values()][0].samples};
   }
-  const audit = source.split('\\if')[0]+readFileSync(new URL('./audit.sql',import.meta.url),'utf8');
-  const opportunities = async () => (await db.exec(audit))[2].rows[0].json_build_object.opportunitiesByKind;
+  const opportunities = async () => (await db.exec(aggregate))[2].rows[0].json_build_object.opportunitiesByKind;
   const [before] = await opportunities();
   assert.equal(before.blocksWithTwoPotentialAnchors,0);
   const unconfirmed = await replay();
@@ -105,4 +109,82 @@ test('authorized Race: two visits, measured service, clean interior laps and con
   await db.exec('UPDATE pitwall_learning.account_policy SET personal_fit_enabled=false');
   assert.deepEqual(await opportunities(),[]);
   assert.deepEqual((await db.exec(sql))[2].rows,[]);
+});
+
+const operator = source.replace(/\\if[^\n]*\n[\s\S]*?\\else/,'')
+  .replace(/\\if[\s\S]*?\\endif/,'').replace(/^\\endif$/gm,'');
+const aggregate = source.split('\\if')[0]+readFileSync(new URL('./audit.sql',import.meta.url),'utf8');
+
+test('both private streams preserve masks and old fields; aggregate never infers a drop from a mask', async t => {
+  const db = await fixture(t);
+  await db.exec(`DELETE FROM simhub_tyre_observations WHERE device_id<>1 OR session_key<>'1';
+    UPDATE simhub_tyre_observations SET raw=raw || '{"secret":"PRIVATE","pitEntry":{"wearPercent":{"fl":{"r":42}}}}'::jsonb;
+    CREATE TEMP TABLE seed AS SELECT * FROM simhub_tyre_observations;
+    TRUNCATE simhub_tyre_observations`);
+  const full = {fl:{l:89,m:88,r:84,extra:'PRIVATE'},fr:{l:0,m:100,r:99.97},rl:{l:4,m:5,r:6},rr:{l:7,m:8,r:9}};
+  const mask = {...full,fl:{l:89,m:88}};
+  const malformed = {fl:{l:'89',m:false,r:{secret:'PRIVATE'}},fr:[1,2,3],rl:{l:-1,m:101,r:[]}};
+  const sequence = [full,mask,full,{...full,fl:{...full.fl,r:83}},malformed,null];
+  await db.query(`INSERT INTO simhub_tyre_observations
+    SELECT device_id,session_key,received_at+i*interval '1 second',observed_at,i,driver_name,endurance_event_id,
+      endurance_team_id,lap,on_pit_road,fuel_litres,set_fl,set_fr,set_rl,set_rr,
+      (ARRAY[84,88,84,83,82,81])[i],wear_fr,wear_rl,wear_rr,trigger,sets_used,sets_available,
+      raw || jsonb_build_object('wearPercent',v)
+    FROM seed CROSS JOIN jsonb_array_elements($1::jsonb) WITH ORDINALITY AS x(v,i)`,[JSON.stringify(sequence)]);
+  const empty = Array.from({length:4},()=>[null,null,null]);
+  const zones = [[89,88,84],[0,100,99.97],[4,5,6],[7,8,9]];
+  for (const query of [operator,sql]) {
+    const [{json_build_object:block}] = (await db.exec(query))[2].rows;
+    assert.doesNotMatch(JSON.stringify(block),/PRIVATE|pitEntry|shadowRaceV1/);
+    assert.deepEqual(block.frames.map(f=>f.zones),[zones,[[89,88,null],...zones.slice(1)],zones,
+      [[89,88,83],...zones.slice(1)],empty,empty]);
+    assert.deepEqual(block.frames.map(f=>f.wear[0]),[84,88,84,83,82,81]);
+    for (const f of block.frames) {
+      assert.equal(f.evidence,null);
+      assert.equal(f.setsUsed,1);
+      assert.equal(f.setsAvailable,255);
+      assert.deepEqual(f.sets,[1,1,1,1]);
+    }
+  }
+  const audit = (await db.exec(aggregate))[2].rows[0].json_build_object;
+  assert.equal(audit.opportunitiesByKind[0].roadDropFrames,1);
+  assert.doesNotMatch(JSON.stringify(audit),/PRIVATE|zones|wearPercent|epoch|counterMs|zoneMs/);
+  await db.exec(`UPDATE simhub_tyre_observations SET raw=jsonb_set(raw,'{wearPercent,fl,r}','83.95') WHERE frame_sequence=4`);
+  assert.equal((await db.exec(aggregate))[2].rows[0].json_build_object.opportunitiesByKind[0].roadDropFrames,0);
+  // An unbound frame remains a boundary even when the same proof returns.
+  await db.exec(`UPDATE simhub_tyre_observations SET raw=raw-'shadowRaceV1' WHERE frame_sequence=2`);
+  for (const query of [operator,sql]) {
+    const blocks = (await db.exec(query))[2].rows;
+    assert.deepEqual(blocks.map(row=>row.json_build_object.frames.map(f=>f.seq)).sort(),[[1],[3,4,5,6]]);
+  }
+});
+
+test('evidence is an exact, bounded frame-local allowlist, not raw or snapshot time', async t => {
+  const db = await fixture(t);
+  const at = Date.parse('2026-01-01T00:00:00Z');
+  const good = {epoch:'0123456789abcdef'.repeat(2),zoneMs:[null,...Array(11).fill(at+25)],counterMs:[at,1,null,at-1]};
+  const bad = [null,1,[],{},'PRIVATE',{...good,extra:'PRIVATE'},{...good,epoch:good.epoch.toUpperCase()},
+    {...good,epoch:'a'.repeat(31)},{...good,epoch:1},{...good,zoneMs:[]},{...good,counterMs:{}},
+    {...good,zoneMs:null},{...good,counterMs:[1,2,3,4,5]},{epoch:good.epoch,zoneMs:good.zoneMs}];
+  for (const key of ['zoneMs','counterMs']) for (const value of [0,-1,1.1,'1',true,[],{secret:'PRIVATE'},at+26,1e100]) {
+    bad.push({...good,[key]:[...good[key].slice(0,-1),value]});
+  }
+  await db.exec(`DELETE FROM simhub_tyre_observations WHERE device_id<>1 OR session_key<>'1';
+    UPDATE simhub_tyre_observations SET raw=jsonb_set(raw,'{shadowRaceV1,capturedAt}','"2026-01-01T00:00:00Z"');
+    CREATE TEMP TABLE seed AS SELECT * FROM simhub_tyre_observations;
+    TRUNCATE simhub_tyre_observations`);
+  await db.query(`INSERT INTO simhub_tyre_observations
+    SELECT device_id,session_key,received_at+i*interval '1 second',observed_at,i,driver_name,endurance_event_id,
+      endurance_team_id,lap,on_pit_road,fuel_litres,set_fl,set_fr,set_rl,set_rr,wear_fl,wear_fr,wear_rl,wear_rr,
+      trigger,null,null,raw || jsonb_build_object('wearEvidenceV1',v)
+    FROM seed CROSS JOIN jsonb_array_elements($1::jsonb) WITH ORDINALITY AS x(v,i)`,[JSON.stringify([good,...bad,good])]);
+  for (const query of [operator,sql]) {
+    const blocks = (await db.exec(query))[2].rows;
+    assert.equal(blocks.length,1);
+    assert.doesNotMatch(JSON.stringify(blocks),/PRIVATE/);
+    const {frames} = blocks[0].json_build_object;
+    assert.deepEqual(frames.map(f=>f.evidence),[good,...bad.map(()=>null),good]);
+    assert.ok(frames.every(f=>f.at===at && f.setsUsed===null && f.setsAvailable===null));
+  }
+  assert.doesNotMatch(JSON.stringify((await db.exec(aggregate))[2].rows),/PRIVATE|epoch|0123456789abcdef|zoneMs|counterMs/);
 });
