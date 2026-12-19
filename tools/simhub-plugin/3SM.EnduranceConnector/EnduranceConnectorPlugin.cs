@@ -69,6 +69,7 @@ namespace ThreeSM.EnduranceConnector
         private PitVisitDelivery _visitDelivery;
         private string _visitBinding;
         private bool _visitInitialized, _visitHadGrant;
+        private bool _visitOptedOut;
         private long _visitRequest, _visitEpoch, _visitRequestGeneration;
         private string _visitVersion;
         private string _visitSegment;
@@ -1463,7 +1464,8 @@ namespace ThreeSM.EnduranceConnector
                             if (Volatile.Read(ref _ending) != 0) throw new OperationCanceledException(cancellationToken);
                             // Never allocate generation one over unproven data after settings
                             // loss. The combined settings save still permits pairing and core.
-                            if (!Settings.ObservationPairingGeneration.HasValue && !_measurementOutbox.PrepareFreshGeneration())
+                            if (!Settings.ObservationPairingGeneration.HasValue
+                                && (!PrepareFreshVisitGeneration() || !_measurementOutbox.PrepareFreshGeneration()))
                                 Settings.ObservationPairingGenerationPoisoned = true;
                             _deviceToken = Settings.CommitNewPair(result.DeviceId, result.OwnerUserId,
                                 result.DeviceToken, _deviceToken, ProtectToken,
@@ -1719,9 +1721,20 @@ namespace ThreeSM.EnduranceConnector
             var binding = Settings?.ObservationBinding();
             lock (_visitGate)
             {
-                if (_visitDelivery == null) return;
-                var allowed = Volatile.Read(ref _ending) == 0 && Volatile.Read(ref _pairingBusy) == 0
-                    && Settings != null && Settings.UseCentralRelay && Settings.ObservationOptIn
+                // End owns disposal. A tick already in progress is not a revocation.
+                if (_visitDelivery == null || Volatile.Read(ref _ending) != 0) return;
+                if (Settings != null && !Settings.ObservationOptIn)
+                {
+                    if (!_visitOptedOut)
+                    {
+                        SuspendVisits();
+                        _visitOptedOut = PurgeRevokedVisits();
+                    }
+                    return;
+                }
+                _visitOptedOut = false;
+                var allowed = Volatile.Read(ref _pairingBusy) == 0
+                    && Settings != null && Settings.UseCentralRelay
                     && identity != null && identity.HasAuthorization && identity.Token == _deviceToken
                     && ObservationBindingRules.SamePairing(identity.Binding, binding);
                 var key = allowed ? PitVisitTick.Key(binding) : null;
@@ -1737,6 +1750,32 @@ namespace ThreeSM.EnduranceConnector
                     _visitEpoch++;
                 }
                 catch (Exception) { SuspendVisits(); }
+            }
+        }
+
+        // Both authenticated bootstrap and Pair can allocate generation one.
+        // Never let an old journal with the very same key become current again.
+        private bool PrepareFreshVisitGeneration()
+        {
+            lock (_visitGate)
+            {
+                if (_visitDelivery == null || Volatile.Read(ref _ending) != 0) return false;
+                return PurgeRevokedVisits();
+            }
+        }
+
+        // Called only under _visitGate; a failed purge must not break core telemetry.
+        private bool PurgeRevokedVisits()
+        {
+            try
+            {
+                _visitDelivery.PurgeRevoked();
+                return true;
+            }
+            catch (Exception)
+            {
+                SimHub.Logging.Current.Warn("3SM pit visits: purge unavailable");
+                return false;
             }
         }
 
@@ -1849,6 +1888,7 @@ namespace ThreeSM.EnduranceConnector
                     tick = new PitVisitTick {
                         Utc = utc, StartSequence = PitVisitLearner.RacingFlags(_pitRaceFlags) ? (bool?)start : null,
                         Binding = _visitBinding, AuthorityEpoch = _visitEpoch, Version = _visitVersion,
+                        VisitConsent = _wearLaunch.VisitConsent,
                         Segment = _measurementPipeline?.ObservedSessionId == session.ObservedSessionId ? _visitSegment : null,
                         PolicyTime = _visitDelivery?.PolicyUpdatedAt, PolicyVersion = _visitDelivery?.PolicyVersion ?? 0
                     };
@@ -2117,6 +2157,8 @@ namespace ThreeSM.EnduranceConnector
         private string SerializePermittedTelemetry(TelemetryEnvelopeV3 envelope)
         {
             // Permission may have changed since capture, before the queued send.
+            if (Settings == null || !Settings.ObservationOptIn || !Settings.UseCentralRelay
+                || envelope.VisitConsent != _wearLaunch.VisitConsent) envelope.PitVisits = null;
             if (Settings == null || !Settings.TyreTelemetryEnabled) TyrePublishGate.RemoveWear(envelope);
             return SerializeWithinBudget(envelope);
         }
@@ -2868,6 +2910,7 @@ namespace ThreeSM.EnduranceConnector
                 var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                     "3SM Endurance Connector", "observation-ledger-v1.json");
                 var pristine = ConnectorSettings.PristineObservationLedger(path);
+                if (pristine && !Settings.ObservationPairingGeneration.HasValue && !PrepareFreshVisitGeneration()) return null;
                 Settings.CommitProspectiveObservation(() => this.SaveCommonSettings("ConnectorSettings", Settings), pristine);
                 return new ObservationProducerIdentity(_deviceToken, Settings.ObservationBinding());
             }

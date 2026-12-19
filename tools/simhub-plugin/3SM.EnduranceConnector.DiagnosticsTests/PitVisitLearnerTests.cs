@@ -308,7 +308,7 @@ internal static class PitVisitLearnerTests
     }
 
     internal static TelemetryEnvelopeV3 Replay(string fault = "", Action<string> deliver = null, Action<PitVisitEvidence> observeStop = null,
-        DateTime? entryUtc = null, string policyTime = "2026-10-30T00:00:00.123456Z", string binding = "key")
+        DateTime? entryUtc = null, string policyTime = "2026-10-30T00:00:00.123456Z", string binding = "key", object visitConsent = null)
     {
         var learner = new PitVisitLearner();
         var f = V3PayloadFixtureTests.BuildRepresentativeFrame();
@@ -369,6 +369,7 @@ internal static class PitVisitLearnerTests
             {
                 bool old = fault == "old" || fault == "upgrade" && time < 610 || fault == "consent" && time < 580 || problem == "deny";
                 tick = new PitVisitTick {
+                    VisitConsent = visitConsent,
                     Binding = problem == "binding" ? "other" : binding, AuthorityEpoch = problem == "epoch" ? 2 : 1,
                     Version = "0.8.0.0", Segment = problem == "segment" ? "seg-0123456789ac" : problem == "lost-segment" ? null : "seg-0123456789ab",
                     StartSequence = problem == "unknown-start" ? (bool?)null : problem == "start",

@@ -10,14 +10,27 @@ namespace ThreeSM.EnduranceConnector
     {
         private readonly object _gate = new object();
         private Permit _current;
+        // A queued legacy visit must not regain consent on a later opt-in.
+        // Unlike the launch permit this stamp survives unrelated wear changes.
+        private object _visitConsent;
+        internal object VisitConsent { get { lock (_gate) return _visitConsent; } }
 
         internal void Update(ConnectorSettings settings, Action<ConnectorSettings> update)
         {
             lock (_gate)
             {
                 var before = settings.TyreTelemetryEnabled;
+                var visits = settings.ObservationOptIn && settings.UseCentralRelay;
                 try { update(settings); }
-                finally { if (before != settings.TyreTelemetryEnabled) _current = null; }
+                finally
+                {
+                    if (before != settings.TyreTelemetryEnabled) _current = null;
+                    if (visits != (settings.ObservationOptIn && settings.UseCentralRelay))
+                    {
+                        _visitConsent = new object();
+                        _current = null;
+                    }
+                }
             }
         }
 
