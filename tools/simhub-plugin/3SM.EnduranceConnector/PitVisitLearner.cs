@@ -13,6 +13,7 @@ namespace ThreeSM.EnduranceConnector
         internal string Binding, Segment, Version, PolicyTime;
         internal int PolicyVersion;
         internal long AuthorityEpoch;
+        internal object VisitConsent { get; set; }
         internal DateTime Utc;
         internal bool? StartSequence;
         internal bool Dedicated { get { return PolicyTime != null || PolicyVersion != 0; } }
@@ -27,7 +28,7 @@ namespace ThreeSM.EnduranceConnector
 
         internal bool SameAuthority(PitVisitTick prior)
         {
-            return prior != null && Binding == prior.Binding && AuthorityEpoch == prior.AuthorityEpoch
+            return prior != null && Binding == prior.Binding && AuthorityEpoch == prior.AuthorityEpoch && VisitConsent == prior.VisitConsent
                 && Segment == prior.Segment && Version == prior.Version
                 && PolicyTime == prior.PolicyTime && PolicyVersion == prior.PolicyVersion;
         }
@@ -252,7 +253,8 @@ namespace ThreeSM.EnduranceConnector
             // a new trace. A reserved entry can never fall back on downgrade.
             if (_car.Valid && (tick == null ? _car.Context != null : !tick.SameAuthority(_car.Context)))
             {
-                var sameSource = tick != null && _car.Context != null && _car.Context.Binding == tick.Binding
+                var sameSource = tick != null && _car.Context != null && tick.VisitConsent == _car.Context.VisitConsent
+                    && _car.Context.Binding == tick.Binding
                     && _car.Context.Segment == tick.Segment && _car.Context.Version == tick.Version;
                 if (sameSource && _car.Visit != null && !_car.Context.Dedicated && tick.Dedicated
                     && _car.Context.AuthorityEpoch == tick.AuthorityEpoch) tick = _car.Context;
@@ -329,6 +331,7 @@ namespace ThreeSM.EnduranceConnector
                 return null;
             }
             if (evidence.Dedicated) return evidence;
+            frame.VisitConsent = _car.Context?.VisitConsent;
             frame.PitVisits = new List<V3PitVisit> { new V3PitVisit {
                     EntryPct = evidence.EntryPct, ExitPct = evidence.ExitPct, LaneSeconds = evidence.LaneSeconds,
                     StandingSeconds = evidence.StandingSeconds, StretchSeconds = evidence.StretchSeconds,
