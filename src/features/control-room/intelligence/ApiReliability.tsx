@@ -15,11 +15,11 @@ export function ApiReliability() {
   const nl = useLanguage().language === "nl";
   const title = nl ? "API-betrouwbaarheid" : "API reliability";
   const [open, setOpen] = useState(false);
-  return <section aria-label={title} className="min-w-0 rounded-2xl border border-white/10 bg-white/[0.03]">
-    <h2><button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
-      className="flex w-full items-center justify-between gap-2 rounded-2xl p-4 text-left font-heading text-xl font-black text-white hover:bg-white/5">
-      {title}<ChevronDown aria-hidden className={open ? "rotate-180" : ""} />
-    </button></h2>
+  return <section aria-label={title} className="min-w-0">
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+      className="flex w-52 max-w-full items-center gap-2 py-2 font-semibold text-gray-300 hover:text-white">
+      {title}<ChevronDown size={16} aria-hidden className={open ? "rotate-180" : ""} />
+    </button>
     {open && <ApiReport nl={nl} />}
   </section>;
 }
@@ -37,7 +37,7 @@ function ApiReport({ nl }: { nl: boolean }) {
     {query.isError || query.isPaused ? <p role="alert" className={warning}>{nl
       ? "API-rapport niet beschikbaar. Controleer je verbinding en toegang."
       : "API report unavailable. Check your connection and access."}</p>
-      : query.isPending ? <p role="status">{nl ? "API-metingen laden…" : "Loading API checks…"}</p>
+      : query.isPending ? null
       : !query.data ? <p role="status">{nl ? "Nog geen API-metingen ontvangen." : "No API readings received yet."}</p>
       : <Readings data={query.data} nl={nl} />}
   </div>;
