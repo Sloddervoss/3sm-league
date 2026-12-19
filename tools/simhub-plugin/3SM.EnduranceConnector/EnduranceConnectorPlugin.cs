@@ -374,7 +374,8 @@ namespace ThreeSM.EnduranceConnector
                 if (!string.Equals(targetDll, expectedTarget, StringComparison.OrdinalIgnoreCase))
                 { message = "De geladen plugin staat niet op het verwachte SimHub-pad; gebruik handmatige installatie."; return false; }
                 var installedHash = ComputeSha256(targetDll);
-                var readyEventName = "Local\\3SM.EnduranceConnector.Updater.Ready." + Guid.NewGuid().ToString("N");
+                var readyEventName = "Local\\3SM.EnduranceConnector.Updater."
+                    + (automatic ? "AutoReady." : "Ready.") + Guid.NewGuid().ToString("N");
                 var arguments =
                     "--pid " + QuoteArgument(currentProcess.Id.ToString()) +
                     " --started-utc-ticks " + QuoteArgument(currentProcess.StartTime.ToUniversalTime().Ticks.ToString()) +
@@ -392,51 +393,36 @@ namespace ThreeSM.EnduranceConnector
                 // handshake als de geharde updater verwacht.
                 using (var updaterLock = new FileStream(updaterExe, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (var readyEvent = new System.Threading.EventWaitHandle(false, EventResetMode.ManualReset, readyEventName))
+                using (var closed = automatic ? new EventWaitHandle(false, EventResetMode.ManualReset, readyEventName + ".Closed") : null)
+                using (var cancel = automatic ? new EventWaitHandle(false, EventResetMode.ManualReset, readyEventName + ".Cancel") : null)
                 {
                     if (automatic && !CanAutoRestart())
                     { message = "Automatische update uitgesteld tot na de sessie."; return false; }
-                    var updaterProcess = Process.Start(new ProcessStartInfo
+                    using (var updaterProcess = Process.Start(new ProcessStartInfo
                     {
                         FileName = updaterExe,
                         Arguments = arguments,
                         WorkingDirectory = stagingDirectory,
                         UseShellExecute = true,
                         Verb = "runas",
-                    });
-                    if (updaterProcess == null) { message = "De externe updater kon niet worden gestart."; return false; }
-                    if (!readyEvent.WaitOne(TimeSpan.FromSeconds(15)))
-                    { message = "De externe updater bevestigde zijn proceshandle niet op tijd."; return false; }
-                }
-
-                // MainWindow is eigendom van de UI-thread. Vanaf de achtergrondthread mag je hem
-                // niet eens lézen: dat gooit "The calling thread cannot access this object" en
-                // dan blijft de update steken terwijl de updater al klaarstaat. Alleen de
-                // dispatcher leest en sluit het venster.
-                var application = Application.Current;
-                if (application != null)
-                {
-                    var dispatcher = application.Dispatcher;
-                    if (dispatcher != null)
+                    }))
                     {
                         try
                         {
-                            _ = dispatcher.BeginInvoke(new Action(() =>
-                            {
-                                // A game may have started during UAC, the ready handshake
-                                // or while this callback was queued. Never force shutdown.
-                                if (automatic && !CanAutoRestart())
-                                {
-                                    SetUpdateStatus("Update uitgesteld · rond eerst je sessie af.");
-                                    return;
-                                }
-                                var window = application.MainWindow;
-                                if (window != null) window.Close();
-                            }));
+                            if (updaterProcess == null) { message = "De externe updater kon niet worden gestart."; return false; }
+                            if (!readyEvent.WaitOne(TimeSpan.FromSeconds(15)))
+                            { message = "De externe updater bevestigde zijn proceshandle niet op tijd."; return false; }
+
+                            if (RequestUpdateClose(automatic, closed)) return true;
+                            message = "Update uitgesteld; SimHub bleef open.";
+                            return false;
                         }
-                        catch (InvalidOperationException) { }
+                        finally
+                        {
+                            if (automatic && !closed.WaitOne(0)) cancel.Set();
+                        }
                     }
                 }
-                return true;
             }
             catch (Exception ex)
             {
@@ -444,6 +430,55 @@ namespace ThreeSM.EnduranceConnector
                 message = (ex.InnerException ?? ex).Message;
                 return false;
             }
+        }
+
+        private bool RequestUpdateClose(bool automatic, EventWaitHandle closed)
+        {
+            var application = Application.Current;
+            if (application == null || application.Dispatcher == null) return false;
+            var dispatcher = application.Dispatcher;
+            var operation = dispatcher.BeginInvoke(new Action(() =>
+            {
+                try
+                {
+                    var window = application.MainWindow;
+                    if (window == null) return;
+                    if (automatic && !CanAutoRestart())
+                    {
+                        SetUpdateStatus("Update uitgesteld · rond eerst je sessie af.");
+                        return;
+                    }
+                    if (!automatic) { window.Close(); return; }
+
+                    // Close() kan worden geannuleerd. Alleen Closed geeft de helper
+                    // toestemming en verbruikt het budget, nog op de UI-thread.
+                    EventHandler commit = (sender, args) =>
+                    {
+                        var now = DateTime.UtcNow;
+                        try
+                        {
+                            lock (_settingsGate)
+                            {
+                                Settings.LastAutoUpdateRestartUtcTicks = now.Ticks;
+                                this.SaveCommonSettings("ConnectorSettings", Settings);
+                            }
+                        }
+                        finally { closed.Set(); }
+                    };
+                    window.Closed += commit;
+                    try { window.Close(); }
+                    finally { window.Closed -= commit; }
+                }
+                catch (Exception ex)
+                {
+                    try { SimHub.Logging.Current.Warn("3SM Endurance: fout bij afsluiten: " + ex.GetType().Name); } catch { }
+                }
+            }));
+            // De handmatige knop draait zelf op de dispatcher; wacht daar nooit.
+            if (!automatic) return true;
+            if (!operation.Task.Wait(TimeSpan.FromSeconds(15)) && !operation.Abort())
+                operation.Task.Wait(); // reeds in uitvoering: houd signalen en installatieslot vast
+            return closed.WaitOne(0);
         }
 
         // Download + verifieer de update naar de staging-map (geen installatie).
@@ -600,9 +635,7 @@ namespace ThreeSM.EnduranceConnector
                     Exception failure;
                     if (LaunchUpdaterAndExit(remote, staged, out message, out failure))
                     {
-                        lock (_settingsGate) { Settings.LastAutoUpdateRestartUtcTicks = now.Ticks; this.SaveCommonSettings("ConnectorSettings", Settings); }
-                        SetUpdateStatus("Auto-update " + remote + " aangevraagd · wacht op een veilige herstart.");
-                        SimHub.Logging.Current.Info("3SM Endurance: auto-update " + remote + " aangevraagd (" + (launchMoment ? "bij starten" : "bij idle") + ").");
+                        SimHub.Logging.Current.Info("3SM Endurance: SimHub-venster gesloten voor auto-update " + remote + (launchMoment ? " bij starten." : " bij idle."));
                     }
                     else
                     {
