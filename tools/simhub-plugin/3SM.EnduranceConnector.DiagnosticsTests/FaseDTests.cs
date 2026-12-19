@@ -459,6 +459,7 @@ internal static class FaseDTests
             if (string.Equals(args[0], "--only-pit-visits", StringComparison.Ordinal))
             {
                 Group("PitVisitLearnerTests", () => PitVisitLearnerTests.Run(Check));
+                Group("PitVisitDeliveryTests", () => PitVisitDeliveryTests.Run(Check));
                 Group("PitwallWireTests", () => PitwallWireTests.Run(Check));
                 Group("V3PayloadFixtureTests", () => V3PayloadFixtureTests.Run(Check));
                 Console.WriteLine("SUMMARY PASS=" + passed + " FAIL=" + failed);
@@ -552,6 +553,7 @@ internal static class FaseDTests
               baselineChecks += Group("PaceSourceSelectionTests", () => PaceSourceSelectionTests.Run(Check));
               baselineChecks += Group("LapAttributionTests", () => LapAttributionTests.Run(Check));
             baselineChecks += Group("PitVisitLearnerTests", () => PitVisitLearnerTests.Run(Check));
+            baselineChecks += Group("PitVisitDeliveryTests", () => PitVisitDeliveryTests.Run(Check));
             baselineChecks += Group("SectorProgressTests", () => SectorProgressTests.Run(Check));
             baselineChecks += Group("MeasurementCoreTests", () => MeasurementCoreTests.Run(Check));
             baselineChecks += Group("MeasurementPitTests", () => MeasurementPitTests.Run(Check));
