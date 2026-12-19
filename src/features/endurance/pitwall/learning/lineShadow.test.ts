@@ -93,6 +93,9 @@ describe("private line worker", () => {
     const frozen = process([...previous, ...current]).frozen;
     expect(frozen?.status).toBe("issued");
     const target = rows(21).slice(3, 5);
+    const delayed = processLineWindow({ laps: [...previous, ...current, ...target], source: current[2].revision,
+      asOf: target[1].knownAt, since: 0, token: "fixture" });
+    expect(delayed.frozen).toMatchObject({ status: "refused", reason: "inputs-unavailable" });
     const saved = JSON.parse(JSON.stringify(frozen));
     current[2].frozen = saved;
     current[2].confirmedAt = current[2].knownAt + 10;

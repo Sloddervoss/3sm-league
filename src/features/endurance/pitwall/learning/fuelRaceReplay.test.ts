@@ -55,6 +55,48 @@ describe("fitted race shadow", () => {
       expect(freezeFuelRace(current, request, [{ ...history[0], closedAt: cutoff }, ...history.slice(1)])).toMatchObject({ reason: "no-fit" });
     }
   });
+  it.each([4, 5])("rejects issuance once lap %i is visible, even in isolation", lap => {
+    const { current, rows, request, history, frozen } = fixture();
+    const visible = rows[lap - 1];
+    const delayed = { ...current, asOf: visible.knownAt,
+      laps: current.laps.filter(q => q.session !== request.session || q.lap <= 3 || q === visible) };
+    expect(freezeFuelFeatures(delayed, request)).toBeNull();
+    expect(freezeFuelRace(delayed, request, history)).toMatchObject({ status: "refused", reason: "inputs-unavailable" });
+    expect(freezeFuelRace(current, request, history)).toEqual(frozen);
+  });
+  it("pins the single training pair's intervening revision through serialization", () => {
+    const { current, later, request, history } = fixture();
+    history[0].features = history[0].features.slice(0, 1);
+    const saved = JSON.parse(JSON.stringify(freezeFuelRace(current, request, history)));
+    expect(scoreFuelRace(saved, later).status).toBe("paired");
+    const mid = later.laps[3];
+    expect(saved.model.revisions).toContain(mid.revision);
+    mid.revision += "r";
+    expect(scoreFuelRace(saved, later)).toMatchObject({ reason: "invalidated" });
+    mid.endMs--;
+    expect(scoreFuelRace(saved, later)).toMatchObject({ reason: "invalidated" });
+    expect(freezeFuelRace(current, request, history)).toMatchObject({ reason: "no-fit" });
+  });
+  it("rejects both scores across a target correction in either order, but retains an independent pair", () => {
+    const { frozen, rows, later, history } = fixture();
+    const first = scoreFuelRace(frozen, later);
+    const other = freezeFuelRace({ ...later, asOf: rows[3].knownAt }, issue(rows[3]), history);
+    const independent = scoreFuelRace(other, { ...later, asOf: rows[5].knownAt });
+    expect(independent.status).toBe("paired");
+    rows[4].revision += "r";
+    rows[4].usedLitres = 4;
+    const corrected = scoreFuelRace(frozen, later);
+    expect(first).toMatchObject({ status: "paired", actual: 3.06 });
+    expect(corrected).toMatchObject({ status: "paired", actual: 4 });
+    const attempts = [first, independent, corrected];
+    const report = reportFuelRaces(attempts);
+    expect(report).toEqual(reportFuelRaces([...attempts].reverse()));
+    expect(report).toMatchObject({ paired: 1, equalRace: reportFuelRaces([independent]).equalRace });
+    expect(report.races[0].refusals).toEqual({ ambiguous: 2 });
+    expect(report.byIssueRegime[0].paired).toBe(1);
+    expect(reportFuelRaces([first, corrected]).equalRace).toBeNull();
+    expect(reportFuelRaces([first, JSON.parse(JSON.stringify(first))]).paired).toBe(1);
+  });
   it("prevents hindsight reconstruction after a revision or a delayed input", () => {
     const { current, request, history } = fixture();
     current.laps[0].knownAt = history[0].features[0].forecast.knownAt + 1;

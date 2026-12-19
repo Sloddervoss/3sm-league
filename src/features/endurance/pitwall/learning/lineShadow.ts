@@ -135,6 +135,12 @@ export function processLineWindow(w: LineWindow) {
     })),
   };
   if (!tank(s)) return { pace, attempt, summary };
+  const issue = { id: s.revision, session: s.session, sourceLap: s.lap, sourceRevision: s.revision };
+  // Check before the fuel/series filters can hide a completed lap (even without tank evidence).
+  if ([...current.keys()].some((lap) => lap > s.lap)) {
+    const frozen: FuelRaceFreeze = { status: "refused", reason: "inputs-unavailable", issue };
+    return { pace, attempt, summary, frozen };
+  }
 
   const history: ClosedFuelRace[] = [];
   for (const [session, group] of sessions) {
@@ -167,7 +173,7 @@ export function processLineWindow(w: LineWindow) {
       ...snapshot,
       laps: laps.filter((q) => q.session !== s.session || allowed.has(q.revision)),
     },
-    { id: s.revision, session: s.session, sourceLap: s.lap, sourceRevision: s.revision },
+    issue,
     selected,
   );
   return { pace, attempt, summary, frozen };
