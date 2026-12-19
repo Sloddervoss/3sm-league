@@ -60,10 +60,21 @@ namespace ThreeSM.EnduranceConnector
         private int _completedLaps;
         private bool _ended;
         private string _captureBinding;
+        private string _interruptedSession;
+        private string _candidate;
+        private DateTime _candidateSince;
+        private bool _skipPartialLap;
+        private int? _lap;
+        private long? _tick;
+        private double? _time;
+        private DateTime _utc;
+        private ObservationLapContext _context;
+        private string _driver;
 
         // Never flush an open local/previous epoch into a newly authorized queue.
         internal void DiscardSegment()
         {
+            ClearIdentity();
             _sampler.Reset();
             _pits = null;
             _anchors = null;
@@ -101,6 +112,7 @@ namespace ThreeSM.EnduranceConnector
         public void BeginSession(string observedSessionId)
         {
             if (_segmentId != null && !_ended) End("session_changed");
+            ClearIdentity();
             _ended = false;
             _captureBinding = _outbox.ActiveBinding;
             _lastAnchorKind = null;
@@ -114,13 +126,15 @@ namespace ThreeSM.EnduranceConnector
         /// <summary>Eén tick uit de SDK. Geen netwerk, geen pairing, geen verzendinterval.</summary>
         public void Observe(TelemetrySample sample)
         {
-            if (sample == null || sample.ObservedAtUtc == default(DateTime)) return;
+            if (sample == null) return;
+            sample.SegmentId = null; // Only an admitted tick can authorize visit capture.
+            if (sample.ObservedAtUtc == default(DateTime)) return;
             var binding = _outbox.ActiveBinding;
-            if (_segmentId != null && _captureBinding != binding) DiscardSegment();
+            if ((_segmentId != null || _interruptedSession != null) && _captureBinding != binding) DiscardSegment();
             if (binding == null) return;
-            EnsureSession(sample);
+            if (!EnsureSession(sample)) return;
 
-            _sampler.Offer(sample);
+            if (!_skipPartialLap) _sampler.Offer(sample);
             var closed = _sampler.Drain();
 
             _pits.Update(sample);
@@ -155,6 +169,8 @@ namespace ThreeSM.EnduranceConnector
             AttributeVisits(visits, closed);
 
             foreach (var aggregate in closed) EnqueueSummary(aggregate);
+            // Partial identity can label a summary, but cannot authorize visit capture.
+            if (!StrongSession(_observedSessionId)) sample.SegmentId = null;
         }
 
         /// <summary>
@@ -184,6 +200,7 @@ namespace ThreeSM.EnduranceConnector
             var closed = _sampler.Close(code);
             foreach (var aggregate in closed) EnqueueSummary(aggregate);
             _ended = true; // Keep final status readable, but never reuse this segment.
+            ClearIdentity();
             return closed;
         }
 
@@ -207,17 +224,107 @@ namespace ThreeSM.EnduranceConnector
             };
         }
 
-        private void EnsureSession(TelemetrySample sample)
+        private void ClearIdentity()
+        {
+            _interruptedSession = _candidate = _driver = null;
+            _context = null;
+            _lap = null;
+            _skipPartialLap = false;
+            _tick = null;
+            _time = null;
+            _utc = default(DateTime);
+        }
+
+        // BuildObservedSessionId emits sim-{sub|event|uid}N-sK. Only loss of
+        // components is ambiguous; a contradictory component is a hard boundary.
+        private static bool StrongSession(string session)
+        {
+            return session != null && (session.StartsWith("sim-sub", StringComparison.Ordinal)
+                || session.StartsWith("sim-event", StringComparison.Ordinal)
+                || session.StartsWith("sim-uid", StringComparison.Ordinal))
+                && session.LastIndexOf("-s", StringComparison.Ordinal) > 4;
+        }
+
+        private static bool MissingPart(string session, string observed)
+        {
+            if (!StrongSession(session)) return false;
+            int split = session.LastIndexOf("-s", StringComparison.Ordinal);
+            return observed == null || observed == session.Substring(0, split)
+                || observed == "sim" + session.Substring(split);
+        }
+
+        private bool Conflict(TelemetrySample sample)
+        {
+            var c = sample.ObservationLapContext;
+            return sample.SdkTick < _tick || sample.SessionTimeSeconds < _time
+                || sample.LapNumber < _lap || sample.ObservedAtUtc < _utc
+                || (_driver != null && sample.CurrentDriverId != null && sample.CurrentDriverId != _driver)
+                || (_context != null && c != null && (
+                    Changed(_context.CarId, c.CarId) || Changed(_context.TrackConfig, c.TrackConfig)
+                    || Changed(_context.TrackId, c.TrackId) || Changed(_context.SessionNumber, c.SessionNumber)
+                    || Changed(_context.SessionUniqueId, c.SessionUniqueId)));
+        }
+
+        private static bool Changed<T>(T previous, T current)
+        {
+            return previous != null && current != null && !EqualityComparer<T>.Default.Equals(previous, current);
+        }
+
+        private bool EnsureSession(TelemetrySample sample)
         {
             var observed = MeasurementIds.SanitizeObservedSessionId(sample.ObservedSessionId);
-            // Losing or recovering identity starts a segment; consecutive unknown ticks stay together.
-            if (_segmentId == null || _ended
-                || !string.Equals(observed, _observedSessionId, StringComparison.Ordinal))
+            var session = _interruptedSession ?? _observedSessionId;
+            bool missing = observed != session && MissingPart(session, observed);
+            // Normal intra-lap driver/context changes belong to the accumulator;
+            // only use them as a veto when handling an identity interruption.
+            bool conflict = (missing || _interruptedSession != null) && Conflict(sample);
+            if (sample.LapNumber > _lap) _skipPartialLap = false;
+            if (!_ended && _interruptedSession == null && missing && !conflict)
+            {
+                // Discard the damaged lap, including its observation and tracker
+                // baselines. Do not flush a fragment on each identity flicker.
+                _interruptedSession = session;
+                _candidate = observed;
+                _candidateSince = sample.ObservedAtUtc;
+                _sampler.Reset();
+                _pits = null;
+                _anchors = null;
+                _segmentId = _observedSessionId = null;
+            }
+            bool waiting = false;
+            if (_interruptedSession != null)
+            {
+                if (_candidate != observed)
+                {
+                    _candidate = observed;
+                    _candidateSince = sample.ObservedAtUtc;
+                }
+                // One second of stable identity lets trackers restart mid-lap.
+                // Never integrate a partial tail as a complete lap.
+                bool boundary = observed == session && sample.LapNumber > _lap;
+                waiting = !conflict && (missing || observed == session) && !boundary
+                    && (sample.ObservedAtUtc - _candidateSince).TotalSeconds < 1;
+                if (!waiting)
+                {
+                    BeginSession(observed);
+                    _skipPartialLap = !boundary && !conflict && (missing || observed == session);
+                }
+            }
+            else if (_segmentId == null || _ended || observed != _observedSessionId || conflict)
             {
                 BeginSession(observed);
             }
+
+            _tick = sample.SdkTick ?? _tick;
+            _time = sample.SessionTimeSeconds ?? _time;
+            _lap = sample.LapNumber ?? _lap;
+            _utc = sample.ObservedAtUtc;
+            _driver = sample.CurrentDriverId ?? _driver;
+            _context = sample.ObservationLapContext ?? _context;
+            if (waiting) return false;
             sample.SegmentId = _segmentId;
             sample.ObservedSessionId = _observedSessionId;
+            return true;
         }
 
         /// <summary>

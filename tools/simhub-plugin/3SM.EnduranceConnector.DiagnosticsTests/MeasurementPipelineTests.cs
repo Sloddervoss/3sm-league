@@ -265,6 +265,104 @@ internal static class MeasurementPipelineTests
         Check("L33", batch.Laps.Select(Summary).Any(x => x.SegmentId == gap
             && x.ObservedSessionId == null && x.FuelStartLitres == 60),
             "recovering the Race ID does not backfill the anonymous lap");
+        IdentityGaps(Check);
         return count;
+    }
+
+    private static void IdentityGaps(Action<string, bool, string> check)
+    {
+        const string strong = "sim-sub11-s1";
+        // transport/Probe.cs: one open lap, 20 Hz. Use the authorized fixture so
+        // that an unbound outbox cannot make a broken pipeline look green.
+        foreach (var gap in new[] { false, true })
+        {
+            var pipe = Pipeline(out var queue, strong);
+            for (int i = 0; i < 200; i++)
+                pipe.Observe(new TelemetrySample { ObservedAtUtc = T0.AddMilliseconds(50*i),
+                    SessionTimeSeconds = i*.05, SdkTick = i, LapNumber = 1,
+                    ObservedSessionId = gap && i%10 == 5 ? "sim-s1" : strong, FuelLitres = 40 });
+            check(gap ? "L35" : "L34", queue.LapCount == 0 && queue.DroppedLaps == 0
+                && (gap || pipe.Sampler.AcceptedCount == 200),
+                $"one lap open idDrop={gap} queued={queue.LapCount} dropped={queue.DroppedLaps}");
+        }
+
+        TelemetrySample Tick(int i, string id, int lap = 1) => new TelemetrySample {
+            ObservedAtUtc = T0.AddMilliseconds(i*50), SessionTimeSeconds = 10 + i*.05,
+            SdkTick = 100+i, LapNumber = lap, ObservedSessionId = id,
+            ObservationLapContext = new ObservationLapContext("car", 1, "track", "gp", 11, 1),
+            CurrentDriverId = "driver", FuelLitres = 60-i*.1, TrackTempC = 30, LatAccelG = 1,
+            Wear = new WearReading(90, 90, 90, 90), OnPitRoad = false };
+        foreach (var weak in new[] { "sim-s1", "sim-sub11", null })
+        {
+            var pipe = Pipeline(out var queue, strong);
+            pipe.Observe(Tick(0, strong));
+            var original = pipe.SegmentId;
+            var lost = Tick(1, weak);
+            lost.SegmentId = original;
+            lost.OnPitRoad = true;
+            lost.FuelLitres = 99;
+            pipe.Observe(lost);
+            check("L36-" + weak, lost.SegmentId == null && pipe.ObservedSessionId != strong,
+                "no visit segment or inherited identity while uncertain");
+            for (int i = 2; i < 100; ++i) pipe.Observe(Tick(i, strong, i < 40 ? 1 : 2));
+            pipe.Observe(Tick(100, strong, 3));
+            var rows = queue.Due(T0.AddMinutes(1), 20, 10);
+            var clean = rows.Laps.Select(Summary).SingleOrDefault(x => x.LapNumber == 2);
+            check("L37-" + weak, pipe.SegmentId != original && rows.Laps.Count == 1
+                && clean != null && clean.Complete == true && clean.FuelStartLitres == 56
+                && rows.Events.All(e => e.RowJson.Contains("session_start")),
+                "no delta across gap; next intact lap still complete");
+        }
+
+        var persistent = Pipeline(out var history, strong);
+        persistent.Observe(Tick(0, strong));
+        for (int i = 1; i < 60; i++) persistent.Observe(Tick(i, "sim-s1"));
+        var anonymous = persistent.SegmentId;
+        var partial = Tick(60, "sim-s1", 2);
+        persistent.Observe(partial);
+        persistent.Observe(Tick(61, "sim-sub22-s1", 2));
+        check("L38", anonymous != null && partial.SegmentId == null && persistent.SegmentId != anonymous
+            && persistent.ObservedSessionId == "sim-sub22-s1"
+            && history.Due(T0.AddMinutes(1), 20, 10).Laps.Select(Summary)
+                .Any(x => x.SegmentId == anonymous && x.ObservedSessionId == "sim-s1" && x.Complete == false),
+            "sustained partial identity gets own segment, never relabelled");
+
+        foreach (var change in new[] { "clock", "tick", "lap", "car", "track", "layout", "driver", "strong" })
+        {
+            var pipe = Pipeline(out _, strong);
+            pipe.Observe(Tick(0, strong, 2));
+            var old = pipe.SegmentId;
+            pipe.Observe(Tick(1, "sim-s1", 2));
+            var next = Tick(2, change == "strong" ? "sim-sub22-s1" : strong, 2);
+            if (change == "clock") next.SessionTimeSeconds = 1;
+            if (change == "tick") next.SdkTick = 1;
+            if (change == "lap") next.LapNumber = 1;
+            if (change == "car") next.ObservationLapContext = new ObservationLapContext("other", 1, "track", "gp", 11, 1);
+            if (change == "track") next.ObservationLapContext = new ObservationLapContext("car", 2, "track", "gp", 11, 1);
+            if (change == "layout") next.ObservationLapContext = new ObservationLapContext("car", 1, "track", "short", 11, 1);
+            if (change == "driver") next.CurrentDriverId = "other";
+            pipe.Observe(next);
+            check("L39-" + change, next.SegmentId != null && next.SegmentId != old
+                && next.SegmentId == pipe.SegmentId, "hard boundary during loss: " + change);
+        }
+
+        var stopped = Pipeline(out var stoppedQueue, strong);
+        stopped.Observe(Tick(0, strong));
+        var before = stopped.SegmentId;
+        stopped.Observe(Tick(1, null));
+        stopped.End("signal_lost");
+        var restart = Tick(2, strong);
+        stopped.Observe(restart);
+        check("L40", stoppedQueue.LapCount == 0 && restart.SegmentId != null
+            && restart.SegmentId != before && stopped.Sampler.Current != null,
+            "signal loss cancels pending recovery; same ID restarts fresh");
+
+        var boundary = Pipeline(out var boundaryQueue, strong);
+        boundary.Observe(Tick(0, strong));
+        boundary.Observe(Tick(1, "sim-s1", 2));
+        for (int i = 2; i < 80; i++) boundary.Observe(Tick(i, strong, 2));
+        boundary.Observe(Tick(80, strong, 3));
+        check("L41", boundaryQueue.LapCount == 0 && boundary.Sampler.Current.LapNumber == 3,
+            "weak crossing cannot promote a partial tail");
     }
 }
