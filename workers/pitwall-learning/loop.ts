@@ -6,6 +6,8 @@ export interface FuelDatabase {
   call<T>(name: string, args: unknown[]): Promise<T>;
 }
 interface Job { job_id: string; lease_token: string; kind: string }
+type LineReply = LineWindow | {blocked:true; retry?:"stale_frame"} | null;
+const withdrawn = new Set(["policy_revoked", "policy_missing", "policy_version_mismatch", "owner_missing"]);
 interface Window {
   observations: QualifiedFuelObservation[];
   forecasts: ProspectiveFuelForecast[];
@@ -30,15 +32,25 @@ export async function runFuelCycle(db: FuelDatabase): Promise<CycleResult> {
         result.materialized++; continue;
       }
       const lease = [job.job_id, job.lease_token];
-      const line = await db.call<LineWindow | {blocked:true} | null>("line_source", lease);
+      let line = await db.call<LineReply>("line_source", lease);
       // Only explicit SQL NULL means a non-line job. No downgrade on rejection.
       if (line !== null) {
         if (!("blocked" in line)) {
           const decision = processLineWindow(line);
-          if (!await db.call("line_store", [...lease, line.token, decision])) throw new Error("line_changed");
+          if (!await db.call("line_store", [...lease, line.token, decision])) {
+            // Distinguish withdrawal from a retryable snapshot conflict.
+            line = await db.call<LineReply>("line_source", lease);
+            if (!line || !("blocked" in line)) throw new Error("line_changed");
+          }
         }
-        const done = await db.call<{ok:boolean}>("finish_job", [...lease, "done", null]);
+        const wait = "blocked" in line && line.retry === "stale_frame";
+        const done = await db.call<{ok:boolean; error?:string}>("finish_job",
+          [...lease, wait ? "retry" : "done", wait ? "stale_frame" : null]);
+        // A withdrawal racing finish_job prevents both outcomes. Do not send
+        // a generic retry; the queue itself excludes withdrawn sources.
+        if (!done.ok && withdrawn.has(done.error ?? "")) continue;
         if (!done.ok) throw new Error("finish_not_committed");
+        if (wait) result.retries++;
         continue;
       }
       const source = await db.call<VisibleFuelRevision | null>("fuel_worker_source", lease);

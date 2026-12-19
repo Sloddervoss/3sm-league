@@ -11,6 +11,8 @@ DROP FUNCTION pitwall_learning.line_timely(pitwall_learning.line_shadow,pitwall_
 DROP FUNCTION pitwall_learning.line_adjacent(jsonb,jsonb);
 DROP FUNCTION pitwall_learning.line_source(uuid,uuid);
 DROP FUNCTION pitwall_learning.line_frame(pitwall_learning.line_shadow);
+DROP FUNCTION pitwall_learning.line_match(pitwall_learning.line_shadow);
+DROP TABLE pitwall_learning.line_wait;
 DROP VIEW pitwall_learning.line_current;
 DROP TABLE pitwall_learning.line_cutoff;
 DROP TABLE pitwall_learning.line_shadow;
