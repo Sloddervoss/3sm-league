@@ -17,6 +17,8 @@
     <Compile Include="..\3SM.EnduranceConnector\OverlayContracts.cs" Link="OverlayContracts.cs" />
     <Compile Include="..\3SM.EnduranceConnector\PaceCapture.cs" Link="PaceCapture.cs" />
     <Compile Include="..\3SM.EnduranceConnector\PitVisitLearner.cs" Link="PitVisitLearner.cs" />
+    <Compile Include="..\3SM.EnduranceConnector\PitVisitDelivery.cs" Link="PitVisitDelivery.cs" />
+    <Compile Include="..\3SM.EnduranceConnector\PitVisitDeliveryWire.cs" Link="PitVisitDeliveryWire.cs" />
     <Compile Include="..\3SM.EnduranceConnector\SectorProgressMonitor.cs" Link="SectorProgressMonitor.cs" />
     <Compile Include="..\3SM.EnduranceConnector\DiagnosticsClient.cs" Link="DiagnosticsClient.cs" />
     <Compile Include="..\3SM.EnduranceConnector\UpdaterStateStore.cs" Link="UpdaterStateStore.cs" />
