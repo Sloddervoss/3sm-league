@@ -67,6 +67,67 @@ namespace ThreeSM.EnduranceConnector
         }
     }
 
+    // Copy scalars before the next direct read reuses the SDK buffer. The
+    // original F2 sensor values remain the source of gate times and positions.
+    internal sealed class PitGateSdk
+    {
+        internal readonly int Sequence;
+        internal readonly double? Player, Incidents, Pct, Laps, Session, Unique, Wetness, Lane;
+
+        private PitGateSdk(IrSdkImage image)
+        {
+            Sequence = image.TickCount;
+            Player = image.ReadScalar("PlayerCarIdx", IrSdkImage.TypeInt);
+            Incidents = image.ReadScalar("PlayerCarMyIncidentCount", IrSdkImage.TypeInt);
+            Pct = image.ReadScalar("LapDistPct", IrSdkImage.TypeFloat);
+            Laps = image.ReadScalar("LapCompleted", IrSdkImage.TypeInt);
+            Session = image.ReadScalar("SessionNum", IrSdkImage.TypeInt);
+            Unique = image.ReadScalar("SessionUniqueID", IrSdkImage.TypeInt);
+            Wetness = image.ReadScalar("TrackWetness", IrSdkImage.TypeInt);
+            Lane = image.ReadScalar("OnPitRoad", IrSdkImage.TypeBool);
+        }
+
+        internal static PitGateSdk Read(IrSdkImage image)
+        {
+            if (image == null || !image.Connected || image.ReadScalar("SessionState", IrSdkImage.TypeInt) != 4
+                || !PitVisitLearner.RacingFlags((uint?)image.ReadScalar("SessionFlags", IrSdkImage.TypeBitField))) return null;
+            return new PitGateSdk(image);
+        }
+    }
+
+    // Per callback. Neither output is an ACK or permission to upload facts.
+    internal sealed class PitVisitCapture
+    {
+        internal readonly TelemetrySample Sample;
+        internal readonly PitGateSdk Sdk;
+        internal readonly Func<string, bool> Enqueue;
+        internal PitVisitSupplement Stop, Gate;
+        internal PitVisitCapture(TelemetrySample sample, PitGateSdk sdk, Func<string, bool> enqueue)
+        { Sample = sample; Sdk = sdk; Enqueue = enqueue; }
+    }
+
+    internal sealed class PitVisitSupplement
+    {
+        internal readonly string ParentJson, VisitUid;
+        internal readonly double WaitingSeconds, StallStandingSeconds, UnknownStandingSeconds;
+        internal readonly double? FuelBeforeLitres, FuelAfterLitres;
+        internal readonly PitGateResult Result;
+
+        internal PitVisitSupplement(string json, PitVisitEvidence stop)
+        {
+            ParentJson = json;
+            VisitUid = stop.VisitUid;
+            WaitingSeconds = stop.WaitingSeconds;
+            StallStandingSeconds = stop.StallStandingSeconds;
+            UnknownStandingSeconds = stop.UnknownStandingSeconds;
+            FuelBeforeLitres = stop.FuelBeforeLitres;
+            FuelAfterLitres = stop.FuelAfterLitres;
+        }
+
+        internal PitVisitSupplement(string json, PitGateResult result)
+        { ParentJson = json; VisitUid = result.VisitUid.ToString("D"); Result = result; }
+    }
+
     [DataContract]
     internal sealed class PitVisitBoundary
     {
@@ -167,6 +228,19 @@ namespace ThreeSM.EnduranceConnector
 
         private readonly List<double> _laneMoving = new List<double>();
         private CarState _car = new CarState();
+        private readonly PitGateTracker _gates = new PitGateTracker();
+        private PitVisitSupplement _gateParent;
+        private bool _tracking;
+
+        internal void InterruptGates()
+        {
+            lock (_gates)
+            {
+                if (_tracking) _gates.Reset();
+                _tracking = false;
+                _gateParent = null;
+            }
+        }
         private string _trackKey;
         private double? _entry;
         private double? _exit;
@@ -184,6 +258,7 @@ namespace ThreeSM.EnduranceConnector
         public void BeginTrack(string trackKey)
         {
             if (string.Equals(trackKey, _trackKey, StringComparison.Ordinal)) return;
+            InterruptGates();
             _trackKey = trackKey;
             _entries.Clear();
             _exits.Clear();
@@ -218,6 +293,7 @@ namespace ThreeSM.EnduranceConnector
 
         public void Interrupt()
         {
+            InterruptGates();
             if (_car.Valid) _car = new CarState();
             StretchSeconds = null;
         }
@@ -240,7 +316,7 @@ namespace ThreeSM.EnduranceConnector
 
         internal string ObserveTick(string transport, V3Identity id, V3Session session, RawChannelReader raw,
             double? speed, bool? lapValid, uint? flags, int? incidents, double? fallbackTime, string playerRowName,
-            PitVisitTick tick = null)
+            PitVisitTick tick = null, PitVisitCapture capture = null)
         {
             var pit = raw.StopFlag("OnPitRoad");
             var laps = raw.StopNumber("LapCompleted");
@@ -267,6 +343,7 @@ namespace ThreeSM.EnduranceConnector
             // a new trace. A reserved entry can never fall back on downgrade.
             if (_car.Valid && (tick == null ? _car.Context != null : !tick.SameAuthority(_car.Context)))
             {
+                InterruptGates();
                 var sameSource = tick != null && _car.Context != null && tick.VisitConsent == _car.Context.VisitConsent
                     && _car.Context.Binding == tick.Binding
                     && _car.Context.Segment == tick.Segment && _car.Context.Version == tick.Version;
@@ -310,6 +387,27 @@ namespace ThreeSM.EnduranceConnector
                         sessionTimeSeconds = session.SessionTimeSeconds.Value, lapDistancePct = Round(position.Value, 5), onPitRoad = pit.Value }
                 };
             }
+            var json = CloseParent(evidence, tick, pit.Value);
+            if (capture == null || tick == null || !tick.Dedicated || !_car.Valid)
+            {
+                InterruptGates();
+                return json;
+            }
+            try
+            {
+                if (json != null && capture.Enqueue(json)) capture.Stop = new PitVisitSupplement(json, evidence);
+                if (evidence != null && capture.Stop == null) InterruptGates();
+                else
+                {
+                    lock (_gates) ObserveGate(capture, tick, id, session, (int)laps.Value, incidents, previousVisit == null, evidence);
+                }
+            }
+            catch (Exception) { InterruptGates(); } // never break the parent or consume AttachPending
+            return json;
+        }
+
+        private string CloseParent(PitVisitEvidence evidence, PitVisitTick tick, bool pit)
+        {
             if (evidence == null) return null;
             var body = _car.Reserved;
             _car.Reserved = null;
@@ -319,7 +417,7 @@ namespace ThreeSM.EnduranceConnector
             _car.Pending = evidence; // PitwallWire still needs this even on journal failure.
             if (!evidence.Dedicated || body == null || evidence.StandingSeconds >= evidence.LaneSeconds) return null;
             body.exit = new PitVisitBoundary { capturedAt = evidence.ExitUtc.ToString(PitVisitTick.Stamp, CultureInfo.InvariantCulture),
-                sessionTimeSeconds = evidence.ExitSeconds, lapDistancePct = evidence.ExitPct, onPitRoad = pit.Value };
+                sessionTimeSeconds = evidence.ExitSeconds, lapDistancePct = evidence.ExitPct, onPitRoad = pit };
             if (string.CompareOrdinal(body.entry.capturedAt, body.exit.capturedAt) >= 0) return null;
             body.laneSeconds = evidence.LaneSeconds;
             body.standingSeconds = evidence.StandingSeconds;
@@ -328,6 +426,80 @@ namespace ThreeSM.EnduranceConnector
             body.skipped = evidence.Skipped;
             var json = MeasurementJson.Serialize(body);
             return System.Text.Encoding.UTF8.GetByteCount(json) <= 4096 ? json : null;
+        }
+
+        private static bool Known(string value)
+        {
+            return !string.IsNullOrWhiteSpace(value) && !string.Equals(value.Trim(), "unknown", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void ObserveGate(PitVisitCapture capture, PitVisitTick tick, V3Identity id,
+            V3Session session, int completed, int? incidents, bool free, PitVisitEvidence evidence)
+        {
+            var s = capture.Sample;
+            var c = s?.ObservationLapContext;
+            var sdk = capture.Sdk;
+            if (c == null || sdk == null || s.ResetOrTow != false || !(s.SdkTick >= 0) || !(s.ResetSourceTime >= 0)
+                || sdk.Sequence != s.SdkTick || sdk.Player != _car.PlayerIndex || sdk.Incidents != incidents
+                || sdk.Laps != completed || sdk.Lane != (_car.InLane ? 1 : 0) || !(sdk.Pct >= 0 && sdk.Pct < 1)
+                || DistancePct(sdk.Pct.Value, _car.PositionPct) > .005 || !(sdk.Unique > 0) || !(sdk.Session >= 0)
+                || (c.SessionUniqueId.HasValue && c.SessionUniqueId != sdk.Unique) || c.SessionNumber != sdk.Session
+                || !session.ObservedSessionId.EndsWith("-s" + c.SessionNumber.Value.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                || (session.ObservedSessionId.StartsWith("sim-uid", StringComparison.Ordinal)
+                    && !session.ObservedSessionId.StartsWith("sim-uid" + sdk.Unique.Value.ToString(CultureInfo.InvariantCulture) + "-", StringComparison.Ordinal))
+                || Math.Abs(s.ResetSourceTime.Value - _car.SessionSeconds) > .25 || s.SessionTimeSeconds != _car.SessionSeconds
+                || s.SegmentId != tick.Segment || s.ObservedSessionId != session.ObservedSessionId || s.OnPitRoad != _car.InLane
+                || s.CurrentDriverId != id.CurrentDriverId || PitVisitTick.Key(s.ObservationPairingBinding) != tick.Binding
+                || c.CarId != id.CarId || c.TrackId != id.TrackId || c.TrackConfig != id.TrackConfig
+                || !Known(c.TrackConfig) || !Known(c.CarId) || !Known(id.CurrentDriverId) || !Known(_car.PlayerRowName)
+                || !(incidents >= 0) || _car.Laps.Count == 0
+                || !(sdk.Wetness >= 1 && sdk.Wetness <= 7) || !(s.TrackTempC >= -60 && s.TrackTempC <= 100))
+            { InterruptGates(); return; }
+
+            // Same SDK image as the measurement pipeline. Only use complete field
+            // coverage for normal laps; pit ticks deliberately have no Line.
+            var line = s.Line;
+            bool clean = _car.LastClean && s.LineV1Enabled && line != null && line.Traffic == false
+                && line.Player == _car.PlayerIndex && line.Incidents == incidents && RacingFlags(line.Flags)
+                && line.SessionType == "Race" && DistancePct(line.Distance, _car.PositionPct) <= .005;
+            var t = new PitGateTick {
+                Epoch = _raceClock.Key + Part(tick.Binding) + Part(tick.Segment) + Part(tick.Version) + Part(tick.PolicyTime)
+                    + "/" + tick.PolicyVersion + "/" + tick.AuthorityEpoch + "/" + incidents + "/" + sdk.Unique + "/" + sdk.Session,
+                Driver = id.CurrentDriverId, Car = Part(id.CarId) + _car.PlayerIndex, Layout = _trackKey,
+                Conditions = sdk.Wetness + "/" + Math.Floor(s.TrackTempC.Value / 5),
+                Sequence = s.SdkTick.Value, Seconds = _car.SessionSeconds, Pct = _car.PositionPct, Utc = tick.Utc,
+                CompletedLaps = completed, OnPitRoad = _car.InLane, Valid = true, Clean = clean,
+                EntryUid = free && _car.Reserved != null ? Guid.Parse(_car.Reserved.visitUid) : Guid.Empty,
+                Service = evidence?.DriveThrough == true ? PitGateService.DriveThrough : evidence?.StallStandingSeconds > 0
+                    ? PitGateService.Stop : PitGateService.Unknown
+            };
+            _tracking = true;
+            var result = _gates.Observe(t);
+            var laps = _car.Laps;
+            var current = laps[laps.Count - 1];
+            if (!clean || (current.GateSource.Valid && (current.GateSource.Epoch != t.Epoch || current.GateSource.Conditions != t.Conditions
+                || current.FieldLow != line.FieldLow || current.FieldHigh != line.FieldHigh)))
+                current.GateDirty = true;
+            if (!current.GateDirty)
+            {
+                current.GateSource = t;
+                current.FieldLow = line.FieldLow;
+                current.FieldHigh = line.FieldHigh;
+            }
+            if (laps.Count >= 2)
+            {
+                var prior = laps[laps.Count - 2];
+                if (prior.Confirmed && !prior.Invalid && !prior.GateDirty && prior.GateSource.Valid)
+                {
+                    _gates.ConfirmLap(prior.GateSource, prior.Lap);
+                    prior.GateSource = default(PitGateTick);
+                }
+            }
+            // A delayed counter can confirm the parent and B on the same tick.
+            var parent = capture.Stop ?? _gateParent;
+            if (result != null && parent != null && result.VisitUid.ToString("D") == parent.VisitUid)
+                capture.Gate = new PitVisitSupplement(parent.ParentJson, result);
+            _gateParent = _gates.Open ? parent : null;
         }
 
         // Eén overdracht op de DataUpdate-thread. Geen herhaling bij een latere verzending.
@@ -636,6 +808,9 @@ namespace ThreeSM.EnduranceConnector
             public int Lap;
             public bool Invalid;
             public bool Confirmed;
+            public bool GateDirty;
+            public ulong FieldLow, FieldHigh;
+            public PitGateTick GateSource;
             public double? LastReported;
             public bool Fallback;
             public readonly List<Point> Points = new List<Point>();

@@ -306,7 +306,157 @@ internal static class PitVisitLearnerTests
             }
         });
         Try(c, "pitwait", () => VisitParts(c));
+        Try(c, "pitcaller", () => GateReplay(c));
         return passed;
+    }
+
+    private sealed class ParentAck : System.Net.Http.HttpMessageHandler
+    {
+        internal string Body;
+        protected override async System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request, System.Threading.CancellationToken cancellation)
+        {
+            Body = await request.Content.ReadAsStringAsync();
+            var parent = MeasurementJson.Deserialize<PitVisitBody>(Body);
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) {
+                Content = new System.Net.Http.StringContent(System.Text.Json.JsonSerializer.Serialize(new {
+                    stored = true, parent.visitUid, revision = 1, result = "inserted" })) };
+        }
+    }
+
+    // Same physical position on the SDK and SimHub sides, including the stop.
+    private static IrSdkImage GateImage(int ms, int lap, float pct, bool pit, bool still, string mode)
+    {
+        var fields = new System.Collections.Generic.List<(string name, int type, byte[] bytes)>();
+        void Int(string name, int value) => fields.Add((name, IrSdkImage.TypeInt, BitConverter.GetBytes(value)));
+        void Flag(string name, bool value) => fields.Add((name, IrSdkImage.TypeBool, BitConverter.GetBytes(value)));
+        Int("Lap", lap + 1); Int("LapCompleted", lap); Int("SessionUniqueID", 42); Int("SessionNum", 3);
+        Int("PlayerTrackSurface", still ? 1 : pit ? 2 : 3); Int("SessionState", 4);
+        Int("PlayerCarMyIncidentCount", 0); Int("PlayerCarIdx", 0);
+        Int("TrackWetness", mode == "wet" ? 4 : 1);
+        Flag("IsOnTrack", true); Flag("IsOnTrackCar", true); Flag("OnPitRoad", pit); Flag("PlayerCarInPitStall", still);
+        fields.Add(("PlayerCarTowTime", IrSdkImage.TypeFloat, BitConverter.GetBytes(mode == "tow" ? 1f : 0f)));
+        fields.Add(("SessionTime", IrSdkImage.TypeDouble, BitConverter.GetBytes(ms / 1000d)));
+        fields.Add(("SessionFlags", IrSdkImage.TypeBitField, BitConverter.GetBytes(mode == "caution" ? 0x104 : 4)));
+        fields.Add(("LapDistPct", IrSdkImage.TypeFloat, BitConverter.GetBytes(pct)));
+        var surface = Enumerable.Repeat(-1, 64).ToArray(); surface[0] = still ? 1 : pit ? 2 : 3;
+        var positions = Enumerable.Repeat(-1f, 64).ToArray(); positions[0] = pct;
+        if (mode == "traffic") { surface[1] = 3; positions[1] = (pct + .001f) % 1; }
+        fields.Add(("CarIdxTrackSurface", IrSdkImage.TypeInt, surface.SelectMany(BitConverter.GetBytes).ToArray()));
+        fields.Add(("CarIdxLapDistPct", IrSdkImage.TypeFloat, positions.SelectMany(BitConverter.GetBytes).ToArray()));
+        int data = IrSdkImage.HeaderSize + fields.Count * IrSdkImage.VariableHeaderSize, size = fields.Sum(f => f.bytes.Length);
+        var bytes = new byte[data + size];
+        void Put(int pos, int v) => BitConverter.GetBytes(v).CopyTo(bytes, pos);
+        Put(0, 2); Put(4, 1); Put(8, 60); Put(24, fields.Count); Put(28, IrSdkImage.HeaderSize);
+        Put(32, 1); Put(36, size); Put(48, ms / 100 * 6); Put(52, data);
+        int offset = 0, header = IrSdkImage.HeaderSize;
+        foreach (var field in fields)
+        {
+            Put(header, field.type); Put(header + 4, offset); Put(header + 8, field.bytes.Length / IrSdkImage.SizeOf(field.type));
+            System.Text.Encoding.ASCII.GetBytes(field.name).CopyTo(bytes, header + 16);
+            field.bytes.CopyTo(bytes, data + offset); offset += field.bytes.Length; header += IrSdkImage.VariableHeaderSize;
+        }
+        return IrSdkImage.Parse(bytes, bytes.Length);
+    }
+
+    private static void GateReplay(Action<string, bool, string> check)
+    {
+        var source = System.IO.File.ReadAllText(System.IO.Path.Combine(AppContext.BaseDirectory,
+            "../../../../3SM.EnduranceConnector/EnduranceConnectorPlugin.cs"));
+        check("pitcaller/wiring", source.Contains("_pitVisits.ObserveTick(") && source.Contains("tick, capture)")
+            && source.Contains("_visitSdk = PitGateSdk.Read(sdk)") && source.Contains("_visitSample = observed;")
+            && source.Contains("OfferSupplement(capture.Stop)") && source.Contains("OfferSupplement(capture.Gate)")
+            && source.Contains("new PitVisitCapture(_visitSample") && !source.Contains("_measurementPipeline.Sampler.InterruptLine()")
+            && source.Split("_measurementPipeline.Observe(null)").Length == 3, "caller en beide korte onderbrekingen");
+        const string device = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", owner = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        const string key = device + "/" + owner + "/1", policy = "2026-10-30T00:00:00.123456Z";
+        var grant = System.Text.Json.JsonSerializer.Serialize(new { accepted = true, observation = new { enabled = true, available = true, mode = "on",
+            policy = new { captureAllowed = true, policyVersion = 1 }, identity = new { deviceId = device, ownerUserId = owner }, pitVisitsV1 = new { policyUpdatedAt = policy } } });
+        var start = new DateTime(2026, 10, 31, 10, 0, 0, DateTimeKind.Utc).AddTicks(1234567);
+        foreach (var mode in new[] { "ok", "traffic", "no-grant", "failed", "epoch", "gap", "interrupt", "tow", "wet", "clock", "driver", "no-sdk", "caution", "revoked", "late-grant", "counter", "sdk-clock" })
+        {
+            var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            try
+            {
+                var relay = new ParentAck();
+                var box = LegacyFixture.Open(System.IO.Path.Combine(dir, "outbox.json"));
+                var pipeline = new MeasurementPipeline(box, new MeasurementIdFactory(),
+                    new SamplerOptions { ObservationCaptureEnabled = true }, lap => true);
+                var learner = new PitVisitLearner();
+                var f = V3PayloadFixtureTests.BuildRepresentativeFrame();
+                f.TransportSessionId = "simhub-0123456789abcdef0123456789abcdef";
+                f.Session = new V3Session { SessionType = "Race", SessionState = "racing", IsInCar = true, ObservedSessionId = "sim-sub11-s3" };
+                var now = start;
+                using var journal = new PitVisitDelivery(dir, relay, () => (long)(now - start).TotalMilliseconds, () => now);
+                journal.UpdateAuthority(key, true, "https://relay.invalid/functions/v1/simhub-ingest-v3", Guid.NewGuid().ToString("N"));
+                PitVisitSupplement stop = null, gate = null;
+                bool acked = false;
+                // Five normal laps; a stop across the line and enough run-out to cross B.
+                for (int i = mode == "ok" || mode == "traffic" ? 0 : 5900; i <= 6080; ++i)
+                {
+                    bool pulse = i == 6062;
+                    bool pit = i >= 5950 && i < 6060;
+                    bool still = i > 5980 && i <= 5990;
+                    int motion = i - Math.Clamp(i - 5980, 0, 10), lap = motion / 1000;
+                    int ms = i * 100 + 31;
+                    now = start.AddMilliseconds(ms);
+                    if (mode != "no-grant" && i % 100 == 0 && (mode != "late-grant" || i >= 6000)
+                        || mode == "late-grant" && i == 5945) journal.ObserveResponse(key, grant);
+                    if (mode == "revoked" && pulse) journal.ObserveResponse(key, null);
+                    if (mode == "counter" && i == 6010) lap--;
+                    var position = (motion % 1000 + .31) / 1000;
+                    var sdk = GateImage(ms, lap, (float)position, pit, still, pulse || mode == "traffic" && i < 5000 ? mode : "");
+                    var s = new TelemetrySample { SdkTick = sdk.TickCount, SessionTimeSeconds = ms / 1000d, LapNumber = lap + 1,
+                        ObservedAtUtc = now, CurrentDriverId = f.Identity.CurrentDriverId, CurrentDriverName = "A", LineV1Enabled = true,
+                        ObservationPairingBinding = new ObservationPairingBinding(device, owner, 1, true),
+                        ObservationLapContext = new ObservationLapContext(f.Identity.CarId, f.Identity.TrackId, "Track", f.Identity.TrackConfig, 42, 3),
+                        ObservedSessionId = f.Session.ObservedSessionId, ObservationSchemaVersion = 2, OnPitRoad = pit, InPitStall = still, TrackTempC = 30 };
+                    var raw = new RawChannelReader(new { RawData = new { SessionData = new { DriverInfo = new { DriverCarIdx = 0 } }, Telemetry = new {
+                        PlayerCarIdx = 0, IsOnTrackCar = true, IsOnTrack = true, PlayerCarTowTime = 0, OnPitRoad = pit,
+                        LapCompleted = lap, LapDistPct = position, LapLastLapTime = 100 + lap * .001,
+                        TrackWetness = pulse && mode == "wet" ? 4 : 1 } } }, null);
+                    IrSdkImage.PopulateResetEvidence(s, sdk);
+                    IrSdkImage.PopulateLineEvidence(s, sdk, "Race", true, lap, raw, "A");
+                    f.Session.SessionTimeSeconds = s.SessionTimeSeconds;
+                    f.Track.OnPitRoad = pit;
+                    if (pulse && mode == "interrupt") learner.Interrupt();
+                    if (pulse && mode == "driver") f.Identity.CurrentDriverId = "different";
+                    if (pulse && mode == "gap") s.SdkTick = null;
+                    if (pulse && mode == "sdk-clock") s.ResetSourceTime -= 1;
+                    pipeline.Observe(s);
+                    var tick = new PitVisitTick { Binding = key, Segment = s.SegmentId, StartSequence = false, Version = "0.8.0.0",
+                        AuthorityEpoch = pulse && mode == "epoch" ? 2 : 1, PolicyTime = journal.PolicyUpdatedAt, PolicyVersion = journal.PolicyVersion,
+                        Utc = pulse && mode == "clock" ? now.AddSeconds(-1) : now, InPitStall = still, FuelLitres = i < 5990 ? 20 : 25 };
+                    var capture = new PitVisitCapture(s, mode == "no-sdk" ? null : PitGateSdk.Read(sdk), body => mode != "failed" && journal.Enqueue(key, body));
+                    learner.ObserveTick(f.TransportSessionId, f.Identity, f.Session, raw, still ? 0 : 80, true, 4, 0, null, "A", tick, capture);
+                    if (capture.Stop != null)
+                    {
+                        if (i != 6060 || stop != null || journal.Pending != 1) throw new Exception("stop timing");
+                        stop = capture.Stop;
+                        var pending = learner.AttachPending(f);
+                        journal.Pump(); journal.Work.Wait();
+                        acked = journal.Pending == 0 && relay.Body == stop.ParentJson && pending?.VisitUid == stop.VisitUid && f.PitVisits == null;
+                    }
+                    if (capture.Gate != null)
+                    {
+                        if (gate != null || !acked || i <= 6060) throw new Exception("gate timing");
+                        gate = capture.Gate;
+                    }
+                }
+                bool saved = mode != "no-grant" && mode != "failed";
+                check("pitcaller/stop-" + mode, saved ? acked && stop.FuelBeforeLitres == 20 && stop.FuelAfterLitres == 25 : stop == null, "F2 ACK en peilen");
+                var g = gate?.Result;
+                check("pitcaller/gate-" + mode, mode == "ok" || mode == "traffic" || mode == "counter" ? g != null && gate.ParentJson == relay.Body
+                    && g.VisitUid.ToString("D") == stop.VisitUid && g.Provisional && g.NetMedianSeconds == null
+                    && (mode != "ok" ? g.NormalSegmentSeconds == null : g.ReferenceCount >= 3 && Math.Abs(g.PitSegmentSeconds - g.NormalSegmentSeconds.Value - 1) < .001)
+                    && g.A.Lo.Utc == start.AddMilliseconds(593931) && g.A.Lo.Seconds == 593.931 && g.A.Lo.Pct == .93931
+                    && g.A.Hi.Utc == start.AddMilliseconds(594031) && g.A.Hi.Seconds == 594.031 && g.A.Hi.Pct == .94031
+                    && g.B.Lo.Utc == start.AddMilliseconds(606931) && g.B.Lo.Seconds == 606.931 && g.B.Lo.Pct == .05931
+                    && g.B.Hi.Utc == start.AddMilliseconds(607031) && g.B.Hi.Seconds == 607.031 && g.B.Hi.Pct == .06031 : gate == null,
+                    g == null ? "geen gate" : $"na ACK A={g.APct} B={g.BPct} bruto={g.GrossSeconds:F3} segment={g.PitSegmentSeconds:F3} normaal={g.NormalSegmentSeconds:F3} n={g.ReferenceCount}");
+            }
+            finally { if (System.IO.Directory.Exists(dir)) System.IO.Directory.Delete(dir, true); }
+        }
     }
 
     private static void VisitParts(Action<string, bool, string> check)
