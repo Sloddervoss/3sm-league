@@ -32,7 +32,7 @@ Deno.test("context port accepts a then-only SDK-style result", async () => {
     from: () => ({ select: () => ({ eq: () => ({ maybeSingle: () => thenOnly }) }) }),
     rpc: () => thenOnly,
   };
-  assert((await port.from("simhub_devices").select("id").eq("token_hash", "hash").maybeSingle()).data === null, "thenable data");
+  assert((await port.from("simhub_ingest_devices").select("id").eq("token_hash", "hash").maybeSingle()).data === null, "thenable data");
   assert(!("catch" in thenOnly), "control must not be a full Promise");
 });
 
@@ -108,9 +108,9 @@ Deno.test({
         const reply = (body: unknown) =>
           new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
         if (name === "simhub_observation_v1_available") return reply(true);
-        if (name === "simhub_devices") {
+        if (name === "simhub_ingest_devices") {
           return reply({
-            id: did,
+            id: did, minimum: null,
             owner_user_id: "authenticated-owner",
             revoked_at: mode === "revoked" ? "now" : null,
             connector_id: "lab",
@@ -318,6 +318,8 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
     let tyreRaw: Record<string, unknown> | undefined;
     let policy: unknown = { captureAllowed: true, policyVersion: 2 };
     let owner: string | null = "owner";
+    let minimum: string | null | undefined = null;
+    let health_version: string | null = "0.4.2.1";
     let result = "accepted";
     const token = "s2e5-synthetic-device-token-000000000000";
     const fixture = JSON.parse(await Deno.readTextFile(
@@ -338,8 +340,8 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
         const reply = (body: unknown) =>
           Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
         if (name === "simhub_observation_v1_available") return reply(on);
-        if (name === "simhub_devices") {
-          return reply({ id: "d5000000-0000-4000-8000-000000000004", owner_user_id: owner, revoked_at: null, connector_id: "lab", endurance_event_id: null, endurance_team_id: null });
+        if (name === "simhub_ingest_devices") {
+          return reply({ id: "d5000000-0000-4000-8000-000000000004", minimum, health_version, owner_user_id: owner, revoked_at: null, connector_id: "lab", endurance_event_id: null, endurance_team_id: null });
         }
         if (name === "simhub_persist_v3") {
           const args = JSON.parse(String(init?.body));
@@ -390,6 +392,23 @@ for (const setting of ["false", "absent", "unavailable", "default", "disabled", 
       };
       const practice = await send("Practice");
       assert(calls.includes("simhub_observation_v1_available") === (on || setting === "unavailable"), "mode probe mismatch");
+      if (setting === "false") {
+        assert(calls.filter(x => x === "simhub_ingest_devices").length === 1, "device lookup count");
+        minimum = "0.4.2.2";
+        for (const source of [undefined, { connectorVersion: "0.4.2.1" }, { connectorVersion: "invalid" }]) {
+          const blocked = await request("Race", {}, {}, {}, source);
+          assert(blocked.status === 403 && (await blocked.json()).error === "connector_update_required", "hold missing");
+          assert(calls.join() === "simhub_ingest_devices", "blocked frame reached persistence");
+        }
+        await send("Practice", {}, {}, {}, { connectorVersion: "0.4.2.2" });
+        health_version = "0.4.10.0";
+        await send("Practice");
+        const downgrade = await request("Race", {}, {}, {}, { connectorVersion: "0.4.2.1" });
+        assert(downgrade.status === 403, "old frame bypassed via health");
+        minimum = undefined;
+        assert((await request("Race")).status === 503 && !calls.includes(PERSIST), "missing policy accepted");
+        minimum = null;
+      }
       const race = await send("Race");
       assert(JSON.stringify(race.shadowRaceV1) === JSON.stringify(expected) && !("shadowSessionV2" in race), "race changed");
       assert(!("shadowRaceV1" in await send("Race", { observedSessionId: null })), "unproven race");
