@@ -1,3 +1,4 @@
+import { processLineWindow, type LineWindow } from "../../src/features/endurance/pitwall/learning/lineShadow.ts";
 import { fitFuelCandidate, type FuelExample } from "../../src/features/endurance/pitwall/learning/fuelCandidate.ts";
 import { qualifyFuelRevision, type VisibleFuelRevision, type QualifiedFuelObservation, type ProspectiveFuelForecast } from "../../src/features/endurance/pitwall/learning/fuelEvidence.ts";
 import { admittedLegacy, qualifyLegacyRevision, type ServerFuelFacts } from "../../src/features/endurance/pitwall/learning/serverEvidence.ts";
@@ -25,10 +26,19 @@ export async function runFuelCycle(db: FuelDatabase): Promise<CycleResult> {
         if (!response.ok) throw new Error("materialization_not_committed");
         result.materialized++; continue;
       }
-      const source = await db.call<VisibleFuelRevision | null>("fuel_worker_source", [job.job_id, job.lease_token]);
-      // Disjoint routes, never retry a rejected observation as a weaker fact.
-      // A lineV1 consumer belongs before this dispatch, with a separate SQL
-      // source and shadow sink; it must never enter the window below.
+      const lease = [job.job_id, job.lease_token];
+      const line = await db.call<LineWindow | {blocked:true} | null>("line_source", lease);
+      // Only explicit SQL NULL means a non-line job. No downgrade on rejection.
+      if (line !== null) {
+        if (!("blocked" in line)) {
+          const decision = processLineWindow(line);
+          if (!await db.call("line_store", [...lease, line.token, decision])) throw new Error("line_changed");
+        }
+        const done = await db.call<{ok:boolean}>("finish_job", [...lease, "done", null]);
+        if (!done.ok) throw new Error("finish_not_committed");
+        continue;
+      }
+      const source = await db.call<VisibleFuelRevision | null>("fuel_worker_source", lease);
       const admitted = source?.allowed === true && source.superseded === false && source.sessionType === "Race";
       let observation = admitted && source.route === "v2" ? qualifyFuelRevision(source) : null;
       const serverDerived = admitted && admittedLegacy(source);
