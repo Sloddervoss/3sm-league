@@ -2803,7 +2803,8 @@ namespace ThreeSM.EnduranceConnector
                     }
                 }
                 if (Volatile.Read(ref _ending) == 0) Status = "V3 " + envelope.TransportSessionId.Substring(0, Math.Min(8, envelope.TransportSessionId.Length)) + " · seq " + envelope.Sequence;
-                AcknowledgeMeasurements(measurementPlan, responseBody);
+                lock (_settingsGate)
+                    if (MeasurementAuthorityCurrent(identity)) AcknowledgeMeasurements(measurementPlan, responseBody);
                 if (_observationHost != null)
                 {
                     try
@@ -2824,11 +2825,20 @@ namespace ThreeSM.EnduranceConnector
             {
                 if (!ingestResultRecorded && diagnosticsAtAttempt != null) diagnosticsAtAttempt.RecordIngestResult(attemptUtc, 0, false);
                 FailObservationReadiness(readinessRequest, ObservationReadinessReasons.TransportFailure);
-                MarkMeasurementAttempt(measurementPlan);
+                lock (_settingsGate)
+                    if (MeasurementAuthorityCurrent(identity)) MarkMeasurementAttempt(measurementPlan);
                 if (Volatile.Read(ref _ending) == 0) Status = "Relayfout · " + error.Message;
             }
             finally { if (readinessHttpStatus == 0) ObserveVisitResponse(visitRequest, 0, null); }
             // SendV3Async owns the single-flight slot, including the legacy callback.
+        }
+
+        // Called under the same gate as pairing changes, through ACK or retry commit.
+        private bool MeasurementAuthorityCurrent(ObservationProducerIdentity identity)
+        {
+            return identity != null && identity.HasAuthorization && identity.Binding.IsComplete
+                && string.Equals(identity.Token, _deviceToken, StringComparison.Ordinal)
+                && ObservationBindingFence.SameBinding(identity.Binding, Settings.ObservationBinding());
         }
 
         // S2E1: narrow response observer for the feature-off legacy 202. Memory-only;
@@ -2892,7 +2902,7 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         private void AcknowledgeMeasurements(MeasurementBatchPlan plan, string responseBody)
         {
-            if (plan == null || !plan.HasMeasurements || string.IsNullOrEmpty(responseBody) || _measurementOutbox == null) return;
+            if (plan == null || !plan.HasMeasurements || _measurementOutbox == null) return;
             try
             {
                 var now = DateTime.UtcNow;
@@ -2911,7 +2921,8 @@ namespace ThreeSM.EnduranceConnector
             }
             catch (Exception error)
             {
-                SimHub.Logging.Current.Warn("3SM meetlaag: ACK niet verwerkt, rijen blijven staan: " + error.Message);
+                MarkMeasurementAttempt(plan);
+                SimHub.Logging.Current.Warn("3SM meetlaag: ACK niet verwerkt, rijen blijven staan: " + error.GetType().Name);
             }
         }
 

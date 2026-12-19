@@ -160,6 +160,124 @@ internal static class MeasurementOutboxTests
             && v1.EnqueueLap(Lap(ids, 5), out _) && v1.EventCount == 0, "old queue never inherits a login");
 
         // --------------------------------------------------------------- ACK
+        // Edge projections from the SQL + Edge ackcontract replay.
+        string Wire(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Receipts", name + ".json"));
+        var edge = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
+        var ev = Event(ids, "wear_value_changed", 91);
+        var lapEdge = Lap(ids, 1);
+        ev.EventUid = "00000000-0000-4000-8000-000000000001";
+        lapEdge.SummaryUid = "00000000-0000-4000-8000-000000001001";
+        var bound = LegacyFixture.Open(Path.Combine(NewDirectory(), "bound.json"));
+        OutboxBatch PlanBound() => MeasurementFramePlanner.Plan(bound.Due(T0, 20, 3), "{}", 10, null).Batch;
+        AckOutcome ApplyBoth(OutboxBatch batch) => bound.ApplyAck(MeasurementAckParser.Parse(Wire("both"), batch), T0);
+        bound.Enqueue(ev, out _);
+        bound.EnqueueLap(lapEdge, out _);
+        var previous = PlanBound();
+        var nextKey = bound.ActiveBinding.Replace("/7", "/8");
+        bound.Bind(() => nextKey);
+        bound.MarkAttempt(previous.Events, T0, true);
+        Check("bound-inactive", ApplyBoth(previous).BlockError == "stale_offer" && PlanBound().IsEmpty
+            && bound.EventCount == 1 && bound.LapCount == 1, "old authority cannot confirm or offer");
+        bound.Enqueue(ev, out _);
+        bound.EnqueueLap(lapEdge, out _);
+        var current = PlanBound();
+        bound.MarkAttempt(previous.Laps, T0, true);
+        Check("bound-repair", current.Events[0].BindingKey == nextKey && current.Laps[0].BindingKey == nextKey
+            && current.Events[0].RowJson == previous.Events[0].RowJson && current.Laps[0].RowJson == previous.Laps[0].RowJson
+            && ApplyBoth(previous).BlockError == "stale_offer" && PlanBound().Laps[0].Attempts == 0,
+            "same bytes under new generation must survive old success and failure");
+        var wrongKey = PlanBound();
+        wrongKey.Events[0].BindingKey = previous.Events[0].BindingKey;
+        bound.MarkAttempt(wrongKey.Events, T0, true);
+        Check("bound-key", ApplyBoth(wrongKey).BlockError == "stale_offer" && PlanBound().Events[0].Attempts == 0,
+            "even matching incarnation and bytes require the offered binding");
+        bound.Load();
+        bound.MarkAttempt(current.Events, T0, true);
+        Check("bound-reload", ApplyBoth(current).BlockError == "stale_offer" && PlanBound().Events[0].Attempts == 0,
+            "reload changes incarnation even under identical authority");
+        var restored = PlanBound();
+        var snapshot = File.ReadAllBytes(bound.Path);
+        Directory.CreateDirectory(bound.Path + ".tmp");
+        var fault = ApplyBoth(restored);
+        bound.MarkAttempt(restored.Laps, T0, true);
+        Check("bound-rollback", fault.BlockError.StartsWith("save_failed:") && fault.Removed == 0
+            && !bound.LastConfirmedUtc.HasValue && PlanBound().Laps[0].Attempts == 0 && bound.EventCount == 1
+            && snapshot.SequenceEqual(File.ReadAllBytes(bound.Path)), "frozen ACK and backoff roll back on failed writes");
+        Directory.Delete(bound.Path + ".tmp");
+        var confirmed = ApplyBoth(restored);
+        bound.Load();
+        Check("bound-confirm", confirmed.Stored && confirmed.DuplicateEvents == 1 && confirmed.DuplicateLaps == 1
+            && bound.EventCount == 0 && bound.LapCount == 0 && bound.LastPersistenceError == null,
+            "same frozen offer commits durably with the exact Edge receipt after IO recovery");
+
+        ev.RecordRevision = lapEdge.RecordRevision = 2;
+        edge.Enqueue(ev, out _);
+        edge.EnqueueLap(lapEdge, out _);
+        var offer = edge.Due(T0, 20, 3);
+        var old = MeasurementAckParser.Parse(Wire("both"), offer);
+        Check("RE01", old.Events.Duplicates[0].RecordRevision == 1 && old.Laps.Duplicates[0].RecordRevision == 1
+            && !edge.ApplyAck(old, T0).Stored && edge.EventCount == 1 && edge.LapCount == 1, "old duplicates cannot confirm r2");
+        var exact = Wire("both").Replace("Revision\":1", "Revision\":2");
+        int probe = 0;
+        foreach (var bad in new[] { "3", "null", "true", "2.5", "\"2\"", "2,\"record_revision\":1", "2,\"record_revision\":null" })
+        {
+            var report = MeasurementAckParser.Parse(exact.Replace("Revision\":2", "Revision\":" + bad), offer);
+            Check("RE-type-" + ++probe, edge.ApplyAck(report, T0).Removed == 0, "strict aliases and revision");
+        }
+        foreach (var bad in new[] { exact.Replace("stored\":true", "stored\":\"true\""),
+            exact.Replace("block_error\":null", "block_error\":false"), exact.Replace("accepted\":[]", "accepted\":{}"),
+            exact.Replace("block_error\":null", "block_error\":\"not_an_array\"") })
+            Check("RE-type-" + ++probe, edge.ApplyAck(MeasurementAckParser.Parse(bad, offer), T0).Removed == 0, "invalid series");
+        var sibling = edge.ApplyAck(MeasurementAckParser.Parse(Wire("blocked-events"), offer), T0);
+        Check("RE02", !sibling.Stored && sibling.DuplicateLaps == 1 && edge.EventCount == 1, "blocked even with stored=true; sibling independent");
+        var eventOnly = edge.Due(T0, 20, 3);
+        var id2 = Id(ev.EventUid, 2);
+        var duplicateOffer = edge.Due(T0, 20, 3);
+        duplicateOffer.Events.Add(duplicateOffer.Events[0]);
+        edge.MarkAttempt(duplicateOffer.Events, T0, true);
+        Check("RE08", edge.ApplyAck(MeasurementAckParser.Parse(exact, duplicateOffer), T0).Removed == 0
+            && edge.Due(T0, 20, 3).Events.Count == 1
+            && MeasurementFramePlanner.Plan(duplicateOffer, "{}", 10, null).Batch.Events.Count == 1,
+            "duplicate offer cannot mutate and planner does not emit it twice");
+        Check("RE09", edge.ApplyAck(MeasurementAckParser.Parse(exact, new OutboxBatch()), T0).Removed == 0
+            && edge.ApplyAck(MeasurementAckParser.Parse(Ack(EmptySeries(), Series(true, id2)), eventOnly), T0).Removed == 0
+            && edge.ApplyAck(MeasurementAckParser.Parse(Ack(Series(true, id2, id2), EmptySeries()), eventOnly), T0).Removed == 0
+            && edge.ApplyAck(MeasurementAckParser.Parse(Ack(Series(true, "\"" + ev.EventUid + "\""), EmptySeries()), eventOnly), T0).Removed == 0,
+            "unoffered, wrong series, duplicate decision and historical bare UID");
+        var replay = MeasurementAckParser.Parse(exact, eventOnly);
+        Check("RE03", edge.ApplyAck(replay, T0).DuplicateEvents == 1, "exact event");
+        edge.Enqueue(ev, out _);
+        edge.MarkAttempt(eventOnly.Events, T0, true);
+        Check("RE04", edge.ApplyAck(replay, T0).Removed == 0 && edge.Due(T0, 20, 3).Events.Count == 1, "same UID re-enqueued is a different offer");
+        var partialBox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
+        foreach (var n in new[] { 4, 1, 2 })
+        {
+            var item = Event(ids, "wear_value_changed", 91);
+            item.EventUid = ev.EventUid.Substring(0, 35) + n;
+            var summary = Lap(ids, n);
+            summary.SummaryUid = lapEdge.SummaryUid.Substring(0, 35) + n;
+            if (!partialBox.Enqueue(item, out var why) || !partialBox.EnqueueLap(summary, out why))
+                throw new InvalidOperationException(why);
+        }
+        var sentRows = MeasurementFramePlanner.Plan(partialBox.Due(T0, 20, 3), "{}", 10, null).Batch;
+        var collision = Ack(Series(true, accepted: Id(sentRows.Events[0].Uid, 1) + "," + Id(sentRows.Events[1].Uid, 1),
+            rejected: "{\"id\":\"" + sentRows.Events[0].Uid + "\",\"index\":1,\"reason\":\"stale_revision\"}", received: 3), EmptySeries());
+        Check("RE05", partialBox.ApplyAck(MeasurementAckParser.Parse(collision, sentRows), T0).Removed == 0,
+            "contradictory rejection blocks both deliveries");
+        var part = partialBox.ApplyAck(MeasurementAckParser.Parse(Wire("partial"), sentRows), T0);
+        Check("RE06", !part.Stored && part.ConfirmedEvents == 1 && part.ConfirmedLaps == 1
+            && partialBox.EventCount == 2 && partialBox.LapCount == 2 && !partialBox.Contains(sentRows.Events[2].Uid)
+            && !partialBox.Contains(sentRows.Laps[2].Uid), "only third row in each Edge series is proven");
+        var live = partialBox.Due(T0, 20, 3);
+        live.Events[1].RowJson += " ";
+        live.Laps[1].RecordRevision = 2;
+        live.Laps[1].RowJson = lapEdge.ToJson();
+        partialBox.MarkAttempt(sentRows.Events, T0, true);
+        partialBox.MarkAttempt(sentRows.Laps, T0, true);
+        var staleReceipt = partialBox.ApplyAck(MeasurementAckParser.Parse(Wire("both"), sentRows), T0);
+        Check("RE07", staleReceipt.Removed == 0 && live.Events[1].Attempts == 0 && live.Laps[1].Attempts == 0
+            && live.Events[0].Attempts == 1 && live.Laps[0].Attempts == 1,
+            "late ACK or failure cannot remove or back off changed bytes or revision");
         var ackOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var first = Event(ids, "wear_value_changed", 91);
         var second = Event(ids, "wear_value_changed", 92);
@@ -195,7 +313,7 @@ internal static class MeasurementOutboxTests
             && bareOutbox.LastBlockError == "ack_without_measurements",
             "een frame-ACK zonder rijbevestiging ruimt niets op");
 
-        // Afgekeurde rij: weg, met reden en indexvertaling.
+        // Een ongeversioneerde afwijzing is geen bewijs voor destructieve verwerking.
         var rejectOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var keep = Event(ids, "wear_value_changed", 94);
         var drop = Event(ids, "wear_value_changed", 95);
@@ -206,9 +324,14 @@ internal static class MeasurementOutboxTests
                 rejected: "{\"id\":null,\"index\":1,\"reason\":\"wear_after_contract\",\"stage\":\"parser\"}", received: 2),
             EmptySeries()), rejectOutbox.Due(T0, 20, 3));
         var rejectOutcome = rejectOutbox.ApplyAck(rejectReport, T0);
-        Check("O06", rejectOutcome.RejectedEvents == 1 && rejectOutcome.LastRejectionReason == "wear_after_contract"
+        Check("O06-unproven", !rejectOutcome.Stored && rejectOutcome.Delivered == 1
+            && rejectOutbox.Contains(drop.EventUid) && rejectOutbox.EventCount == 1, "index alone cannot discard a row");
+        rejectOutcome = rejectOutbox.ApplyAck(MeasurementAckParser.Parse(Ack(
+            Series(true, rejected: "{\"id\":\"" + drop.EventUid + "\",\"index\":0,\"recordRevision\":1,\"reason\":\"wear_after_contract\"}"),
+            EmptySeries()), rejectOutbox.Due(T0, 20, 3)), T0);
+        Check("O06", !rejectOutcome.Stored && rejectOutcome.Delivered == 0 && rejectOutcome.RejectedEvents == 1 && rejectOutcome.LastRejectionReason == "wear_after_contract"
             && rejectOutbox.EventCount == 0 && rejectOutbox.RejectedEvents == 1,
-            "een afgekeurde rij wordt met reden verwijderd en geteld, index 1 hoort bij de tweede rij");
+            "alleen exacte afwijzing telt als afwijzing, nooit als aflevering");
 
         // Bevestiging van een oudere revisie: de nieuwere inhoud blijft staan.
         var reviseOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));

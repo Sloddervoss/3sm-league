@@ -334,13 +334,18 @@ internal static class MeasurementObservationAckTests
             Ack(Series(true, 1, "[]", "[]", "[" + Id(rowE.SummaryUid, 3) + "]", "[]", null)),
             Batch(Obs(rowE)), Binding());
         var highApply = storeB.ApplyAck(highResolution, T0.AddMinutes(3));
-        Check("OA05 superseded met hogere revisie is Delivered",
-            highResolution.Rows[0].Outcome == ObservationAckClass.Superseded
+        Check("OA05 superseded met hogere revisie is geen bewijs voor r2",
+            highResolution.Rows[0].Outcome == ObservationAckClass.NotDelivered
             && highResolution.Rows[0].AcknowledgedRevision == 3
-            && highApply.Status == ObservationAckApplyStatus.Applied && highApply.Stored
-            && storeB.EntryCount == 0 && storeB.DeliveredTotal == 2,
+            && highApply.Status == ObservationAckApplyStatus.NoChanges && !highApply.Stored
+            && storeB.EntryCount == 1 && storeB.DeliveredTotal == 1,
             "superseded rev=" + highResolution.Rows[0].AcknowledgedRevision
             + " total=" + storeB.DeliveredTotal);
+        var exactRecovery = ObservationAckResolver.Resolve(
+            Ack(Series(true, 1, "[]", "[]", "[" + Id(rowE.SummaryUid, 2) + "]", "[]", null)),
+            Batch(Obs(rowE)), Binding());
+        Check("OA05-retry", storeB.ApplyAck(exactRecovery, T0.AddMinutes(4)).Stored
+            && storeB.EntryCount == 0 && storeB.DeliveredTotal == 2, "exact retry after high revision");
 
         var rowE1 = Row(Uid(35), revision: 2);
         var storeE1 = Store(NewDirectory());
@@ -500,8 +505,8 @@ internal static class MeasurementObservationAckTests
             && mixApply.Status == ObservationAckApplyStatus.Applied
             && mixApply.DeliveredCount == 2 && mixApply.Stored
             && storeMix.EntryCount == 0 && storeMix.DeliveredTotal == 2
-            && !legacyOutbox.Contains(rowMB.SummaryUid)
-            && legacyOutcome.RejectedLaps == 1 && legacyOutcome.ConfirmedLaps == 0,
+            && legacyOutbox.Contains(rowMB.SummaryUid)
+            && legacyOutcome.RejectedLaps == 0 && legacyOutcome.ConfirmedLaps == 0,
             "obsDelivered=" + mixApply.DeliveredCount + " legacyRejected=" + legacyOutcome.RejectedLaps
             + " obsEntries=" + storeMix.EntryCount);
 
