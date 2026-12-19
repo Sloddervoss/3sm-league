@@ -13,6 +13,11 @@ import {
 /** Only the private worker reads these; SQL pins scope, policy and current revisions. */
 export interface LineLap extends Omit<RaceFuelLap, "usedLitres" | "sessionType"> {
   sessionType: "Race" | "Practice" | "Offline Testing";
+  // Exact UTC sample timestamps; startedAt/endedAt are conservative lower bounds in ms.
+  startedUs: number;
+  endedUs: number;
+  startGapMs: number;
+  endGapMs: number;
   startMl?: number;
   endMl?: number;
   coastMs?: number;
@@ -30,7 +35,8 @@ export interface LineWindow {
 }
 const adjacent = (a: LineLap, b: LineLap) =>
   a.lap + 1 === b.lap && a.segment === b.segment &&
-  a.endMs === b.startMs && a.endedAt <= b.startedAt && b.startedAt - a.endedAt <= 1000;
+  a.endMs === b.startMs && a.endGapMs === b.startGapMs &&
+  a.endedUs === b.startedUs && a.endedAt === b.startedAt;
 const tank = (q: LineLap) => q.startMl !== undefined && q.endMl !== undefined;
 
 /** Segments also break on regime changes for feature extraction, but not when
@@ -41,7 +47,10 @@ export function processLineWindow(w: LineWindow) {
     !s || w.laps.some((q) =>
       q.owner !== s.owner || q.device !== s.device || q.context !== s.context ||
       q.policyVersion !== s.policyVersion || q.sessionType !== s.sessionType || q.startedAt < w.since ||
-      q.knownAt > w.asOf || q.knownAt < q.endedAt
+      q.knownAt > w.asOf || q.knownAt < q.endedAt ||
+      ![q.startGapMs, q.endGapMs].every((n) => Number.isInteger(n) && n >= 1 && n <= 250) ||
+      !Number.isSafeInteger(q.startedUs) || !Number.isSafeInteger(q.endedUs) ||
+      Math.floor(q.startedUs / 1000) - 250 !== q.startedAt || Math.floor(q.endedUs / 1000) - 250 !== q.endedAt
     )
   ) throw new Error("invalid_line_scope");
   const sessions = new Map<string, Map<number, LineLap>>();
@@ -90,7 +99,7 @@ export function processLineWindow(w: LineWindow) {
     const target = group.get(q.lap + 2), next = group.get(q.lap + 1);
     if (
       !target || !next || !tank(target) || !tank(next) || !q.confirmedAt ||
-      q.confirmedAt + 1 >= target.startedAt || q.confirmedAt >= next.knownAt ||
+      q.confirmedAt + 1 >= Math.min(next.endedAt, target.startedAt) || q.confirmedAt >= next.knownAt ||
       q.confirmedAt < f.forecast.knownAt || f.forecast.targetLap !== target.lap
     ) return false;
     let last: LineLap | undefined;
