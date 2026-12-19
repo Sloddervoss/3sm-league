@@ -113,7 +113,7 @@ internal static class MeasurementObservationSendTests
 
     private static MeasurementOutbox Outbox(string directory)
     {
-        return new MeasurementOutbox(Path.Combine(directory, "measurement-outbox.json"));
+        return LegacyFixture.Open(Path.Combine(directory, "measurement-outbox.json"));
     }
 
     private static string Capture(ObservationLedgerStore store, MeasurementLapSummaryRecord row,

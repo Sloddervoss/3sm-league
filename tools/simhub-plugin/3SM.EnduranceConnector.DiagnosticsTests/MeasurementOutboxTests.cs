@@ -4,6 +4,18 @@ using System.IO;
 using System.Linq;
 using ThreeSM.EnduranceConnector;
 
+// Standalone planner, pipeline and receipt tests have no host. Give them an
+// explicit synthetic authority; production construction alone authorizes nothing.
+internal static class LegacyFixture
+{
+    internal static MeasurementOutbox Open(string path, OutboxLimits limits = null)
+    {
+        var box = new MeasurementOutbox(path, limits);
+        box.Bind(() => "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/11111111-2222-4333-8444-555555555555/7");
+        return box;
+    }
+}
+
 // De outbox zelf: ACK per rij, herstart, overloop, backoff. Eén rij mag pas weg als de
 // server hem per bericht heeft bevestigd; een 202 of een opgeslagen:false is dat niet.
 internal static class MeasurementOutboxTests
@@ -110,8 +122,45 @@ internal static class MeasurementOutboxTests
 
         var ids = new MeasurementIdFactory();
 
+        var path = Path.Combine(NewDirectory(), "io.json");
+        var unbound = new MeasurementOutbox(path);
+        var unicode = Event(ids, "wear_value_changed", 92, new string('é', 90));
+        Check("disk-unbound", !unbound.Enqueue(unicode, out _) && !File.Exists(path), "construction grants no authority");
+        var io = LegacyFixture.Open(path);
+        Check("disk-write", io.Enqueue(unicode, out _), "committed before success");
+        var original = File.ReadAllText(path);
+        var limit = new OutboxLimits { MaxStoredBytes = original.Length };
+        var tight = LegacyFixture.Open(path + ".small", limit);
+        Check("disk-utf8", new FileInfo(path).Length > limit.MaxStoredBytes && !tight.Enqueue(unicode, out var sizeError)
+            && sizeError == "outbox_too_large" && tight.EventCount == 0 && !File.Exists(tight.Path), "bytes, not UTF16 length");
+        var offered = io.Due(T0, 1, 0);
+        var receipt = MeasurementAckParser.Parse(Ack(Series(true, accepted: Id(unicode.EventUid, 1)), EmptySeries()), offered);
+        Directory.CreateDirectory(path + ".tmp");
+        Check("disk-enqueue-fault", !io.EnqueueLap(Lap(ids, 4), out var ioError) && ioError.StartsWith("save_failed:")
+            && io.LapCount == 0, "failed publication is not admission");
+        var failed = io.ApplyAck(receipt, T0);
+        io.MarkAttempt(offered.Events, T0, true);
+        Check("disk-ack-fault", !failed.Stored && failed.Removed == 0 && !io.LastConfirmedUtc.HasValue
+            && io.EventCount == 1 && offered.Events[0].Attempts == 0 && File.ReadAllText(path) == original,
+            "failed ACK and retry writes restore original queue");
+        Directory.Delete(path + ".tmp");
+        var staleWriter = LegacyFixture.Open(path);
+        staleWriter.WearSharingEnabled = () => false;
+        staleWriter.Load();
+        Check("disk-wear", staleWriter.EventCount == 1 && staleWriter.Due(T0, 1, 0).IsEmpty
+            && !staleWriter.Enqueue(Event(ids, "wear_value_changed", 84), out var denied) && denied == "wear_disabled",
+            "wear permission survives restart and is rechecked on intake and offer");
+        Check("disk-retry", io.ApplyAck(receipt, T0).ConfirmedEvents == 1 && io.EventCount == 0, "same offer still valid after fault");
+        Check("disk-stale-writer", !staleWriter.EnqueueLap(Lap(ids, 7), out _) && staleWriter.LapCount == 0
+            && File.ReadAllText(path) != original && !File.ReadAllText(path).Contains(unicode.EventUid), "stale state cannot overwrite newer commit");
+        File.WriteAllText(path, original.Replace("\"version\":2", "\"version\":1"));
+        var v1 = LegacyFixture.Open(path);
+        v1.Load();
+        Check("disk-v1", v1.Due(T0, 10, 10).IsEmpty && v1.DroppedEvents == 1 && v1.LastDropReason == "unbound_v1"
+            && v1.EnqueueLap(Lap(ids, 5), out _) && v1.EventCount == 0, "old queue never inherits a login");
+
         // --------------------------------------------------------------- ACK
-        var ackOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var ackOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var first = Event(ids, "wear_value_changed", 91);
         var second = Event(ids, "wear_value_changed", 92);
         ackOutbox.Enqueue(first, out string _);
@@ -138,7 +187,7 @@ internal static class MeasurementOutboxTests
             "stored:false laat de rij staan en bewaart de reden");
 
         // 202 zonder bevestiging per rij.
-        var bareOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var bareOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         bareOutbox.Enqueue(Event(ids, "wear_value_changed", 93), out string _);
         var bareReport = MeasurementAckParser.Parse("{\"accepted\":true}", bareOutbox.Due(T0, 20, 3));
         var bareOutcome = bareOutbox.ApplyAck(bareReport, T0);
@@ -147,7 +196,7 @@ internal static class MeasurementOutboxTests
             "een frame-ACK zonder rijbevestiging ruimt niets op");
 
         // Afgekeurde rij: weg, met reden en indexvertaling.
-        var rejectOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var rejectOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var keep = Event(ids, "wear_value_changed", 94);
         var drop = Event(ids, "wear_value_changed", 95);
         rejectOutbox.Enqueue(keep, out string _);
@@ -162,7 +211,7 @@ internal static class MeasurementOutboxTests
             "een afgekeurde rij wordt met reden verwijderd en geteld, index 1 hoort bij de tweede rij");
 
         // Bevestiging van een oudere revisie: de nieuwere inhoud blijft staan.
-        var reviseOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var reviseOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var revised = Event(ids, "wear_value_changed", 96);
         revised.RecordRevision = 2;
         reviseOutbox.Enqueue(revised, out string _);
@@ -174,12 +223,12 @@ internal static class MeasurementOutboxTests
 
         // ----------------------------------------------------------- herstart
         var restartPath = Path.Combine(NewDirectory(), "outbox.json");
-        var beforeRestart = new MeasurementOutbox(restartPath);
+        var beforeRestart = LegacyFixture.Open(restartPath);
         var keptEvent = Event(ids, "wear_refresh_confirmed", 97);
         var keptLap = Lap(ids, 12);
         beforeRestart.Enqueue(keptEvent, out string _);
         beforeRestart.EnqueueLap(keptLap, out string _);
-        var afterRestart = new MeasurementOutbox(restartPath);
+        var afterRestart = LegacyFixture.Open(restartPath);
         afterRestart.Load();
         var dueAfterRestart = afterRestart.Due(T0, 20, 3);
         Check("O08", afterRestart.EventCount == 1 && afterRestart.LapCount == 1
@@ -190,32 +239,32 @@ internal static class MeasurementOutboxTests
             Series(true, accepted: Id(keptEvent.EventUid, 1)),
             Series(true, accepted: Id(keptLap.SummaryUid, 1))), dueAfterRestart);
         afterRestart.ApplyAck(restartAck, T0);
-        var afterAckRestart = new MeasurementOutbox(restartPath);
+        var afterAckRestart = LegacyFixture.Open(restartPath);
         afterAckRestart.Load();
         Check("O09", afterRestart.EventCount == 0 && afterRestart.LapCount == 0
             && afterAckRestart.EventCount == 0 && afterAckRestart.LapCount == 0,
             "wat bevestigd is, is ook na een tweede herstart weg");
 
         // Oude outbox na reconnect: de eerste levering houdt de oorspronkelijke sessie.
-        var staleOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var staleOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var stale = Event(ids, "wear_value_changed", 89);
         stale.ObservedSessionId = "sessie-oud";
         staleOutbox.Enqueue(stale, out string _);
-        var reloaded = new MeasurementOutbox(staleOutbox.Path);
+        var reloaded = LegacyFixture.Open(staleOutbox.Path);
         reloaded.Load();
         var staleRow = reloaded.Due(T0, 20, 3).Events[0].RowJson;
         Check("O10", staleRow.Contains("\"observedSessionId\":\"sessie-oud\""),
             "een oude waarneming houdt haar eigen sessie en krijgt niet de afleversessie");
 
         // ------------------------------------------------------------ overloop
-        var smallOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"),
+        var smallOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"),
             new OutboxLimits { MaxEvents = 3, MaxLaps = 1 });
         var enqueued = new List<string>();
         for (var index = 0; index < 5; index++)
         {
             var record = Event(ids, "wear_value_changed", 70 + index);
             enqueued.Add(record.EventUid);
-            smallOutbox.Enqueue(record, out string _);
+            Check("capacity-" + index, smallOutbox.Enqueue(record, out string _) == (index < 3), "admission result matches retention");
         }
         Check("O11", smallOutbox.EventCount == 3 && smallOutbox.DroppedEvents == 2,
             "overloop is expliciet verlies: 2 van 5 vervallen en worden geteld");
@@ -223,14 +272,14 @@ internal static class MeasurementOutboxTests
             && smallOutbox.LastDropReason.StartsWith("outbox_full:events:", StringComparison.Ordinal),
             "het verlies heeft een reden met de UUID erbij");
         var remaining = smallOutbox.Due(T0, 20, 3).Events;
-        Check("O13", remaining.Count == 3 && remaining[0].Uid == enqueued[2],
-            "de oudste rijen vervallen; de nieuwste blijven");
-        var reloadedSmall = new MeasurementOutbox(smallOutbox.Path);
+        Check("O13", remaining.Select(row => row.Uid).SequenceEqual(enqueued.Take(3)),
+            "de oudste rijen blijven tot bevestiging; de nieuwste worden geweigerd");
+        var reloadedSmall = LegacyFixture.Open(smallOutbox.Path);
         reloadedSmall.Load();
         Check("O14", reloadedSmall.DroppedEvents == 2, "het gemelde verlies overleeft een herstart");
 
         // Dezelfde UUID twee keer aanbieden is geen tweede rij.
-        var duplicateOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var duplicateOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var once = Lap(ids, 3);
         string reason;
         duplicateOutbox.EnqueueLap(once, out reason);
@@ -239,7 +288,7 @@ internal static class MeasurementOutboxTests
             "dezelfde summaryUid wordt niet twee keer opgeslagen");
 
         // Een rij die het contract schendt komt er niet in, met reden.
-        var invalidOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var invalidOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var invalid = Event(ids, "wear_value_changed", 99);
         invalid.Evidence = null;
         invalid.Confidence = null;
@@ -251,7 +300,7 @@ internal static class MeasurementOutboxTests
         var corruptDirectory = NewDirectory();
         var corruptPath = Path.Combine(corruptDirectory, "outbox.json");
         File.WriteAllText(corruptPath, "{dit is geen json");
-        var corruptOutbox = new MeasurementOutbox(corruptPath);
+        var corruptOutbox = LegacyFixture.Open(corruptPath);
         corruptOutbox.Load();
         var quarantined = Directory.GetFiles(corruptDirectory, "outbox.json.corrupt-*");
         Check("O17", corruptOutbox.EventCount == 0 && quarantined.Length == 1
@@ -260,12 +309,12 @@ internal static class MeasurementOutboxTests
 
         // ------------------------------------------------------------- backoff
         var schedule = new List<double>();
-        var scheduleOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var scheduleOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         for (var attempt = 1; attempt <= 7; attempt++) schedule.Add(scheduleOutbox.BackoffSeconds(attempt));
         Check("O18", schedule.SequenceEqual(new double[] { 2, 4, 8, 16, 32, 60, 60 }),
             "backoff loopt 2, 4, 8, 16, 32 en stopt bij 60 s (" + string.Join(",", schedule) + ")");
 
-        var attemptOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var attemptOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var attemptEvent = Event(ids, "wear_value_changed", 88);
         attemptOutbox.Enqueue(attemptEvent, out string _);
         var due = attemptOutbox.Due(T0, 20, 3);
@@ -286,7 +335,7 @@ internal static class MeasurementOutboxTests
         refusedLap.ValidDurationSeconds = null;
         refusedLap.SampleCount = null;
         refusedLap.MaxGapSeconds = null;
-        var refusedOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var refusedOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var refused = refusedOutbox.EnqueueLap(refusedLap, out reason);
         Check("O21", !refused && refusedOutbox.RefusedLaps == 1
             && !string.IsNullOrEmpty(refusedOutbox.LastRefusalReason),

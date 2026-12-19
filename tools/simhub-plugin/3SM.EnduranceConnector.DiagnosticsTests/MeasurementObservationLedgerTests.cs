@@ -609,10 +609,13 @@ internal static class MeasurementObservationLedgerTests
         var legacyLedgerPath = legacyLedger.Path;
         var legacySidecarBytes = File.ReadAllBytes(legacyLedgerPath);
         var legacyRow = Row(Uid());
-        var outbox = new MeasurementOutbox(Path.Combine(legacyDir, "measurement-outbox.json"));
+        var outbox = LegacyFixture.Open(Path.Combine(legacyDir, "measurement-outbox.json"));
         string reason;
+        Check("OL-legacy-no-obs", !outbox.EnqueueLap(legacyRow, out reason) && reason == "observation_requires_ledger",
+            "legacy rejects observation payloads independently of caller");
+        legacyRow.Observation = null;
         var enqueued = outbox.EnqueueLap(legacyRow, out reason);
-        var oldOutbox = new MeasurementOutbox(Path.Combine(legacyDir, "measurement-outbox.json"));
+        var oldOutbox = LegacyFixture.Open(Path.Combine(legacyDir, "measurement-outbox.json"));
         oldOutbox.Load();
         var sidecarAfterOldLoad = File.ReadAllBytes(legacyLedgerPath);
         Check("OL29", enqueued && oldOutbox.LapCount == 1
@@ -625,10 +628,11 @@ internal static class MeasurementObservationLedgerTests
         var rollbackDir = NewDirectory();
         var rollbackPath = Path.Combine(rollbackDir, "observation-ledger-v1.json");
         File.WriteAllText(rollbackPath, "{corrupt sidecar", Utf8);
-        var rollbackOutbox = new MeasurementOutbox(Path.Combine(rollbackDir, "measurement-outbox.json"));
+        var rollbackOutbox = LegacyFixture.Open(Path.Combine(rollbackDir, "measurement-outbox.json"));
         var rollbackRow = Row(Uid());
+        rollbackRow.Observation = null;
         rollbackOutbox.EnqueueLap(rollbackRow, out reason);
-        var rollbackLoad = new MeasurementOutbox(Path.Combine(rollbackDir, "measurement-outbox.json"));
+        var rollbackLoad = LegacyFixture.Open(Path.Combine(rollbackDir, "measurement-outbox.json"));
         rollbackLoad.Load();
         var rollbackStore = Store(rollbackDir);
         Check("OL30", rollbackLoad.LapCount == 1 && rollbackStore.IsFailedClosed

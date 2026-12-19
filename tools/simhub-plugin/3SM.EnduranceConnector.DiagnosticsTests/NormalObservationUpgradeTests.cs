@@ -34,7 +34,9 @@ internal static class NormalObservationUpgradeTests
 
     private static ObservationProducerHost Host(ConnectorSettings settings, string path, ObservationReadinessCache cache, HttpClient http)
     {
-        return new ObservationProducerHost(new MeasurementOutbox(path + ".legacy"), new MeasurementIdFactory(),
+        var queue = new MeasurementOutbox(path + ".legacy");
+        queue.Load();
+        return new ObservationProducerHost(queue, new MeasurementIdFactory(),
             new ObservationProducerIdentity(Token, settings.ObservationBinding()), () => settings.ObservationOptIn,
             () => false, fence => new ObservationLedgerStore(path, fence),
             new ObservationReadinessTransportObserver(new HttpObservationSendTransport(http, 16384), cache),
@@ -93,11 +95,19 @@ internal static class NormalObservationUpgradeTests
         var handler = new Handler { Body = Response };
         using (var http = new HttpClient(handler))
         {
+            var staleQueue = new MeasurementOutbox(path + ".legacy");
+            staleQueue.Bind(() => Device + "/" + Owner + "/1");
+            ok("prior-epoch", staleQueue.EnqueueLap(MeasurementTransportTests.Lap(new MeasurementIdFactory(), 1), out _));
             using (var host = Host(settings, path, cache, http))
             {
                 var saves = 0;
                 ok("default-existing-implicit-false", !settings.ObservationEnabled && settings.ObservationOptIn && !host.Snapshot().Binding.IsComplete);
+                host.Observe(new TelemetrySample { ObservedAtUtc = T0.AddSeconds(-1), LapNumber = 1, OnPitRoad = true });
                 await Ingest(host, cache, http, Response, _ => Upgrade(settings, path, () => { saves++; File.WriteAllText(path + ".settings", MeasurementJson.Serialize(settings)); }));
+                host.EndSession("session_end");
+                staleQueue.Load();
+                ok("no-pre-upgrade-adoption", staleQueue.Due(T0, 3, 3).IsEmpty && staleQueue.DroppedLaps == 1
+                    && host.Pipeline.Status().QueuedLaps == 0 && host.Pipeline.Status().QueuedEvents == 0);
                 ok("authenticated-durable-upgrade", saves == 1 && settings.ObservationPairingGeneration == 1 && host.Snapshot().Binding.IsComplete && handler.Calls == 1);
                 ok("token-pairing-intact", host.Snapshot().Token == Token && settings.DeviceTokenProtected == "synthetic-protected" && settings.UseCentralRelay);
                 var sample = new TelemetrySample(); host.BindSample(sample, Context);

@@ -1027,7 +1027,10 @@ namespace ThreeSM.EnduranceConnector
                         new HttpObservationSendTransport(_http, 16384), _observationReadiness)),
                     () => ConnectorCapabilities.Implemented().ToJson(),
                     new MeasurementLimits { MaxFrameBodyBytes = MaxPayloadBytes }, () => DateTime.UtcNow,
-                    null, _observationReadiness);
+                    null, _observationReadiness,
+                    id => Settings != null && Settings.UseCentralRelay
+                        && string.Equals(id.Token, _deviceToken, StringComparison.Ordinal)
+                        && ObservationBindingFence.SameBinding(id.Binding, Settings.ObservationBinding()));
                 _measurementPipeline = _observationHost.Pipeline;
                 _measurementSender = new MeasurementSender(_measurementOutbox, _http,
                     () => ConnectorCapabilities.Implemented().ToJson(), new MeasurementLimits { MaxFrameBodyBytes = MaxPayloadBytes });
@@ -1301,7 +1304,13 @@ namespace ThreeSM.EnduranceConnector
         internal void UpdateSettings(Action<ConnectorSettings> update)
         {
             if (update == null) return;
-            var identity = _observationHost?.Snapshot();
+            var host = _observationHost;
+            if (host == null) Apply(); else host.ChangeSettings(Apply);
+            void Apply() => ApplyVisitSettings(host?.Snapshot(), update);
+        }
+
+        private void ApplyVisitSettings(ObservationProducerIdentity identity, Action<ConnectorSettings> update)
+        {
             lock (_settingsGate)
             {
                 // An arbitrary settings callback can revoke consent. Fence queued
@@ -1452,6 +1461,10 @@ namespace ThreeSM.EnduranceConnector
                         {
                             cancellationToken.ThrowIfCancellationRequested();
                             if (Volatile.Read(ref _ending) != 0) throw new OperationCanceledException(cancellationToken);
+                            // Never allocate generation one over unproven data after settings
+                            // loss. The combined settings save still permits pairing and core.
+                            if (!Settings.ObservationPairingGeneration.HasValue && !_measurementOutbox.PrepareFreshGeneration())
+                                Settings.ObservationPairingGenerationPoisoned = true;
                             _deviceToken = Settings.CommitNewPair(result.DeviceId, result.OwnerUserId,
                                 result.DeviceToken, _deviceToken, ProtectToken,
                                 () => this.SaveCommonSettings("ConnectorSettings", Settings),

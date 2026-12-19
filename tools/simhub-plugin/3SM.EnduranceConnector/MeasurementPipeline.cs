@@ -59,6 +59,17 @@ namespace ThreeSM.EnduranceConnector
         private string _lastAnchorKind;
         private int _completedLaps;
         private bool _ended;
+        private string _captureBinding;
+
+        // Never flush an open local/previous epoch into a newly authorized queue.
+        internal void DiscardSegment()
+        {
+            _sampler.Reset();
+            _pits = null;
+            _anchors = null;
+            _segmentId = _observedSessionId = _captureBinding = null;
+            _ended = true;
+        }
 
         public MeasurementPipeline(MeasurementOutbox outbox, MeasurementIdFactory ids)
             : this(outbox, ids, new SamplerOptions()) { }
@@ -91,6 +102,7 @@ namespace ThreeSM.EnduranceConnector
         {
             if (_segmentId != null && !_ended) End("session_changed");
             _ended = false;
+            _captureBinding = _outbox.ActiveBinding;
             _lastAnchorKind = null;
             _segmentId = _ids.NewSegmentId();
             _observedSessionId = MeasurementIds.SanitizeObservedSessionId(observedSessionId);
@@ -103,6 +115,9 @@ namespace ThreeSM.EnduranceConnector
         public void Observe(TelemetrySample sample)
         {
             if (sample == null || sample.ObservedAtUtc == default(DateTime)) return;
+            var binding = _outbox.ActiveBinding;
+            if (_segmentId != null && _captureBinding != binding) DiscardSegment();
+            if (binding == null) return;
             EnsureSession(sample);
 
             _sampler.Offer(sample);
@@ -148,6 +163,11 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         public IList<LapAggregate> End(string reason)
         {
+            if (_captureBinding == null || _captureBinding != _outbox.ActiveBinding)
+            {
+                DiscardSegment();
+                return new LapAggregate[0];
+            }
             var code = string.IsNullOrEmpty(reason) ? "session_end" : reason;
             var visits = _pits == null ? new PitVisit[0] : _pits.Close(code);
             EnqueuePitEdges();

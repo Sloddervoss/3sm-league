@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.Serialization;
+using System.Text;
+using System.Globalization;
+using System.Linq;
 
 namespace ThreeSM.EnduranceConnector
 {
@@ -26,6 +29,7 @@ namespace ThreeSM.EnduranceConnector
         public DateTime EnqueuedAtUtc { get; set; }
         public int Attempts { get; set; }
         public DateTime? NextAttemptUtc { get; set; }
+        internal bool RequiresWear { get; set; }
 
         public bool Due(DateTime nowUtc)
         {
@@ -139,6 +143,7 @@ namespace ThreeSM.EnduranceConnector
         [DataMember(Name = "enqueuedAt", Order = 5)] public string EnqueuedAt { get; set; }
         [DataMember(Name = "attempts", Order = 6)] public int Attempts { get; set; }
         [DataMember(Name = "nextAttempt", Order = 7, EmitDefaultValue = false)] public string NextAttempt { get; set; }
+        [DataMember(Name = "permission", Order = 8)] public string Permission { get; set; }
     }
 
     [DataContract]
@@ -152,6 +157,7 @@ namespace ThreeSM.EnduranceConnector
         [DataMember(Name = "lastDropReason", Order = 6, EmitDefaultValue = false)] public string LastDropReason { get; set; }
         [DataMember(Name = "events", Order = 7)] public OutboxEntryDto[] Events { get; set; }
         [DataMember(Name = "laps", Order = 8)] public OutboxEntryDto[] Laps { get; set; }
+        [DataMember(Name = "captureBinding", Order = 9)] public string Binding { get; set; }
     }
 
     /// <summary>
@@ -164,13 +170,66 @@ namespace ThreeSM.EnduranceConnector
     ///   2. <c>stored:false</c> betekent: niets opruimen, reden bewaren, later opnieuw.
     ///   3. Elke rij houdt zijn UUID, ook na een herstart. De wachtrij staat op schijf
     ///      en wordt bij het laden weer opgebouwd.
-    ///   4. Overloop is expliciet verlies: de oudste rij vervalt en de teller gaat omhoog.
+    ///   4. Overloop weigert de nieuwe rij met reden; geen verdringing van onbevestigde rijen.
     ///      Er verdwijnt nooit iets zonder dat het geteld en benoemd is.
     ///   5. Herverzenden gebeurt met backoff, niet in een strakke lus.
     /// </summary>
     public sealed class MeasurementOutbox
     {
-        private const int FileVersion = 1;
+        private const int FileVersion = 2;
+        // One binding per atomic snapshot. Never infer it from the login at Load.
+        private string _storedBinding;
+        private Func<string> _authority;
+        private bool _loadBlocked;
+        private byte[] _published;
+        private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+
+        internal static string BindingKey(ObservationPairingBinding binding)
+        {
+            if (binding == null || !binding.IsComplete || binding.PairingGeneration > 9007199254740991L) return null;
+            return binding.CaptureDeviceId.ToLowerInvariant() + "/" + binding.CaptureOwnerUserId.ToLowerInvariant()
+                + "/" + binding.PairingGeneration.ToString(CultureInfo.InvariantCulture);
+        }
+
+        internal void Bind(Func<string> authority)
+        {
+            lock (_gate) _authority = authority;
+        }
+
+        internal string ActiveBinding
+        {
+            get { lock (_gate) return _authority == null ? null : _authority(); }
+        }
+
+        private bool Current()
+        {
+            return !_loadBlocked && _storedBinding != null && _storedBinding == ActiveBinding;
+        }
+
+        // A prospective upgrade can allocate generation 1 again after loss of
+        // settings. Never let a coincident key revive a pre-upgrade snapshot.
+        internal bool PrepareFreshGeneration()
+        {
+            lock (_gate)
+            {
+                if (_loadBlocked) return false;
+                if (_events.Count + _laps.Count == 0) return true;
+                var prior = new Checkpoint(this);
+                RetireRows();
+                if (SaveLocked(true)) return true;
+                prior.Restore();
+                return false;
+            }
+        }
+
+        private void RetireRows()
+        {
+            if (_events.Count + _laps.Count > 0) LastDropReason = "binding_changed";
+            DroppedEvents += _events.Count;
+            DroppedLaps += _laps.Count;
+            _events.Clear();
+            _laps.Clear();
+        }
         private readonly object _gate = new object();
         private readonly List<OutboxEntry> _events = new List<OutboxEntry>();
         private readonly List<OutboxEntry> _laps = new List<OutboxEntry>();
@@ -222,6 +281,7 @@ namespace ThreeSM.EnduranceConnector
             var entry = new OutboxEntry
             {
                 Uid = record.EventUid,
+                RequiresWear = record.WearBefore != null || record.WearAfter != null,
                 Series = OutboxSeries.Events,
                 RecordRevision = record.RecordRevision,
                 RowJson = record.ToJson(),
@@ -241,6 +301,7 @@ namespace ThreeSM.EnduranceConnector
         public bool EnqueueLap(MeasurementLapSummaryRecord record, out string reason)
         {
             if (record == null) { reason = "record_null"; return false; }
+            if (record.Observation != null) { reason = "observation_requires_ledger"; return false; }
             var problems = record.Validate();
             if (problems.Count > 0)
             {
@@ -265,6 +326,16 @@ namespace ThreeSM.EnduranceConnector
             {
                 if (!MeasurementIds.IsUid(entry.Uid)) { reason = "uid_invalid"; return false; }
                 if (string.IsNullOrEmpty(entry.RowJson)) { reason = "row_empty"; return false; }
+                var binding = ActiveBinding;
+                if (binding == null || _loadBlocked) { reason = _loadBlocked ? "load_blocked" : "binding_missing"; return false; }
+                if (isEvent && !Permitted(entry)) { reason = "wear_disabled"; return false; }
+                var prior = new Checkpoint(this);
+                if (_storedBinding != binding)
+                {
+                    // Retire the inaccessible epoch only together with the first durable new row.
+                    RetireRows();
+                    _storedBinding = binding;
+                }
                 if (Find(target, entry.Uid) != null)
                 {
                     // Dezelfde UUID twee keer aanbieden is geen tweede rij.
@@ -273,15 +344,15 @@ namespace ThreeSM.EnduranceConnector
                 }
                 if (target.Count >= capacity)
                 {
-                    // Expliciet verlies: de oudste vervalt en dat wordt geteld en benoemd.
-                    var dropped = target[0];
-                    target.RemoveAt(0);
-                    if (isEvent) { DroppedEvents++; LastDropReason = "outbox_full:events:" + dropped.Uid; }
-                    else { DroppedLaps++; LastDropReason = "outbox_full:laps:" + dropped.Uid; }
+                    prior.Restore();
+                    if (isEvent) DroppedEvents++; else DroppedLaps++;
+                    reason = LastDropReason = (isEvent ? "outbox_full:events:" : "outbox_full:laps:") + entry.Uid;
+                    if (!SaveLocked()) prior.Restore();
+                    return false;
                 }
                 target.Add(entry);
                 reason = null;
-                SaveLocked();
+                if (!SaveLocked()) { prior.Restore(); reason = LastPersistenceError; return false; }
                 return true;
             }
         }
@@ -302,6 +373,7 @@ namespace ThreeSM.EnduranceConnector
             var batch = new OutboxBatch();
             lock (_gate)
             {
+                if (!Current()) return batch;
                 Collect(_events, nowUtc, maxEvents, batch.Events, WearSharingEnabled != null && !WearSharingEnabled());
                 Collect(_laps, nowUtc, maxLaps, batch.Laps);
             }
@@ -315,10 +387,20 @@ namespace ThreeSM.EnduranceConnector
             {
                 if (target.Count >= max) return;
                 if (!entry.Due(nowUtc)) continue;
-                if (deferWear && (MeasurementJson.FrameDeclaresMember(entry.RowJson, "wearAfter")
-                    || MeasurementJson.FrameDeclaresMember(entry.RowJson, "wearBefore"))) continue;
+                if (deferWear && entry.RequiresWear) continue;
                 target.Add(entry);
             }
+        }
+
+        private bool Permitted(OutboxEntry entry)
+        {
+            return !entry.RequiresWear || WearSharingEnabled == null || WearSharingEnabled();
+        }
+
+        // Both planners retain original references; a new epoch/load creates new entries.
+        private bool Offered(List<OutboxEntry> entries, List<OutboxEntry> source)
+        {
+            return entries != null && entries.TrueForAll(e => e != null && source.Contains(e) && Permitted(e));
         }
 
         // ------------------------------------------------------------------- ACK
@@ -340,6 +422,10 @@ namespace ThreeSM.EnduranceConnector
             }
             lock (_gate)
             {
+                if (!Current() || ack.Batch == null || ack.Batch.IsEmpty
+                    || !Offered(ack.Batch.Events, _events) || !Offered(ack.Batch.Laps, _laps))
+                    return new AckOutcome { BlockError = "stale_offer" };
+                var prior = new Checkpoint(this);
                 var eventsStored = ApplySeries(ack.Events, ack.Batch == null ? null : ack.Batch.Events,
                     _events, true, outcome, nowUtc);
                 var lapsStored = ApplySeries(ack.Laps, ack.Batch == null ? null : ack.Batch.Laps,
@@ -362,9 +448,13 @@ namespace ThreeSM.EnduranceConnector
                 else
                 {
                     LastBlockError = null;
-                    LastConfirmedUtc = nowUtc;
+                    if (outcome.Removed > outcome.RejectedEvents + outcome.RejectedLaps) LastConfirmedUtc = nowUtc;
                 }
-                SaveLocked();
+                if (!SaveLocked())
+                {
+                    prior.Restore();
+                    return new AckOutcome { BlockError = LastBlockError = LastPersistenceError };
+                }
             }
             return outcome;
         }
@@ -470,9 +560,13 @@ namespace ThreeSM.EnduranceConnector
             if (entries == null) return;
             lock (_gate)
             {
+                if (!Current()) return;
+                var prior = new Checkpoint(this);
+                var changed = false;
                 foreach (var entry in entries)
                 {
-                    if (entry == null) continue;
+                    if (entry == null || !Permitted(entry) || !(_events.Contains(entry) || _laps.Contains(entry))) continue;
+                    changed = true;
                     if (!failed)
                     {
                         entry.Attempts = 0;
@@ -490,7 +584,7 @@ namespace ThreeSM.EnduranceConnector
                     }
                     entry.NextAttemptUtc = nowUtc.AddSeconds(BackoffSeconds(entry.Attempts));
                 }
-                SaveLocked();
+                if (changed && !SaveLocked()) prior.Restore();
             }
         }
 
@@ -503,6 +597,41 @@ namespace ThreeSM.EnduranceConnector
         }
 
         // ------------------------------------------------------------- persistentie
+
+        // The lock hides tentative mutations. Roll back in place (including retry state)
+        // so an already offered batch still refers to the same entries after failed IO.
+        private sealed class Checkpoint
+        {
+            internal readonly Action Restore;
+            internal Checkpoint(MeasurementOutbox box)
+            {
+                var binding = box._storedBinding;
+                var events = box._events.ToArray();
+                var laps = box._laps.ToArray();
+                var droppedEvents = box.DroppedEvents;
+                var droppedLaps = box.DroppedLaps;
+                var rejectedEvents = box.RejectedEvents;
+                var rejectedLaps = box.RejectedLaps;
+                var drop = box.LastDropReason;
+                var confirmed = box.LastConfirmedUtc;
+                var retries = new List<Action>();
+                foreach (var row in events.Concat(laps))
+                {
+                    var attempts = row.Attempts;
+                    var next = row.NextAttemptUtc;
+                    retries.Add(() => { row.Attempts = attempts; row.NextAttemptUtc = next; });
+                }
+                Restore = () => {
+                    box._storedBinding = binding;
+                    box._events.Clear(); box._events.AddRange(events);
+                    box._laps.Clear(); box._laps.AddRange(laps);
+                    box.DroppedEvents = droppedEvents; box.DroppedLaps = droppedLaps;
+                    box.RejectedEvents = rejectedEvents; box.RejectedLaps = rejectedLaps;
+                    box.LastDropReason = drop; box.LastConfirmedUtc = confirmed;
+                    foreach (var retry in retries) retry();
+                };
+            }
+        }
 
         /// <summary>
         /// Leest de wachtrij van schijf. Een onleesbaar bestand wordt apart gezet en telt
@@ -518,22 +647,45 @@ namespace ThreeSM.EnduranceConnector
                 DroppedLaps = 0;
                 RejectedEvents = 0;
                 RejectedLaps = 0;
-                if (!File.Exists(_path)) return;
+                _storedBinding = null;
+                _published = null;
+                _loadBlocked = false;
+                LastPersistenceError = LastDropReason = null;
                 OutboxFileDto file = null;
                 try
                 {
-                    file = MeasurementJson.Deserialize<OutboxFileDto>(File.ReadAllText(_path));
+                    using (var stream = File.OpenRead(_path))
+                    {
+                        if (stream.Length > _limits.MaxStoredBytes) throw new InvalidDataException();
+                        using (var reader = new BinaryReader(stream))
+                        {
+                            _published = reader.ReadBytes((int)stream.Length);
+                            var json = Utf8.GetString(_published);
+                            file = MeasurementJson.Deserialize<OutboxFileDto>(json);
+                            if (file != null && file.Version == 1)
+                            {
+                                LastDropReason = LastPersistenceError = "unbound_v1";
+                                DroppedEvents = file.DroppedEvents + (file.Events?.Length ?? 0);
+                                DroppedLaps = file.DroppedLaps + (file.Laps?.Length ?? 0);
+                                return;
+                            }
+                            if (file == null || file.Version != FileVersion || string.IsNullOrEmpty(file.Binding)
+                                || file.Events == null || file.Laps == null || MeasurementJson.Serialize(file) != json)
+                                throw new InvalidDataException();
+                            _storedBinding = file.Binding;
+                            Restore(file.Events, _events, _limits.MaxEvents, true);
+                            Restore(file.Laps, _laps, _limits.MaxLaps, false);
+                        }
+                    }
                 }
+                catch (FileNotFoundException) { return; }
+                catch (DirectoryNotFoundException) { return; }
                 catch (Exception error)
                 {
+                    _loadBlocked = true;
+                    _events.Clear(); _laps.Clear();
                     LastPersistenceError = "load_failed:" + error.GetType().Name;
-                    Quarantine();
-                    return;
-                }
-                if (file == null || file.Version != FileVersion)
-                {
-                    LastPersistenceError = "load_version";
-                    Quarantine();
+                    if (_published != null && (error is SerializationException || error is InvalidDataException)) Quarantine();
                     return;
                 }
                 DroppedEvents += file.DroppedEvents;
@@ -541,8 +693,7 @@ namespace ThreeSM.EnduranceConnector
                 RejectedEvents += file.RejectedEvents;
                 RejectedLaps += file.RejectedLaps;
                 if (!string.IsNullOrEmpty(file.LastDropReason)) LastDropReason = file.LastDropReason;
-                Restore(file.Events, _events, _limits.MaxEvents, true);
-                Restore(file.Laps, _laps, _limits.MaxLaps, false);
+
             }
         }
 
@@ -551,22 +702,20 @@ namespace ThreeSM.EnduranceConnector
             if (rows == null) return;
             foreach (var row in rows)
             {
-                if (target.Count >= capacity)
-                {
-                    if (isEvent) { DroppedEvents++; LastDropReason = "outbox_full_on_load"; }
-                    else { DroppedLaps++; LastDropReason = "outbox_full_on_load"; }
-                    break;
-                }
-                if (row == null || !MeasurementIds.IsUid(row.Uid) || string.IsNullOrEmpty(row.Row)
-                    || row.Row.TrimStart()[0] != '{')
-                {
-                    if (isEvent) DroppedEvents++; else DroppedLaps++;
-                    LastDropReason = "corrupt_entry";
-                    continue;
-                }
+                if (target.Count >= capacity || row == null || !MeasurementIds.IsUid(row.Uid)
+                    || Find(target, row.Uid) != null || row.Series != (isEvent ? 0 : 1)
+                    || row.RecordRevision < 1 || row.Attempts < 0 || !MeasurementTime.Parse(row.EnqueuedAt).HasValue
+                    || (row.NextAttempt != null && !MeasurementTime.Parse(row.NextAttempt).HasValue)
+                    || string.IsNullOrWhiteSpace(row.Row) || row.Row.TrimStart()[0] != '{') throw new InvalidDataException();
+                var data = MeasurementJson.DeserializeDictionary(row.Row);
+                var wear = data.ContainsKey("wearAfter") || data.ContainsKey("wearBefore");
+                if (data.ContainsKey("observation") || (!isEvent && wear) || row.Permission != (wear ? "wear" : "central")
+                    || !Equals(data[isEvent ? "eventUid" : "summaryUid"], row.Uid)
+                    || !Equals(data["recordRevision"], (double)row.RecordRevision)) throw new InvalidDataException();
                 var entry = new OutboxEntry
                 {
                     Uid = row.Uid,
+                    RequiresWear = wear,
                     Series = isEvent ? OutboxSeries.Events : OutboxSeries.Laps,
                     RecordRevision = row.RecordRevision < 1 ? 1 : row.RecordRevision,
                     RowJson = row.Row,
@@ -584,8 +733,10 @@ namespace ThreeSM.EnduranceConnector
             lock (_gate) { SaveLocked(); }
         }
 
-        private void SaveLocked()
+        private bool SaveLocked(bool retireOnly = false)
         {
+            if (retireOnly && _events.Count + _laps.Count != 0) return false;
+            if (!retireOnly && !Current()) { LastPersistenceError = "inactive_binding"; return false; }
             try
             {
                 var directory = System.IO.Path.GetDirectoryName(_path);
@@ -593,6 +744,7 @@ namespace ThreeSM.EnduranceConnector
                 var file = new OutboxFileDto
                 {
                     Version = FileVersion,
+                    Binding = _storedBinding,
                     DroppedEvents = DroppedEvents,
                     DroppedLaps = DroppedLaps,
                     RejectedEvents = RejectedEvents,
@@ -601,37 +753,47 @@ namespace ThreeSM.EnduranceConnector
                     Events = ToDtos(_events),
                     Laps = ToDtos(_laps)
                 };
-                var json = MeasurementJson.Serialize(file);
-                if (json.Length > _limits.MaxStoredBytes)
+                var bytes = Utf8.GetBytes(MeasurementJson.Serialize(file));
+                if (bytes.Length > _limits.MaxStoredBytes)
                 {
                     LastPersistenceError = "outbox_too_large";
-                    return;
+                    return false;
                 }
-                var temporary = _path + ".tmp";
-                File.WriteAllText(temporary, json);
-                if (File.Exists(_path))
-                {
-                    try
-                    {
-                        File.Replace(temporary, _path, _path + ".bak", true);
-                    }
-                    catch (Exception)
-                    {
-                        // File.Replace werkt niet op elk bestandssysteem; dan een kopie.
-                        File.Copy(temporary, _path, true);
-                        File.Delete(temporary);
-                    }
-                }
-                else
-                {
-                    File.Move(temporary, _path);
-                }
+                using (File.Open(_path + ".writer", FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
+                    Publish(bytes, retireOnly);
                 LastPersistenceError = null;
+                return true;
             }
             catch (Exception error)
             {
                 LastPersistenceError = "save_failed:" + error.GetType().Name;
+                return false;
             }
+        }
+
+        // A late completion from another host cannot replace a newer snapshot.
+        private void Publish(byte[] bytes, bool retireOnly)
+        {
+            if (_published != null)
+            {
+                using (var reader = new BinaryReader(File.OpenRead(_path)))
+                    if (reader.BaseStream.Length != _published.Length || !reader.ReadBytes(_published.Length).SequenceEqual(_published))
+                        throw new IOException();
+            }
+            var temporary = _path + ".tmp";
+            try
+            {
+                using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush(true);
+                }
+                if (!retireOnly && !Current()) throw new IOException();
+                if (_published != null) File.Replace(temporary, _path, null);
+                else File.Move(temporary, _path);
+                _published = bytes;
+            }
+            finally { try { File.Delete(temporary); } catch (Exception) { } }
         }
 
         private static OutboxEntryDto[] ToDtos(List<OutboxEntry> entries)
@@ -644,6 +806,7 @@ namespace ThreeSM.EnduranceConnector
                 {
                     Uid = entry.Uid,
                     Series = (int)entry.Series,
+                    Permission = entry.RequiresWear ? "wear" : "central",
                     RecordRevision = entry.RecordRevision,
                     Row = entry.RowJson,
                     EnqueuedAt = MeasurementTime.Format(entry.EnqueuedAtUtc),

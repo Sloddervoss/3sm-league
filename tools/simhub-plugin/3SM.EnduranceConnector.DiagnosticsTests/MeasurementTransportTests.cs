@@ -165,7 +165,7 @@ internal static class MeasurementTransportTests
 
         var ids = new MeasurementIdFactory();
         var limits = MeasurementLimits.Default();
-        var outbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var outbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var sender = new MeasurementSender(outbox, new HttpClient(new FakeRelay()),
             () => "{\"revision\":1,\"supported\":{\"lapSummary\":1,\"measurementEvents\":1}}", limits);
 
@@ -195,7 +195,7 @@ internal static class MeasurementTransportTests
         Check("F07", outbox.EventCount == 30 && outbox.LapCount == 6, "plannen verwijdert niets uit de wachtrij");
 
         // Grote rijen: uitstellen, niet afkappen en niet opblazen.
-        var bigOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var bigOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         for (var index = 0; index < 3; index++) bigOutbox.EnqueueLap(Lap(ids, index + 1, 32), out string _);
         for (var index = 0; index < 20; index++)
             bigOutbox.Enqueue(Event(ids, "wear_value_changed", 90, new string('n', 200) + index), out string _);
@@ -210,7 +210,7 @@ internal static class MeasurementTransportTests
             + bigPlan.MeasurementBytes + " B reeks, " + Encoding.UTF8.GetByteCount(bigBody) + " B body)");
 
         // ------------------------------------------------------------- zenden
-        var sendOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var sendOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var relay = new FakeRelay();
         var sendSender = new MeasurementSender(sendOutbox, new HttpClient(relay),
             () => "{\"revision\":1,\"supported\":{\"measurementEvents\":1}}", limits);
@@ -249,7 +249,7 @@ internal static class MeasurementTransportTests
 
         // ------------------------------------------------------------ reconnect
         var reconnectPath = Path.Combine(NewDirectory(), "outbox.json");
-        var reconnectOutbox = new MeasurementOutbox(reconnectPath);
+        var reconnectOutbox = LegacyFixture.Open(reconnectPath);
         var relay2 = new FakeRelay { Status = HttpStatusCode.InternalServerError, ResponseBody = "{}" };
         var reconnectSender = new MeasurementSender(reconnectOutbox, new HttpClient(relay2), () => null, limits);
         var reconnected = Event(ids, "wear_value_changed", 98);
@@ -257,7 +257,7 @@ internal static class MeasurementTransportTests
         reconnectSender.SendAsync(new Uri("https://example.test/ingest"), "token", Core, T0, CancellationToken.None)
             .GetAwaiter().GetResult();
 
-        var afterRestart = new MeasurementOutbox(reconnectPath);
+        var afterRestart = LegacyFixture.Open(reconnectPath);
         afterRestart.Load();
         Check("F14", afterRestart.EventCount == 1
             && afterRestart.Due(T0.AddSeconds(5), 20, 3).Events[0].Uid == reconnected.EventUid,
@@ -322,7 +322,7 @@ internal static class MeasurementTransportTests
         // keer in schuiven. Twee keer dezelfde sleutel in één object is geen geldige JSON.
         const string declaringCore = "{\"protocolVersion\":3,\"sequence\":7,\"schemaRevision\":1,"
             + "\"capabilities\":{\"revision\":1,\"measurementEvents\":1}}";
-        var declaredOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var declaredOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         declaredOutbox.Enqueue(Event(ids, "wear_value_changed", 80), out string _);
         var declaredSender = new MeasurementSender(declaredOutbox, new HttpClient(new FakeRelay()), () => null, limits);
         MeasurementBatchPlan declaredPlan;
@@ -347,7 +347,7 @@ internal static class MeasurementTransportTests
                 Check("F22", !required && huge.Bytes == 4097, "403 unknown length: bytes read=" + huge.Bytes);
             }
             var row = Event(ids, "wear_value_changed", 80);
-            var queue = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+            var queue = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
             queue.Enqueue(row, out _);
             var transport = new MeasurementSender(queue, http, () => null, limits);
             wire.Status = HttpStatusCode.Accepted;
