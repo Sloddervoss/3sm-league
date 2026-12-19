@@ -18,6 +18,7 @@ namespace ThreeSM.EnduranceConnector
         internal sealed class Visit
         {
             internal string Uid, Epoch, Scope, Json;
+            internal System.Version Connector;
             internal int Version, Failures;
             internal DateTime Entry;
             internal long Due;
@@ -60,10 +61,10 @@ namespace ThreeSM.EnduranceConnector
             return Integer(policy["policyVersion"], 1, 2);
         }
 
-        internal static bool PolicyDenied(string json)
+        internal static bool Error(string json, string expected)
         {
             var error = new Reader(json).Root();
-            return error.Count == 1 && Equals(error["error"], "policy_denied");
+            return error.Count == 1 && Equals(error["error"], expected);
         }
         internal static bool Ack(string json, string uid)
         {
@@ -120,6 +121,7 @@ namespace ThreeSM.EnduranceConnector
             Require(Regex.IsMatch((string)obj["transportSessionId"], @"\Asimhub-[0-9a-f]{32}\z"));
             Require(Regex.IsMatch((string)obj["segmentId"], @"\Aseg-[0-9a-f]{12}\z"));
             Require(Regex.IsMatch((string)obj["connectorVersion"], @"\A[0-9]{1,5}(\.[0-9]{1,5}){3}\z"));
+            v.Connector = new System.Version((string)obj["connectorVersion"]);
             var match = Regex.Match((string)obj["observedSessionId"], @"\Asim-(?:sub|event|uid)([1-9][0-9]{0,9})-s(0|[1-9][0-9]{0,3})\z");
             Require(match.Success && long.Parse(match.Groups[1].Value, Inv) <= int.MaxValue && int.Parse(match.Groups[2].Value, Inv) <= 1000);
             Text((string)obj["currentDriverId"], secret); Text((string)obj["carId"], secret);

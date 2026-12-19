@@ -135,7 +135,108 @@ internal static class PitVisitDeliveryTests
                 Test("capacity",d.Pending == 64 && !d.Enqueue(Key,Body(Device)));
                 d.UpdateAuthority(null,false,null,null);
             }
-            using (var d = Open()) { Ready(d); Test("unpair",d.Pending == 0); }
+            using (var d = Open())
+            {
+                Ready(d); Test("unpair",d.Pending == 0);
+                d.Enqueue(Key,Body()); d.Enqueue(Key,Body(Device));
+                relay.Respond(422,"{\"error\":\"visit_out_of_window\"}"); Send(d);
+                Test("window_only",d.Pending == 1 && d.PolicyVersion == 1);
+            }
+            using (var d = Open())
+            {
+                relay.Respond(200,Ack(Device)); Send(d);
+                Test("window_restart",d.Pending == 0 && relay.Bodies.Last().SequenceEqual(Encoding.UTF8.GetBytes(Body(Device))));
+                d.Enqueue(Key,Body(Owner)); d.Enqueue(Key,Body(Device));
+                relay.Respond(403,"{\"error\":\"other\"}"); Send(d);
+                Test("ambiguous_forbidden",d.PolicyVersion == 0 && d.Pending == 2);
+                ms += 300000; Ready(d);
+                long pre403 = d.GrantGeneration;
+                relay.Respond(403,"{\"error\":\"policy_denied\"}"); d.Pump(); d.Work.Wait();
+                Test("revoked",d.PolicyVersion == 0 && d.Pending == 0);
+                d.ObserveResponse(Key,Grant,pre403);
+                Test("pre403_grant",d.PolicyVersion == 0 && !d.Enqueue(Key,Body()));
+                d.ObserveResponse(Key,Grant,d.GrantGeneration);
+                Test("fresh_grant",d.PolicyVersion == 1);
+            }
+            const string update = "{\"error\":\"connector_update_required\"}";
+            const string current = "0.10.0.0";
+            var newer = Body(Device).Replace("0.8.0.0",current);
+            void Upgrade(PitVisitDelivery d)
+            {
+                d.UpdateAuthority(Key,true,Url,Token);
+                d.ObserveResponse(Key,Grant,d.GrantGeneration,current);
+            }
+            using (var d = Open())
+            {
+                Upgrade(d); Test("revoked_restart",d.Pending == 0);
+                d.Enqueue(Key,Body()); d.Enqueue(Key,newer);
+            }
+            using (var d = Open())
+            {
+                Upgrade(d); var generation = d.GrantGeneration;
+                relay.Respond(426,update); d.Pump(); d.Work.Wait();
+                Test("old_version",d.PolicyVersion == 1 && generation == d.GrantGeneration && d.Pending == 1);
+            }
+            using (var d = Open())
+            {
+                Upgrade(d); var generation = d.GrantGeneration;
+                d.Pump(); d.Work.Wait();
+                Test("current_hold",d.Pending == 1 && d.PolicyVersion == 0 && relay.Bodies.Last().SequenceEqual(Encoding.UTF8.GetBytes(newer)));
+                d.ObserveResponse(Key,Grant,generation,current);
+                Test("pre426_grant",d.PolicyVersion == 0);
+                calls = relay.Bodies.Count; Upgrade(d); d.Pump(); d.Work.Wait();
+                Test("version_backoff",relay.Bodies.Count == calls);
+                ms += 300000; Upgrade(d); relay.Respond(200,Ack(Device)); d.Pump(); d.Work.Wait();
+                Test("version_retry",d.Pending == 0 && relay.Bodies.Count == calls+1 && relay.Bodies.Last().SequenceEqual(Encoding.UTF8.GetBytes(newer)));
+                d.Enqueue(Key,Body(Owner)); relay.Respond(426,"{}"); d.Pump(); d.Work.Wait();
+                Test("unproven_upgrade",d.Pending == 1 && d.PolicyVersion == 0);
+            }
+            using (var d = Open())
+            {
+                d.UpdateAuthority(null,false,null,null);
+                Test("unknown_preserved",d.Pending == 1);
+                d.PurgeRevoked(); Test("explicit_off",d.Pending == 0);
+            }
+            var stuck = new TaskCompletionSource<HttpResponseMessage>();
+            var second = new TaskCompletionSource<HttpResponseMessage>();
+            using (var d = new PitVisitDelivery(dir,relay,()=>ms,()=>now,70))
+            {
+                Ready(d); Test("explicit_off_restart",d.Pending == 0);
+                d.Enqueue(Key,Body()); d.Enqueue(Key,Body(Device)); d.Enqueue(Key,Body(Owner));
+                calls = relay.Bodies.Count; relay.Reply = () => stuck.Task;
+                Send(d); relay.Reply = () => second.Task; Send(d);
+                relay.Respond(200,Ack(Owner)); Send(d); Send(d);
+                Test("two_stuck_progress",relay.Bodies.Count == calls+3 && d.Pending == 2);
+            }
+            using (var d = Open())
+            {
+                relay.Respond(200,Ack()); Send(d);
+                Test("no_relaunch_on_reopen",relay.Bodies.Count == calls+3 && d.Pending == 2);
+                stuck.SetResult(new HttpResponseMessage(HttpStatusCode.Forbidden) { Content = new StringContent("{\"error\":\"policy_denied\"}") });
+                Test("late_drain_retry",SpinWait.SpinUntil(() => { Send(d); return d.Pending == 1; },2000) && d.PolicyVersion == 1);
+                second.SetResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Ack(Device)) });
+                relay.Respond(200,Ack(Device));
+                Test("late_drain_final",SpinWait.SpinUntil(() => { Send(d); return d.Pending == 0; },2000) && relay.Bodies.Count == calls+5);
+            }
+            // Fill the process-wide budget even across purge and reopen. A freed
+            // slot must resume delivery; abandoned replies cannot claim a receipt.
+            var never = new TaskCompletionSource<HttpResponseMessage>();
+            calls = relay.Bodies.Count; relay.Reply = () => never.Task;
+            using (var d = new PitVisitDelivery(dir,relay,()=>ms,()=>now,20))
+            {
+                Ready(d);
+                for (int i=0; i<64; i++) d.Enqueue(Key,Body(Guid.NewGuid().ToString("D")));
+                for (int i=0; i<66; i++) Send(d);
+                Test("drain_budget",relay.Bodies.Count == calls+64 && d.Pending == 64);
+                d.PurgeRevoked();
+            }
+            using (var d = Open())
+            {
+                Ready(d); d.Enqueue(Key,Body()); relay.Respond(200,Ack()); Send(d);
+                Test("bounded_across_restart",relay.Bodies.Count == calls+64 && d.Pending == 1);
+                never.SetCanceled();
+                Test("budget_recovers",SpinWait.SpinUntil(() => { Send(d); return d.Pending == 0; },2000) && relay.Bodies.Count == calls+65);
+            }
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir,true); }
         return passed;
