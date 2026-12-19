@@ -476,6 +476,8 @@ async function startVite() {
   const { dropColorMixFallback } = await import(path.join(ROOT, "vite-plugin-drop-colormix-fallback.mjs"));
   const server = await createServer({
     root: ROOT,
+    cacheDir: path.join(OUT, '.vite-cache'),
+    envFile: false,
     configFile: false,
     logLevel: "error",
     plugins: [dropColorMixFallback(), react()],
@@ -489,6 +491,7 @@ async function startVite() {
 
 async function measureCell(browser, route, lang, viewport) {
   const context = await browser.newContext({
+    serviceWorkers: 'block',
     viewport: { width: viewport.width, height: viewport.height },
     locale: lang === "en" ? "en-GB" : "nl-NL",
     deviceScaleFactor: 1,
@@ -499,6 +502,8 @@ async function measureCell(browser, route, lang, viewport) {
     localStorage.setItem("3sm.pitwall-test.view.v1", "premium");
   }, { sessionValue: JSON.stringify(session), language: lang });
 
+  await context.route('**/*', route => new URL(route.request().url()).origin === BASE ? route.continue() : route.abort());
+  await context.routeWebSocket(/.*/, ws => new URL(ws.url()).host === new URL(BASE).host ? ws.connectToServer() : ws.close());
   const page = await context.newPage();
   const dataRequests = [];
   const allRequests = [];
@@ -530,7 +535,9 @@ async function measureCell(browser, route, lang, viewport) {
         other.team = {...other.team,id:"qa-second",name:"QA Tweede team",car_id:"qa-other-car"};
         other.strategy = {...other.strategy,team_id:"qa-second",strategy_status:"low_sample",valid_fuel_sample_count:1,current_fuel_litres:31};
         other.v3_normalized.identity = {...other.v3_normalized.identity,carId:"qa-other-car",currentDriverId:"driver-qa-2",currentDriverName:"QA Tweede rijder"};
-        other.v3_normalized.fuel.fuelLitres = 31;
+        // A new team without an estimate must not inherit either prior.
+        other.v3_normalized.fuel = {fuelLitres:31, fuelCapacityLitres:90};
+        Object.assign(other.strategy, {fuel_per_lap_litres:null, race_fuel_per_lap_litres:null, fuel_laps_remaining:null});
         other.v3_normalized.opponents=[];
         other.v3_normalized.transportSessionId = other.telemetry.session_id = "other";
         other.fuel_samples = [];
@@ -658,12 +665,14 @@ async function measureCell(browser, route, lang, viewport) {
 
     if (args.has("transitions")) {
       const band = page.locator("[data-pitwall-decision-band]").first();
+      const stale = [];
       const record = async (label, text) => {
-        await page.getByText(text).first().waitFor({state:"visible",timeout:14000});
-        const decision = await band.innerText();
+        if (label === 'delayed') await band.waitFor({state:'detached',timeout:5000});
+        await page.getByText(text).first().waitFor({state:"visible",timeout:label === 'delayed' ? 1000 : 14000});
+        const decision = await band.count() ? await band.innerText() : null;
         const fuel = await page.locator('[data-pitwall-slot="fuel"]').first().innerText();
         cell.transitions.push({label,decision,fuel});
-        if (!(lang === "en" ? /NO ADVICE/i : /GEEN ADVIES/i).test(decision) || /PIT IN \d|PIT THIS LAP|PIT OVER|PIT DEZE RONDE|55[.,]4|voldoende tot/i.test(decision+fuel)) throw Error(label+": stale advice");
+        if (decision !== null || /PIT IN \d|PIT THIS LAP|PIT OVER|PIT DEZE RONDE|55[.,]4|voldoende tot/i.test(fuel)) stale.push(label);
       };
       cell.transitions = [];
       const fuelPanel = page.locator('[data-pitwall-slot="fuel"]').first();
@@ -676,15 +685,17 @@ async function measureCell(browser, route, lang, viewport) {
         await summary.click();
         if (/PIT THIS LAP|PIT IN \d|PIT DEZE RONDE|PIT OVER|\+72|Banden\s+wisselen/i.test(cell.analysis)) throw Error("Secondary instruction");
       }
+      const englishStatus = route.id === 'admin' && lang === 'en';
       mode = "failure";
-      await record("error", /Verbinding onderbroken/);
+      await record("error", englishStatus ? /Connection interrupted/ : /Verbinding onderbroken/);
       mode = "frozen";
-      await record("same capture", /Wachten op een nieuwe meting/);
+      await record("same capture", englishStatus ? /Waiting for a new measurement/ : /Wachten op een nieuwe meting/);
       mode = "live";
       await usable.waitFor({state:"visible",timeout:5000});
       mode = "frozen";
-      await record("delayed", /Telemetrie vertraagd/);
-      await record("stale", /Geen actuele telemetrie — geen advies/);
+      // Capture expiry removes the action before receipt expiry clears lap time.
+      await record("delayed", route.id === 'classic' ? /Telemetrie vertraagd/ : /1:57\.700/);
+      await record("stale", englishStatus ? /No current telemetry — no advice/ : /Geen actuele telemetrie — geen advies/);
       mode = "live";
       await usable.waitFor({state:"visible",timeout:5000});
       cell.recovered = true;
@@ -695,7 +706,8 @@ async function measureCell(browser, route, lang, viewport) {
         const pending = await dashboard.innerText();
         releaseTeam();
         if (/Vincent QA|PIT IN \d|PIT OVER|55[.,]4|1:57[.,]700/i.test(pending)) throw Error("Previous team during handoff");
-        await dashboard.getByText(/Advies in opbouw/i).first().waitFor({state:"visible",timeout:5000});
+        await dashboard.getByText(/QA Tweede rijder/i).first().waitFor({state:"visible",timeout:5000});
+        if (await band.count()) throw Error('Unexpected advice without a fuel estimate');
         const current = await dashboard.innerText();
         if (!/LIVE/.test(current) || !/QA Tweede rijder/i.test(current) || /Vincent QA|55[.,]4/i.test(current)) throw Error("Wrong second team or low sample status");
         const fuel = await fuelPanel.innerText();
@@ -704,6 +716,7 @@ async function measureCell(browser, route, lang, viewport) {
         await select("3SM QA Team");
         await usable.waitFor({state:"visible",timeout:5000});
       }
+      if (stale.length) throw Error(`Advice or fuel still displayed: ${stale.join(', ')}`);
     }
     if (route.focusKind === "unsupported") {
       cell.focusUnsupported = true; // focusActive = premium && focusOn

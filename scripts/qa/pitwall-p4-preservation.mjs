@@ -801,8 +801,9 @@ async function collectDom(page, markerSelector) {
     const kpiGroup = kpi?.querySelector('[data-pitwall-kpi-group="sectoren"]') ?? null;
     const heading = kpiGroup?.querySelector("p");
     const shortcut = heading?.querySelector(".pitwall-jump-call");
-    const jumpFits = innerWidth > 900 || Boolean(shortcut && shortcut.getBoundingClientRect().width > 0 &&
-      heading.scrollWidth <= heading.clientWidth + 1 && heading.scrollHeight <= heading.clientHeight + 1);
+    const jumpVisible = Boolean(shortcut && rendered(shortcut));
+    const jumpFits = jumpVisible === (innerWidth <= 900 && !!root.querySelector('[data-pitwall-decision-band]')) &&
+      heading && heading.scrollWidth <= heading.clientWidth + 1 && heading.scrollHeight <= heading.clientHeight + 1;
     const kpiSectorCells = kpiGroup
       ? [...kpiGroup.querySelectorAll(":scope > div > div")].map((el) => {
           const ps = el.querySelectorAll("p");
@@ -1088,11 +1089,8 @@ async function measureCell(browser, route, lang, viewport) {
     const marker = page.locator(route.marker).first();
     await marker.waitFor({ state: "visible", timeout: 75_000 });
     const firstVisiblePanelMs = Date.now() - navStart;
-    await page.waitForFunction(
-      () => Boolean(document.querySelector("[data-pitwall-decision-band]")),
-      null,
-      { timeout: 15_000 },
-    ).catch(() => {});
+    // The instruments are usable even when no actionable decision exists.
+    await marker.locator('[data-pitwall-kpi][data-sector-source="live"]').waitFor({ timeout: 15_000 });
     const firstUsableMs = Date.now() - navStart;
 
     // Wachten tot de echte kaartmarkers en de bewezen sectoren in de DOM staan.
