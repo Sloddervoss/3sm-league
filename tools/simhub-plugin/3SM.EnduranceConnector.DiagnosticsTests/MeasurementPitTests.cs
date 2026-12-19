@@ -46,12 +46,14 @@ internal static class MeasurementPitTests
         tracker.Update(Pit(0.0, 10, false, 30, null));
         tracker.Update(Pit(0.5, 10, null, 30, null));
         Check("P01", tracker.Current == null, "onbekende OnPitRoad opent geen bezoek (null is niet false)");
+        tracker.Update(Pit(.75, 10, false, 30, null));
 
         tracker.Update(Pit(1.0, 10, true, 30, PitServiceFlags.FrontLeftTyre | PitServiceFlags.FrontRightTyre | PitServiceFlags.FuelFill, 25, true));
         var opened = tracker.Current;
         Check("P02", opened != null && opened.EnterLap == 10 && opened.Result.InPitStall == true,
             "de flank false->true opent een bezoek met de ruwe SDK-waarde");
         tracker.Update(Pit(2.0, 10, true, 31, PitServiceFlags.FrontLeftTyre | PitServiceFlags.FrontRightTyre | PitServiceFlags.FuelFill, 25, true));
+        for (int s = 3; s < 20; s++) tracker.Update(Pit(s, 10, true, null, null));
         tracker.Update(Pit(20.0, 10, true, 55, PitServiceFlags.FrontLeftTyre | PitServiceFlags.FrontRightTyre | PitServiceFlags.FuelFill, 25, true));
         tracker.Update(Pit(25.0, 11, false, 55, null));
         var visits = tracker.DrainCompleted();
@@ -71,6 +73,7 @@ internal static class MeasurementPitTests
         tracker = new PitServiceTracker("seg-pit");
         tracker.Update(Pit(0.0, 4, false, 40, null));
         tracker.Update(Pit(1.0, 4, true, 40, 0x0F, null));
+        tracker.Update(Pit(5.0, 4, true, 40, null));
         tracker.Update(Pit(10.0, 4, false, 40, null));
         visit = tracker.DrainCompleted()[0];
         Check("P09", visit.Intent.AnyTyreRequested && visit.Result.FuelAddedLitresObserved == 0,
@@ -119,6 +122,57 @@ internal static class MeasurementPitTests
             && shutdown[0].Problems.Contains("plugin_shutdown"),
             "elk bezoek heeft een eigen ID en shutdown sluit het open bezoek expliciet");
 
+        PitVisit Measure(double? before, double? after, Action<TelemetrySample> change = null,
+            bool orphan = false, double exitTime = 3)
+        {
+            var meter = new PitServiceTracker("fuel");
+            if (!orphan) meter.Update(Pit(0, 1, false, 40, null));
+            meter.Update(Pit(1, 1, true, before, PitServiceFlags.FuelFill, 80));
+            var middle = Pit(2, 1, true, 42, null);
+            change?.Invoke(middle);
+            meter.Update(middle);
+            meter.Update(Pit(exitTime, 2, false, after, null));
+            return meter.DrainCompleted()[0];
+        }
+        Check("PF-entry", shutdown[0].Result.FuelAfterLitres == null && shutdown[0].Result.FuelAddedLitresObserved == null
+            && closedBySession[0].Result.FuelAddedLitresObserved == null, "afsluiten is geen vertrekmeting");
+        var partial = Measure(40, null);
+        Check("PF-exit", partial.Result.FuelAfterLitres == null && partial.Result.FuelAddedLitresObserved == null
+            && partial.Problems.Contains("fuel_delta_unobserved"), "40 → 42 → onbekend is niet +2");
+        foreach (var bad in new double?[] { null, double.NaN, double.PositiveInfinity, -1, 251 })
+        {
+            var missing = Measure(bad, 45);
+            var invalid = Measure(40, bad);
+            Check("PF-invalid-" + (bad?.ToString() ?? "null"), missing.Result.FuelBeforeLitres == null
+                && missing.Result.FuelAddedLitresObserved == null && invalid.Result.FuelAfterLitres == null
+                && invalid.Result.FuelAddedLitresObserved == null, "geen vervanging van ongeldige grensmeting");
+        }
+        Check("PF-noise", Measure(20, 20.01).Result.FuelAddedLitresObserved == 0
+            && Measure(20, 19.99).Result.FuelAddedLitresObserved == 0
+            && Measure(20, 19.9899).Result.FuelAddedLitresObserved == null
+            && Measure(20, 20.0101).Result.FuelAddedLitresObserved == .010,
+            "inclusieve ±10 ml grens vóór afronding");
+        Check("PF-precision", Measure(40, 42.0005).Result.FuelAddedLitresObserved == 2.001
+            && Measure(40, 42.00049).Result.FuelAddedLitresObserved == 2
+            && Measure(0, 0).Result.FuelAddedLitresObserved == 0, "afronding op ml, nul is een geldig peil");
+        Check("PF-broken", Measure(40, 45, orphan: true).Result.FuelAddedLitresObserved == null
+            && Measure(40, 45, x => x.ResetOrTow = true).Result.FuelAddedLitresObserved == null
+            && Measure(40, 45, x => x.OnPitRoad = null).Result.FuelAddedLitresObserved == null
+            && Measure(40, 45, x => x.SdkTick = 200).Result.FuelAddedLitresObserved == null
+            && Measure(40, 45, exitTime: 8).Result.FuelAddedLitresObserved == null,
+            "geen delta over orphan, tow, ontbrekende flank, tickreset of uitval");
+        tracker.Reset();
+        tracker.Update(Pit(0, 1, false, 40, null));
+        tracker.Update(Pit(1, 1, true, 40, null));
+        tracker.Reset();
+        tracker.Update(Pit(2, 1, true, 42, null));
+        tracker.Update(Pit(3, 1, false, 45, null));
+        Check("PF-reset", tracker.DrainCompleted()[0].Result.FuelAddedLitresObserved == null,
+            "reset verwijdert het aanvangspeil en bewijs van buiten de pit");
+        Check("PF-continuity", Measure(40, 45, x => x.SdkTick = 180).Result.FuelAddedLitresObserved == null
+            && Measure(40, 45, x => x.ObservedSessionId = "other").Result.FuelAddedLitresObserved == null
+            && Measure(40, 45, x => x.LapNumber = 0).Result.FuelAddedLitresObserved == null,
+            "dubbel uitrittick, andere sessie en tellerreset zijn geen doorgaande meting");
         return count;
     }
 }

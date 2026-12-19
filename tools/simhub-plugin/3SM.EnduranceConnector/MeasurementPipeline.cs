@@ -52,6 +52,8 @@ namespace ThreeSM.EnduranceConnector
         private readonly TelemetrySampler _sampler;
         private readonly Func<LapAggregate, bool> _observationSink;
         private PitServiceTracker _pits;
+        private PitVisit _pendingExit;
+        private string _zeroVisitId;
         private TyreAnchorTracker _anchors;
         private string _segmentId;
         private string _observedSessionId;
@@ -132,6 +134,8 @@ namespace ThreeSM.EnduranceConnector
             _segmentId = _ids.NewSegmentId();
             _observedSessionId = MeasurementIds.SanitizeObservedSessionId(observedSessionId);
             _pits = new PitServiceTracker(_segmentId);
+            _pendingExit = null;
+            _zeroVisitId = null;
             _anchors = new TyreAnchorTracker(_ids, _segmentId);
             _sampler.BeginSession(_segmentId, _observedSessionId);
         }
@@ -139,7 +143,12 @@ namespace ThreeSM.EnduranceConnector
         /// <summary>Eén tick uit de SDK. Geen netwerk, geen pairing, geen verzendinterval.</summary>
         public void Observe(TelemetrySample sample)
         {
-            if (sample == null || sample.ObservedAtUtc == default(DateTime)) _sampler.InterruptLine();
+            if (sample == null || sample.ObservedAtUtc == default(DateTime))
+            {
+                _sampler.InterruptLine();
+                _pits?.Interrupt();
+                _pendingExit = null;
+            }
             if (sample == null) return;
             sample.SegmentId = null; // Only an admitted tick can authorize visit capture.
             if (sample.ObservedAtUtc == default(DateTime)) return;
@@ -150,6 +159,7 @@ namespace ThreeSM.EnduranceConnector
 
             if (_partialLapSession == null) _sampler.Offer(sample);
             var closed = _sampler.Drain();
+            PreserveMeasuredZero(closed);
 
             _pits.Update(sample);
             EnqueuePitEdges();
@@ -163,14 +173,13 @@ namespace ThreeSM.EnduranceConnector
             if (openVisit != null && openLap != null) openLap.NotePitVisit(openVisit.PitVisitId, null);
 
             var lastVisit = visits.Count > 0 ? visits[visits.Count - 1] : null;
-            var serviceCompleted = lastVisit != null
-                && lastVisit.Intent.PitServiceFlagsRaw.HasValue
-                && lastVisit.Intent.PitServiceFlagsRaw.Value != 0;
+
             var pitVisitId = lastVisit != null
                 ? lastVisit.PitVisitId
                 : (_pits.Current != null ? _pits.Current.PitVisitId : null);
 
-            _anchors.Observe(sample, pitVisitId, serviceCompleted);
+            // Neither PitSvFlags nor a net level change proves work on the tyres.
+            _anchors.Observe(sample, pitVisitId, pitServiceCompleted: false);
             foreach (var anchor in _anchors.Drain())
             {
                 string reason;
@@ -180,6 +189,19 @@ namespace ThreeSM.EnduranceConnector
                 if (current != null) current.NoteWearObservation(anchor.AnchorId);
             }
 
+            // The raw exit may cross the line one tick before the rate-limited sampler.
+            if (_pendingExit != null)
+            {
+                if (sample.ResetOrTow == true || sample.LapNumber != _pendingExit.ExitLap
+                    || sample.ObservedAtUtc < _pendingExit.ExitedAtUtc
+                    || (sample.ObservedAtUtc - _pendingExit.ExitedAtUtc.Value).TotalSeconds > PitServiceTracker.MaxEdgeTelemetryGapSeconds)
+                    _pendingExit = null;
+                else if (openLap != null && openLap.LapNumber == _pendingExit.ExitLap)
+                {
+                    NoteExit(openLap, _pendingExit);
+                    _pendingExit = null;
+                }
+            }
             AttributeVisits(visits, closed);
 
             foreach (var aggregate in closed) EnqueueSummary(aggregate);
@@ -219,6 +241,7 @@ namespace ThreeSM.EnduranceConnector
             }
 
             var closed = _sampler.Close(code);
+            PreserveMeasuredZero(closed);
             foreach (var aggregate in closed) EnqueueSummary(aggregate);
             _ended = true; // Keep final status readable, but never reuse this segment.
             return closed;
@@ -404,22 +427,41 @@ namespace ThreeSM.EnduranceConnector
             if (visits == null || visits.Count == 0) return;
             foreach (var visit in visits)
             {
-                var completionLap = visit.ExitLap ?? visit.EnterLap;
-                var fuel = visit.Result.FuelAddedLitresObserved;
+                var current = _sampler.Current;
                 if (closed != null)
                 {
                     foreach (var aggregate in closed)
                     {
                         if (!Touches(aggregate.LapNumber, visit)) continue;
-                        aggregate.NotePitVisit(visit.PitVisitId, aggregate.LapNumber == completionLap ? fuel : null);
+                        aggregate.NotePitVisit(visit.PitVisitId, null);
                     }
                 }
-                var current = _sampler.Current;
-                if (current != null && Touches(current.LapNumber, visit))
+                if (current == null) continue;
+                if (current.LapNumber == visit.ExitLap) NoteExit(current, visit);
+                else if (Touches(current.LapNumber, visit))
                 {
-                    current.NotePitVisit(visit.PitVisitId, current.LapNumber == completionLap ? fuel : null);
+                    current.NotePitVisit(visit.PitVisitId, null);
+                    if (visit.ExitLap == current.LapNumber + 1) _pendingExit = visit;
                 }
             }
+        }
+
+        private void NoteExit(LapAccumulator lap, PitVisit visit)
+        {
+            var fuel = visit.Result.FuelAddedLitresObserved;
+            lap.NotePitVisit(visit.PitVisitId, fuel);
+            // The accumulator sums positive increments only. Preserve measured zero
+            // separately until this exact lap closes, without overwriting a positive sum.
+            if (fuel == 0) _zeroVisitId = visit.PitVisitId;
+        }
+
+        private void PreserveMeasuredZero(IList<LapAggregate> closed)
+        {
+            if (_zeroVisitId == null || closed.Count == 0) return;
+            foreach (var lap in closed)
+                if (lap.PitVisitIds != null && Array.IndexOf(lap.PitVisitIds, _zeroVisitId) >= 0)
+                    lap.FuelAddedLitresObserved = lap.FuelAddedLitresObserved ?? 0;
+            _zeroVisitId = null;
         }
 
         private static bool Touches(int lapNumber, PitVisit visit)
@@ -462,6 +504,8 @@ namespace ThreeSM.EnduranceConnector
         private void EnqueueSummary(LapAggregate aggregate)
         {
             if (aggregate == null) return;
+            if (aggregate.PitVisitIds != null && aggregate.PitVisitIds.Length > 0)
+                aggregate.PitLap = true;
             if (aggregate.PitLap == true || aggregate.FuelAddedLitresObserved > 0)
                 aggregate.ObservationResult = aggregate.ObservationResult?.WithLine(aggregate, null);
             // Observe and End arrive here only AFTER pit attribution. A consumed
