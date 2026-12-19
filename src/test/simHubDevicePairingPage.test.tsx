@@ -2,33 +2,11 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { vi } from "vitest";
 
-const refetch = vi.fn(async () => undefined);
-const channel = {
-  on: vi.fn(),
-  subscribe: vi.fn(),
-};
-channel.on.mockReturnValue(channel);
-channel.subscribe.mockImplementation((handler: (status: string) => void) => {
-  handler("SUBSCRIBED");
-  return channel;
-});
-
-vi.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({
-    data: [{
-      id: "11111111-1111-4111-8111-111111111111",
-      device_name: "SIM-PC",
-      connector_id: "SIM-PC",
-      paired_at: "2026-07-16T19:00:00.000Z",
-      expires_at: null,
-      last_seen_at: null,
-      revoked_at: null,
-    }],
-    error: null,
-    isLoading: false,
-    refetch,
-  }),
-}));
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+const id = "11111111-1111-4111-8111-111111111111";
+const rpc = vi.hoisted(() => vi.fn());
+const detail = vi.hoisted(() => vi.fn());
+vi.mock("@/features/personal-pitwall/share", () => ({ loadOwnerDeviceDetail: detail }));
 
 vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({
@@ -54,27 +32,23 @@ vi.mock("@/features/endurance/repository/capabilitiesRepository", () => ({
 vi.mock("@/components/Navbar", () => ({ default: () => <div>Navbar</div> }));
 vi.mock("@/components/Footer", () => ({ default: () => <div>Footer</div> }));
 
-vi.mock("@/integrations/supabase/client", () => ({
-  supabase: {
-    channel: vi.fn(() => channel),
-    removeChannel: vi.fn(async () => undefined),
-  },
-}));
-
+vi.mock("@/integrations/supabase/client", () => ({ supabase: { rpc } }));
 vi.mock("@/lib/centralSimHubRelay", () => ({
-  createCentralSimHubPairingCode: vi.fn(),
-  listCentralSimHubDevices: vi.fn(),
-  listOwnCentralSimHubDevices: vi.fn(),
-  readCentralSimHubTelemetry: vi.fn(async () => null),
-  revokeCentralSimHubDevice: vi.fn(),
-  centralRowToBridgeResponse: vi.fn(),
+  createCentralSimHubPairingCode: vi.fn(), revokeCentralSimHubDevice: vi.fn(),
+  listOwnCentralSimHubDevices: async () => [{ id, device_name: "SIM-PC", connector_id: "SIM-PC", revoked_at: null }],
 }));
 
 import SimHubPairingPage from "@/pages/SimHubPairingPage";
 
 describe("SimHub device-only pairing page", () => {
   it("renders the Super-admin connection-test flow without race or team selectors", async () => {
-    render(<MemoryRouter><SimHubPairingPage /></MemoryRouter>);
+    const client = new QueryClient();
+    const old = { device_id: id, installed: "0.7.6.1", minimum: "0.7.6.2", recommended: null, required: true, available: false };
+    rpc.mockResolvedValue({ data: [old] });
+    detail.mockResolvedValue({ device: { id }, telemetry: { device_id: id, received_at: new Date().toISOString(), v3_normalized: {} } });
+    render(<QueryClientProvider client={client}><MemoryRouter><SimHubPairingPage /></MemoryRouter></QueryClientProvider>);
+    await screen.findByText("Update verplicht · telemetrie geblokkeerd");
+    expect(detail).not.toHaveBeenCalled();
 
     expect(screen.getByRole("heading", { name: "Nieuwe installatie koppelen" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Koppeling testen" })).toBeInTheDocument();
@@ -87,6 +61,10 @@ describe("SimHub device-only pairing page", () => {
     expect(screen.queryByRole("button", { name: /race kiezen/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /team kiezen/i })).not.toBeInTheDocument();
 
-    await waitFor(() => expect(channel.subscribe).toHaveBeenCalled());
+    rpc.mockResolvedValue({ data: [{ ...old, installed: old.minimum, required: false }] });
+    await client.invalidateQueries({ queryKey: ["simhub", "updates"] });
+    await waitFor(() => expect(detail).toHaveBeenCalledWith(id));
+    expect(await screen.findByText("Telemetrie live")).toBeVisible();
+    expect(screen.queryByText(/Update verplicht/)).toBeNull();
   });
 });
