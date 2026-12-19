@@ -20,6 +20,17 @@ vi.mock("@/integrations/supabase/client", () => ({supabase:{
 }}));
 function band(){return document.querySelector('[data-pitwall-decision-band]');}
 function panel(){return document.querySelector('[data-pitwall-slot="fuel"]');}
+function expectNoCall() {
+ expect(band()).toBeNull();
+ expect(document.querySelector('[data-pitwall-call]')).toBeNull();
+ expect(document.body).not.toHaveTextContent(/GEEN ADVIES|PIT OVER|PIT DEZE RONDE|BLIJF BUITEN/);
+}
+async function expectOfflineFrame() {
+ await waitFor(()=>expect(panel()).toBeVisible());
+ expect(mocks.fetch).toHaveBeenCalledWith("race","team");
+ expect(document.querySelector('[data-pitwall-connection="offline"]')).toBeVisible();
+ expectNoCall();
+}
 let client: QueryClient;
 function response() {
  const now=Date.now();
@@ -91,7 +102,8 @@ describe("normal endurance pitwall learning chain",()=>{
  });
  it("does not request personal learning with stale telemetry",async()=>{
   mocks.fetch.mockImplementation(async()=>{const r=response();r.v3_normalized.capturedAt=new Date(Date.now()-60000).toISOString();return r;});mount();
-  await waitFor(()=>expect(band()).toHaveTextContent(/geen advies/i));expect(mocks.learning).not.toHaveBeenCalled();
+  await expectOfflineFrame();
+  expect(mocks.learning).not.toHaveBeenCalled();
  });
  it("shows a live sector from the normal RPC and hides it for stale telemetry",async()=>{
   function withClock() {
@@ -102,14 +114,20 @@ describe("normal endurance pitwall learning chain",()=>{
   const view=mount();
   expect(await screen.findByText("Sector 2/3")).toBeInTheDocument();
   expect(view.container.querySelector('[data-sector-clock="2"]')).toHaveTextContent("14.7 s");
+  const action = await screen.findByText(/^PIT OVER \d+ RONDES$/);
+  expect(action).toBeVisible();
+  expect(band()).toContainElement(action);
   mocks.fetch.mockImplementation(async()=>{const old=new Date(Date.now()-60000).toISOString();
   return {...withClock(), telemetry:{received_at:old}, v3_normalized:{...withClock().v3_normalized, capturedAt:old}};});
   await client.invalidateQueries({queryKey:["pitwall","rpc"]});
   // Older deliveries cannot displace an accepted measurement.
+  expect(mocks.fetch).toHaveBeenCalledTimes(2);
   expect(screen.queryByText("Sector 2/3")).toBeInTheDocument();
+  expect(action).toBeVisible();
   cleanup();client.clear();
   mount();
-  await waitFor(()=>expect(band()).toHaveTextContent(/geen advies/i));
+  await expectOfflineFrame();
+  expect(mocks.fetch).toHaveBeenCalledTimes(3);
   expect(screen.queryByText("Sector 2/3")).not.toBeInTheDocument();
  });
  it("isolates comparisons, repeated deliveries and driver handoff across both real panels",async()=>{
@@ -185,10 +203,19 @@ it("never reuses an excluded in-lap when no representative lap remains",async()=
  expect(panel()).not.toHaveTextContent("Tot finish excl. reserve");
 });
 it.each([0,null])("respects a completed event limit with remaining=%s",async remaining=>{
+ let completedLaps=39;
  mocks.fetch.mockImplementation(async()=>{const r=response();return {...r,v3_normalized:{...r.v3_normalized,
-   timing:{completedLaps:40},session:{sessionLapsRemaining:remaining}}};});
- mount(40);await waitFor(()=>expect(band()).toHaveTextContent(/raceafstand is voltooid/i));
- expect(band()).not.toHaveTextContent(/PIT OVER|BLIJF BUITEN/);
+   timing:{completedLaps},session:{sessionLapsRemaining:remaining}}};});
+ mount(40);
+ expect(await screen.findByText('BLIJF BUITEN')).toBeVisible();
+ const lap=screen.getByText('Ronde · plan 40').nextElementSibling;
+ expect(lap).toHaveTextContent(/^39$/);
+ completedLaps=40;
+ await client.invalidateQueries({queryKey:["pitwall","rpc"]});
+ await waitFor(()=>expect(lap).toHaveTextContent(/^40$/));
+ expect(lap).toBeVisible();
+ expect(panel()).toBeVisible();
+ expectNoCall();
 });
 it.each([6,0,null])("rejects an unusable lap event %s instead of using a slow last lap",async lap=>{
  mocks.fetch.mockImplementation(async()=>{const r=response();return {...r,timeline:[{event_type:"lap_completed",completed_laps:lap,lap_time_from_deltas_s:90}],
@@ -214,8 +241,9 @@ it("withholds a timed finish for two similar laps without a session reference",a
 it("withholds the last-lap finish claim in both panels without a session reference",async()=>{
  mocks.fetch.mockImplementation(async()=>{const r=response();return {...r,timeline:[363,364,365].map((seconds,i)=>({event_type:"lap_completed",completed_laps:i+2,lap_time_from_deltas_s:seconds})),
    v3_normalized:{...r.v3_normalized,session:{sessionTimeRemainingSeconds:0},timing:{completedLaps:4,lastLapTimeSeconds:365}}};});
- mount();await waitFor(()=>expect(band()).toHaveTextContent(/geen bevestigde referentieronde/i));
- expect(band()).not.toHaveTextContent("BLIJF BUITEN");
+ mount();
+ await waitFor(()=>expect(document.querySelector('[data-pitwall-kpi]')).toHaveTextContent('6:05.000'));
+ expectNoCall();
  expect(panel()).not.toHaveTextContent("Tot finish excl. reserve");
 });
 it.each(["inactive_run", "unlinked_telemetry"])("keeps sector timing, not a race recommendation, in %s", async status => {

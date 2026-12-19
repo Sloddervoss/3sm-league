@@ -267,13 +267,26 @@ afterEach(() => {
 describe("personal Pitwall owner", () => {
   it("removes cached advice on hold while keeping revocation available", async () => {
     h.devices = [device({ share_active: true })];
+    const detail = detailFor("dev-1", "Mijn PC");
+    const capturedAt = new Date().toISOString();
+    h.detail = { ...detail, telemetry: {
+      ...detail.telemetry, received_at: capturedAt, captured_at: capturedAt,
+      v3_normalized: { ...v3, capturedAt, fuel: { fuelLitres: 50, fuelPerLapLitres: 3, fuelCapacityLitres: 100 } },
+    } };
     const client = new QueryClient();
     const view = render(<QueryClientProvider client={client}><MemoryRouter><PersonalPitwallPage /></MemoryRouter></QueryClientProvider>);
     const band = () => view.container.querySelector("[data-pitwall-decision-band]");
-    await waitFor(() => expect(band()).not.toBeNull());
+    const action = await screen.findByText(/^PIT OVER \d+ RONDES$/);
+    expect(action).toBeVisible();
+    expect(band()).toContainElement(action);
+    expect(band()).toHaveAttribute("data-fuel-source", "connector");
+    expect(view.container.querySelector('[data-pitwall-slot="fuel"]')).toHaveTextContent("3.000 L/ronde");
+    expect(screen.getByRole("button", { name: /Nieuwe link/ })).toBeEnabled();
     h.updates.mockResolvedValue({ data: [status("dev-1", true)] });
     await client.invalidateQueries({ queryKey: ["simhub", "updates"] });
     await waitFor(() => expect(band()).toBeNull());
+    expect(action).not.toBeInTheDocument();
+    expect(screen.queryByText(/^PIT OVER/)).toBeNull();
     expect(screen.getByText(/Minimum: 0.4.2.2/)).toBeVisible();
     expect(screen.getByRole("button", { name: /Delen stoppen/ })).toBeEnabled();
     expect(screen.getByRole("button", { name: /Nieuwe link/ })).toBeDisabled();
