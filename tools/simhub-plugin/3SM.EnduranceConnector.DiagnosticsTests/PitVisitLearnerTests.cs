@@ -307,7 +307,8 @@ internal static class PitVisitLearnerTests
         return passed;
     }
 
-    private static TelemetryEnvelopeV3 Replay(string fault = "", Action<string> deliver = null, Action<PitVisitEvidence> observeStop = null)
+    internal static TelemetryEnvelopeV3 Replay(string fault = "", Action<string> deliver = null, Action<PitVisitEvidence> observeStop = null,
+        DateTime? entryUtc = null, string policyTime = "2026-10-30T00:00:00.123456Z", string binding = "key")
     {
         var learner = new PitVisitLearner();
         var f = V3PayloadFixtureTests.BuildRepresentativeFrame();
@@ -368,11 +369,11 @@ internal static class PitVisitLearnerTests
             {
                 bool old = fault == "old" || fault == "upgrade" && time < 610 || fault == "consent" && time < 580 || problem == "deny";
                 tick = new PitVisitTick {
-                    Binding = problem == "binding" ? "other" : "key", AuthorityEpoch = problem == "epoch" ? 2 : 1,
+                    Binding = problem == "binding" ? "other" : binding, AuthorityEpoch = problem == "epoch" ? 2 : 1,
                     Version = "0.8.0.0", Segment = problem == "segment" ? "seg-0123456789ac" : problem == "lost-segment" ? null : "seg-0123456789ab",
                     StartSequence = problem == "unknown-start" ? (bool?)null : problem == "start",
-                    Utc = problem == "lost-utc" ? default : new DateTime(2026, 10, 31, 9, 14, 10, DateTimeKind.Utc).AddTicks(1234567).AddSeconds(time - 591),
-                    PolicyTime = old ? null : problem == "stale-policy" ? "2026-10-30T00:00:00.123455Z" : "2026-10-30T00:00:00.123456Z",
+                    Utc = problem == "lost-utc" ? default : (entryUtc ?? new DateTime(2026, 10, 31, 9, 14, 10, DateTimeKind.Utc).AddTicks(1234567)).AddSeconds(time - 591),
+                    PolicyTime = old ? null : problem == "stale-policy" ? "2026-10-30T00:00:00.123455Z" : policyTime,
                     PolicyVersion = old ? 0 : problem == "policy" ? 2 : 1
                 };
                 if (fault == "future-grant") tick.PolicyTime = "2026-10-31T09:14:11.123456Z";
