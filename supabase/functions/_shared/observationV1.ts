@@ -100,8 +100,21 @@ const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CONTROL_PATTERN = /\p{Cc}/u;
 
+type LineV1 = {
+  sessionType: "Race" | "Practice" | "Offline Testing";
+  startMs: number;
+  endMs: number;
+  startGapMs: number;
+  endGapMs: number;
+  regime: "free" | "traffic" | "caution" | "unknown";
+  startMl?: number;
+  endMl?: number;
+  coastMs?: number;
+};
+
 export type ObservationV1 = {
   version: 1 | 2;
+  lineV1?: LineV1;
   fuelQuality?: {
     pitRoad: boolean | null;
     refuel: boolean | null;
@@ -907,7 +920,7 @@ export function parseLapObservation(value: unknown): ParseLapObservationResult {
       "refuel",
       "driverNameContinuity",
       "context",
-      ...(value.version === 2 ? ["fuelQuality"] : []),
+      ...(value.version === 2 ? ["fuelQuality", "lineV1"] : []),
     ],
     "observation",
   );
@@ -1021,7 +1034,63 @@ export function parseLapObservation(value: unknown): ParseLapObservationResult {
       return fail("observation_bounds_inconsistent", path);
     }
   }
+  if (hasOwn(value, "lineV1")) {
+    const line = parseLineV1(value.lineV1);
+    if (isFailure(line)) return line;
+    observation.lineV1 = line;
+  }
   return { ok: true, observation };
+}
+
+// Validate the wire facts, not eligibility for training. Sim-clock passages
+// are independent of UTC sample edges and the legacy tank readings.
+function parseLineV1(raw: unknown): LineV1 | Failure {
+  const path = "observation.lineV1";
+  if (!isRecord(raw)) return fail("observation_invalid_type", path);
+  const required = ["sessionType", "startMs", "endMs", "startGapMs", "endGapMs", "regime"];
+  const extra = unknownKey(raw, [...required, "startMl", "endMl", "coastMs"], path);
+  if (extra) return extra;
+  for (const key of required) {
+    if (!hasOwn(raw, key)) return fail("observation_missing_key", `${path}.${key}`);
+  }
+  const { sessionType, regime } = raw;
+  if (sessionType !== "Race" && sessionType !== "Practice" && sessionType !== "Offline Testing") {
+    return fail("observation_invalid_enum", `${path}.sessionType`);
+  }
+  if (regime !== "free" && regime !== "traffic" && regime !== "caution" && regime !== "unknown") {
+    return fail("observation_invalid_enum", `${path}.regime`);
+  }
+  const start = integerIn(raw.startMs, `${path}.startMs`, 0, 2147483647);
+  if (start.ok === false) return start;
+  const end = integerIn(raw.endMs, `${path}.endMs`, 0, 2147483647);
+  if (end.ok === false) return end;
+  const duration = end.value - start.value;
+  if (duration < 1000 || duration > 1800000) return fail("observation_bounds_inconsistent", path);
+  const before = integerIn(raw.startGapMs, `${path}.startGapMs`, 1, 250);
+  if (before.ok === false) return before;
+  const after = integerIn(raw.endGapMs, `${path}.endGapMs`, 1, 250);
+  if (after.ok === false) return after;
+  const line: LineV1 = {
+    sessionType, startMs: start.value, endMs: end.value,
+    startGapMs: before.value, endGapMs: after.value, regime,
+  };
+  if (hasOwn(raw, "startMl") || hasOwn(raw, "endMl")) {
+    if (!hasOwn(raw, "startMl") || !hasOwn(raw, "endMl")) return fail("observation_missing_key", path);
+    const initial = integerIn(raw.startMl, `${path}.startMl`, 0, 250000);
+    if (initial.ok === false) return initial;
+    const final = integerIn(raw.endMl, `${path}.endMl`, 0, 250000);
+    if (final.ok === false) return final;
+    const used = initial.value - final.value;
+    if (used < 200 || used > 15000) return fail("observation_bounds_inconsistent", path);
+    line.startMl = initial.value;
+    line.endMl = final.value;
+  }
+  if (hasOwn(raw, "coastMs")) {
+    const coast = integerIn(raw.coastMs, `${path}.coastMs`, 0, duration);
+    if (coast.ok === false) return coast;
+    line.coastMs = coast.value;
+  }
+  return line;
 }
 
 const reject = (
