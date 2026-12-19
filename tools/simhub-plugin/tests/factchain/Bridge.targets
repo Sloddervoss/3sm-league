@@ -1,0 +1,11 @@
+<Project>
+  <!-- Opt in only for this isolated build of the existing diagnostics harness. -->
+  <PropertyGroup>
+    <StartupObject>FactBridge</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- An existing regular build may have left generated sources here. -->
+    <Compile Remove="obj/**/*.cs;bin/**/*.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)FactBridge.cs" />
+  </ItemGroup>
+</Project>
