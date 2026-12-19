@@ -14,12 +14,16 @@ it("keeps the call stable across polls and separates a planned driver from the a
     live capturedAt={capturedAt} currentDriver="Alex" nextDriver="Robin" />;
   const { rerender, container } = render(show("2026-01-01T10:01:02Z"));
   const status = screen.getByRole("status");
-  expect(status).toHaveTextContent("PIT OVER 5 RONDES · Brandstof");
+  expect(status).toHaveTextContent("PIT OVER 5 RONDES · Bijtanken 85 L");
   // Extra grid rows used to push track markers and timing below the viewport.
   const context = container.querySelector(".pitwall-call-context");
   expect(context).toBeInTheDocument();
   expect(context?.closest(".pitwall-decision-content")).toBeNull();
-  expect(context?.closest(".pitwall-call-stats")).toHaveTextContent("85 L");
+  expect(context?.closest("details")).not.toHaveAttribute("open");
+  expect(context).not.toBeVisible();
+  expect(status).toBeVisible();
+  screen.getByText("Details").click();
+  expect(context).toBeVisible();
   expect(container).toHaveTextContent("Nu: Alex");
   expect(container).toHaveTextContent("Gepland: Robin");
   expect(container).toHaveTextContent("15 L");
@@ -33,21 +37,21 @@ it("suppresses old action, litres and driver even when a stale view receives the
   const { container } = render(<DecisionBand live={false} currentDriver="Alex" capturedAt="2026-01-01T10:01:02Z"
     advice={advice({ stopProjection: projection(), fuelToAddLitres: 85 })} />);
   expect(container).not.toHaveTextContent(/Alex|PIT OVER|85 L|15 L/);
-  expect(container).toHaveTextContent("Laatste meting 10:01:02 UTC");
+  expect(container).toBeEmptyDOMElement();
 });
-it("localises the main call and distinguishes missing consumption from missing telemetry", () => {
+it("localises the main call without diagnostic text or an empty row", () => {
   const view = (a: Advice) => <LanguageContext.Provider value={{ language: "en", setLanguage: () => {}, toggleLanguage: () => {}, t: x => x }}>
     <DecisionBand live advice={a} /></LanguageContext.Provider>;
   const { rerender, container } = render(view(advice()));
+  expect(screen.getByRole("status")).toHaveTextContent("PIT IN 5 LAPS · Add 42 L");
   rerender(view(advice({ fuelToAddLitres: null, stopProjection: projection({ reasonCode: "unknown_distance", reason: "Tankvolume onbekend", fuelToAddLitres: null }),
     tyres: tyres({ action: "NO_ADVICE", reasonCode: "too_few_samples", reason: "Onvoldoende metingen" }) })));
-  expect(container).toHaveTextContent("Distance to the pit box is unconfirmed");
-  expect(container).toHaveTextContent("Not enough laps with tyre readings");
-  expect(container).toHaveTextContent("Fuel is the limit");
+  expect(container).not.toHaveTextContent(/Distance to the pit box|Not enough laps/);
+  expect(screen.getByText(/Fuel is the limit/)).not.toBeVisible();
   expect(container).not.toHaveTextContent(/banden|rondes|Tankvolume|Onvoldoende|de grens/i);
   expect(screen.getByRole("status")).toHaveTextContent("PIT IN 5 LAPS · Fuel");
   rerender(view(advice({ decision: "NO_ADVICE", reasonCode: "no_consumption", reason: "" })));
-  expect(screen.getByRole("status")).toHaveTextContent("Learning fuel use");
+  expect(container).toBeEmptyDOMElement();
 });
 
 const tyres = (overrides: Partial<TyreAdvice> = {}): TyreAdvice => ({
@@ -150,7 +154,7 @@ describe("DecisionBand", () => {
   it("toont het advies als één regel met de deadline", () => {
     render(<DecisionBand advice={advice()} />);
     expect(screen.getByText("PIT OVER 5 RONDES")).toBeInTheDocument();
-    expect(screen.getByText("Over 5 rondes naar binnen voor brandstof.")).toBeInTheDocument();
+    expect(screen.queryByText("Over 5 rondes naar binnen voor brandstof.")).toBeNull();
     expect(screen.getByText("42 L")).toBeInTheDocument();
   });
 
@@ -173,9 +177,7 @@ describe("DecisionBand", () => {
         })}
       />,
     );
-    expect(container.querySelector("[data-pitwall-stay-out]")?.textContent).toBe(
-      "banden 62% · tank 9 rondes · beide halen de finish (9 rondes)",
-    );
+    expect(container).toHaveTextContent(/^BLIJF BUITEN$/);
     expect(container.querySelector("[data-pitwall-tyre-fuel]")).toBeNull();
   });
 
@@ -183,11 +185,11 @@ describe("DecisionBand", () => {
     const {container} = render(<DecisionBand advice={advice({decision:"STAY_OUT", binding:null,
       lapsUntilPit:null, lapsOnFuel:1, lapsToFinish:1, tyreFuel:tyreFuel(2,0),
       tyreEstimate:estimate({experimenteel:true})})} />);
-    expect(container.querySelector("[data-pitwall-stay-out]")).toHaveTextContent("tank 1 ronde · haalt de finish (1 ronde)");
+    expect(container).toHaveTextContent(/^BLIJF BUITEN$/);
     expect(container).not.toHaveTextContent(/beide halen|tank 0 rondes/);
   });
 
-  it("maakt van geen advies een rustige toestand met oorzaak", () => {
+  it("laat bij oude data ook de oorzaak en omranding weg", () => {
     render(
       <DecisionBand
         advice={advice({
@@ -203,30 +205,27 @@ describe("DecisionBand", () => {
         })}
       />,
     );
-    expect(screen.getByText("GEEN ADVIES")).toBeInTheDocument();
-    expect(screen.getByText(/12 s oud/)).toBeInTheDocument();
-    // Geen lege vakjes bij een lege meting: de reden is dan de hele boodschap.
+    expect(document.querySelector("[data-pitwall-decision-band]")).toBeNull();
+    expect(screen.queryByText(/12 s oud/)).toBeNull();
+    // De verbindingsstatus staat al buiten de band.
     expect(screen.queryByText("bijtanken")).not.toBeInTheDocument();
     expect(screen.queryByText("zekerheid tank")).not.toBeInTheDocument();
   });
 
-  it("toont een streepje in plaats van een verzonnen getal", () => {
+  it("laat een onbekend volume volledig weg", () => {
     render(<DecisionBand advice={advice({ fuelToAddLitres: null })} />);
-    expect(screen.getAllByText("—")).toHaveLength(1);
+    expect(screen.queryByText("—")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/^PIT OVER 5 RONDES · Brandstof$/);
   });
 
-  it("toont de bandenrij met de graad, het woord en het bereik in rondes", () => {
+  it("houdt de vergelijking op aanvraag, niet als tweede advies", () => {
     const { container } = render(<DecisionBand advice={advice({ tyres: tyres(), tyreEstimate: estimate() })} />);
-    expect(screen.getByText("wisselen bij stop")).toBeInTheDocument();
-    expect(screen.getByText("A · sterk")).toBeInTheDocument();
-    // Geen percentage rest meer: het bereik in rondes is de mededeling.
-    expect(container.querySelector("[data-pitwall-tyre-grade='A']")?.textContent).toContain(
-      "11–14 rondes tot 40%",
-    );
-    expect(container.textContent).not.toContain("62%");
+    expect(screen.getByRole("status")).toHaveTextContent(/^PIT OVER 5 RONDES · Bijtanken 42 L$/);
+    expect(container).not.toHaveTextContent(/wisselen bij stop|A · sterk|62%/);
+    expect(container.querySelector("[data-pitwall-tyre-fuel]")).not.toBeVisible();
   });
 
-  it("toont bij graad D alleen de oorzaak en geen percentage", () => {
+  it("toont bij graad D geen oorzaak, graad of percentage", () => {
     const { container } = render(
       <DecisionBand
         advice={advice({
@@ -244,12 +243,7 @@ describe("DecisionBand", () => {
         })}
       />,
     );
-    expect(screen.getByText("geen bandenadvies")).toBeInTheDocument();
-    // Graad D heet "plan": de stop komt dan uit het plan, niet uit de band.
-    expect(screen.getByText("D · plan")).toBeInTheDocument();
-    expect(container.querySelector("[data-pitwall-tyre-grade='D']")?.textContent).toContain(
-      "— · waarde staat stil sinds r7",
-    );
+    expect(container).not.toHaveTextContent(/geen bandenadvies|D · plan|staat stil|62%/);
   });
 
   it("houdt de invariant: het getal in de kop is het getal van de bindende rij", () => {
@@ -293,9 +287,8 @@ describe("DecisionBand", () => {
         })}
       />,
     );
-    expect(container.querySelector("[data-pitwall-binding-sentence]")?.textContent).toBe(
-      "tank is de grens; banden onbekend",
-    );
+    expect(container.querySelector("[data-pitwall-binding-sentence]")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/^PIT OVER 5 RONDES · Bijtanken 42 L$/);
     expect(screen.queryByText("banden ok")).not.toBeInTheDocument();
   });
 });
@@ -305,8 +298,7 @@ describe("DecisionBand", () => {
  *
  * De band toont één volume: dat van de genoemde stop. "Ruimte nu", "nodig" en
  * het totaaltekort staan apart in de motor en mogen niet als tweede opdracht
- * lezen. Zonder bewijs blijft het pitmoment staan en zegt de band waarom de
- * liters ontbreken.
+ * lezen. Zonder bewijs blijft alleen het pitmoment staan.
  */
 describe("DecisionBand — stopprojectie", () => {
   it("toont 85 L voor de stop en niet de 70 L ruimte van nu", () => {
@@ -317,10 +309,11 @@ describe("DecisionBand — stopprojectie", () => {
     );
 
     expect(screen.getByText("PIT OVER 5 RONDES")).toBeInTheDocument();
-    expect(screen.getByText("bijtanken")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/^PIT OVER 5 RONDES · Bijtanken 85 L$/);
     expect(screen.getByText("85 L")).toBeInTheDocument();
 
     const blok = container.querySelector("[data-pitwall-stop-projection='ok']");
+    expect(blok).not.toBeVisible();
     expect(blok?.getAttribute("data-pitwall-stop-add")).toBe("85");
     expect(blok?.getAttribute("data-pitwall-room-now")).toBe("70");
     expect(blok?.getAttribute("data-pitwall-finish-feasible")).toBe("true");
@@ -356,9 +349,8 @@ describe("DecisionBand — stopprojectie", () => {
 
     expect(screen.getByText("PIT OVER 5 RONDES")).toBeInTheDocument();
     expect(screen.queryByText("GEEN ADVIES")).not.toBeInTheDocument();
-    expect(screen.getByText("—")).toBeInTheDocument();
-    expect(screen.getByText(/toegestane maximum/)).toBeInTheDocument();
-    expect(container.querySelector("[data-pitwall-stop-unknown]")).not.toBeNull();
+    expect(container).not.toHaveTextContent(/—|toegestane maximum|Bijtanken/);
+    expect(container.querySelector("[data-pitwall-stop-unknown]")).toBeNull();
     // De aankomst is wél bekend; alleen de opdracht ontbreekt.
     expect(container.querySelector("[data-pitwall-stop-arrival]")?.textContent).toContain("15 L");
     // Zonder maximum geen groen haalbaarheidsoordeel, ook niet impliciet.
@@ -369,7 +361,7 @@ describe("DecisionBand — stopprojectie", () => {
     ).toBe("unknown");
   });
 
-  it("zegt waarom de liters ontbreken als de afstand tot de box onbekend is", () => {
+  it("laat de liters weg als de afstand tot de box onbekend is", () => {
     const { container } = render(
       <DecisionBand
         advice={advice({
@@ -393,9 +385,9 @@ describe("DecisionBand — stopprojectie", () => {
     );
 
     expect(screen.getByText("PIT OVER 5 RONDES")).toBeInTheDocument();
-    expect(screen.getByText(/afstand tot de pitbox/)).toBeInTheDocument();
+    expect(container).not.toHaveTextContent(/afstand tot de pitbox|Bijtanken/);
     expect(container.querySelector("[data-pitwall-stop-arrival]")).toBeNull();
-    expect(container.querySelector("[data-pitwall-stop-projection='unknown_distance']")).not.toBeNull();
+    expect(container.querySelector("[data-pitwall-stop-projection]")).toBeNull();
   });
 
   it("toont de afgeronde tankstap en niet de onafgeronde behoefte", () => {
@@ -609,9 +601,7 @@ describe("DecisionBand — echte motor", () => {
 /**
  * De reparatiestrook.
  *
- * Alleen bij IN_BOX (pitstraat, niet per se de box) en met drie woorden die niet
- * inwisselbaar zijn. De strook is een regel in de band, geen paneel: geen extra
- * sectie, geen tabel.
+ * Alleen bij IN_BOX (pitstraat, niet per se de box), los van de pitopdracht.
  */
 describe("DecisionBand — reparatiestrook in de box", () => {
   const inBox = (repair: "mandatory" | "optional" | "unknown", repairSeconds: number | null) =>
@@ -635,16 +625,9 @@ describe("DecisionBand — reparatiestrook in de box", () => {
     expect(strook?.textContent).toContain("8 s");
   });
 
-  it("zegt onbekend met een streepje in plaats van een verzonnen tijd", () => {
+  it("laat een onbekende reparatie weg zonder een pitopdracht tijdens service", () => {
     const { container } = render(<DecisionBand advice={advice({ inBox: inBox("unknown", null) })} />);
-    const strook = container.querySelector("[data-pitwall-in-box]");
-    expect(strook?.getAttribute("data-pitwall-in-box")).toBe("unknown");
-    expect(strook?.textContent).toContain("reparatie onbekend");
-    expect(strook?.querySelector("[data-pitwall-repair-seconds='unknown']")?.textContent).toBe("—");
-    // En de voorlezer krijgt "onbekend", geen streepje.
-    expect(strook?.querySelector("[data-pitwall-repair-seconds]")?.getAttribute("aria-label")).toBe(
-      "reparatietijd onbekend",
-    );
+    expect(container).toBeEmptyDOMElement();
   });
 
   it("laat de strook weg buiten de pitbox", () => {
@@ -653,25 +636,42 @@ describe("DecisionBand — reparatiestrook in de box", () => {
     expect(container.textContent).not.toContain("pitstraat");
   });
 
-  it("leest in één oogopslag: eerst de reparatie, dan de band", () => {
-    const { container } = render(
-      <DecisionBand
-        advice={advice({ inBox: inBox("mandatory", 42), tyres: tyres(), tyreEstimate: estimate() })}
-      />,
-    );
-    const tekst = container.textContent?.replace(/\s+/g, " ").trim() ?? "";
-    const reparatie = tekst.indexOf("reparatie verplicht");
-    const band = tekst.indexOf("wisselen bij stop");
-    // De strook staat vóór de bandenrij: in de box is de reparatie het nieuws.
-    expect(reparatie).toBeGreaterThan(-1);
-    expect(band).toBeGreaterThan(reparatie);
+  it("behoudt reparaties zonder advieskaart of tweede actie", () => {
+    const { container, rerender } = render(<DecisionBand advice={advice({ decision: "NO_ADVICE", reasonCode: "pit_lane",
+      inBox: inBox("mandatory", 42), tyres: tyres(), tyreEstimate: estimate() })} />);
+    expect(screen.getByRole("status")).toHaveTextContent("reparatie verplicht");
+    expect(container).not.toHaveTextContent(/wisselen bij stop|PIT OVER|GEEN ADVIES/);
+    expect(container.querySelectorAll("section, table")).toHaveLength(0);
+    rerender(<DecisionBand live={false} advice={advice({ inBox: inBox("mandatory", 42) })} />);
+    expect(container).toBeEmptyDOMElement();
   });
+});
 
-  it("blijft binnen de bestaande band: geen tweede sectie of tabel", () => {
-    const { container } = render(<DecisionBand advice={advice({ inBox: inBox("mandatory", 42) })} />);
-    expect(container.querySelectorAll("section")).toHaveLength(1);
-    expect(container.querySelectorAll("table")).toHaveLength(0);
-    const band = container.querySelector("[data-pitwall-decision-band]");
-    expect(band?.querySelector("[data-pitwall-in-box]")).not.toBeNull();
-  });
+it.each(["none", "low"] as const)("hides unsubstantiated %s calls without a shell", confidence => {
+  const { container } = render(<DecisionBand live advice={advice({ confidence })} />);
+  expect(container).toBeEmptyDOMElement();
+});
+it.each([null, -1, 0, 1.5, NaN, Infinity])("never invents a deadline for %s", lapsUntilPit => {
+  const { container } = render(<DecisionBand live advice={advice({ lapsUntilPit })} />);
+  expect(container).toBeEmptyDOMElement();
+});
+
+it("withdraws the estimate on a source gap and never retains the old driver or projection", () => {
+  const prior = advice({ confidence: "low", fuel: { ...advice().fuel, source: "prior", basis: "connector", samples: 0 } });
+  const { container, rerender } = render(<DecisionBand live currentDriver="Alex" advice={prior} />);
+  expect(screen.getByRole("status")).toHaveTextContent(/Schatting/);
+  screen.getByText("Details").click();
+  expect(screen.getByText("Alex")).toBeVisible();
+  rerender(<DecisionBand live currentDriver="Robin" advice={{ ...prior, reasonCode: "stale_telemetry" }} />);
+  expect(container).toBeEmptyDOMElement();
+  rerender(<DecisionBand live currentDriver="Robin" advice={advice({ decision: "PIT_THIS_LAP", lapsUntilPit: 0, fuelToAddLitres: 0 })} />);
+  expect(screen.getByRole("status")).toHaveTextContent(/^PIT DEZE RONDE · Brandstof$/);
+  expect(container).not.toHaveTextContent(/Alex|42 L|0 L|Schatting/);
+  expect(screen.getByText("Robin")).not.toBeVisible();
+});
+
+it.each(["box_unreachable", "no_arrival_margin"] as const)("keeps %s visible without a fill instruction", reasonCode => {
+  const { container } = render(<DecisionBand live advice={advice({ stopProjection: projection({ reasonCode, fuelToAddLitres: null }) })} />);
+  expect(container.querySelector("[data-pitwall-stop-unknown]")).toBeVisible();
+  expect(container.querySelector("[data-pitwall-call-fuel]")).toBeNull();
 });
