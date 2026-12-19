@@ -8,12 +8,13 @@ DO $$ BEGIN
 END $$;
 UPDATE pitwall_learning.runtime_settings SET worker_enabled=true,capture_enabled=true,observation_enabled=true,
  shadow_enabled=true,advice_enabled=false,automatic_personal_enrollment=false,fuel_collection_started_at=now()-interval '1 day';
-CREATE OR REPLACE FUNCTION public.fixture_line(i integer, race integer, n integer, t timestamptz) RETURNS void LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION public.fixture_line(i integer, race integer, n integer, t timestamptz, lap_seconds integer DEFAULT 2) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
  u uuid:=md5('line-owner'||i)::uuid; d uuid:=('00000000-0000-4000-8000-00000000000'||i)::uuid;
  obs text:='sim-uid'||race||'-s1'; fuel boolean:=i=1; kind text:=CASE WHEN i=3 THEN 'Practice' ELSE 'Race' END;
- b jsonb; o jsonb; row_data jsonb; result text; a timestamptz:=t-interval '2 seconds';
- cov jsonb:='{"sampleCount":40,"maxGapSeconds":0.05,"validDurationSeconds":1.95}';
+ b jsonb; o jsonb; row_data jsonb; result text; a timestamptz:=t-make_interval(secs=>lap_seconds);
+ samples integer:=20*lap_seconds;
+ cov jsonb:=jsonb_build_object('sampleCount',samples,'maxGapSeconds',0.05,'validDurationSeconds',lap_seconds-0.05);
 BEGIN
  IF n=1 AND race=1 THEN
   INSERT INTO auth.users(id) VALUES(u);
@@ -30,13 +31,13 @@ BEGIN
  'timing',jsonb_build_object('completedLaps',n),
  'identity','{"carId":"c","trackId":1,"trackConfig":"x","currentDriverId":"d"}'::jsonb))
  ON CONFLICT(device_id) DO UPDATE SET received_at=clock_timestamp(),captured_at=t,sequence=n,v3_normalized=excluded.v3_normalized;
- b:=jsonb_build_object('sessionType',kind,'regime','free','startMs',2000*n,'endMs',2000*(n+1),
+ b:=jsonb_build_object('sessionType',kind,'regime','free','startMs',1000*lap_seconds*n,'endMs',1000*lap_seconds*(n+1),
   'startGapMs',50,'endGapMs',50,'coastMs',100);
  IF fuel THEN b:=b||jsonb_build_object('startMl',60000-3000*n,'endMl',57000-3000*n); END IF;
  o:=jsonb_build_object('version',2,'capture',jsonb_build_object('deviceId',d),'lineV1',b,
   'interval',jsonb_build_object('firstSampleAt',to_char(a AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
    'lastSampleAt',to_char(t AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-   'samples',40,'maxGapSeconds',0.05,'unknownSeconds',0,'edgeBeforeSeconds',0,'edgeAfterSeconds',0.05),
+   'samples',samples,'maxGapSeconds',0.05,'unknownSeconds',0,'edgeBeforeSeconds',0,'edgeAfterSeconds',0.05),
   'context',jsonb_build_object('carId','c','trackId',1,'trackName','test','trackConfig','x','sessionNumber',1,'sessionUniqueId',race),
   'fuelQuality',jsonb_build_object('driverId','d','pitRoad',false,'refuel',CASE WHEN fuel THEN false END,'driverChanged',false,'resetOrTow',false));
  row_data:=jsonb_build_object('device_id',d,'summary_uid',md5(obs||d||':'||n)::uuid,'summary_id',obs||n,'segment_id','seg',
