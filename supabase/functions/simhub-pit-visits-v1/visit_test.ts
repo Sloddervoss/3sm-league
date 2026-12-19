@@ -118,7 +118,9 @@ const ack = {
   result: "inserted",
 };
 const flag = "SIMHUB_PIT_VISITS_V1_ENABLED";
+const factsFlag = "SIMHUB_PIT_FACTS_V1_ENABLED";
 const env: Record<string, string> = {
+  [factsFlag]: "false",
   SUPABASE_URL: "http://offline.invalid",
   SUPABASE_SERVICE_ROLE_KEY: "offline-only",
   SIMHUB_OBSERVATION_V1_ENABLED: "true",
@@ -222,6 +224,30 @@ Deno.test("both real handlers: .11, grant, disabled, holds, bounded input, exact
         !obs.observationSchemas,
       "capability",
     );
+    check(!Object.hasOwn(obs, "pitFactsV1"), "facts default off");
+    Deno.env.set(factsFlag, "true");
+    const both = await load("../simhub-ingest-v3/index.ts");
+    const prior = grants;
+    const negotiated = await send(both);
+    check(grants === prior + 1, "single grant lookup");
+    check(
+      JSON.stringify(negotiated.pitFactsV1) === JSON.stringify(obs.pitVisitsV1),
+      "same epoch sibling",
+    );
+    delete negotiated.pitFactsV1;
+    const clock = performance.now;
+    let elapsed = 0;
+    try {
+      performance.now = () => elapsed += 60000;
+      const stale = await send(both);
+      check(
+        stale.pitVisitsV1 && !Object.hasOwn(stale, "pitFactsV1"),
+        "stale grant",
+      );
+    } finally {
+      performance.now = clock;
+    }
+    check(JSON.stringify(negotiated) === JSON.stringify(obs), "unchanged F2");
     delete obs.pitVisitsV1;
     for (
       proof of [
@@ -236,7 +262,8 @@ Deno.test("both real handlers: .11, grant, disabled, holds, bounded input, exact
       ]
     ) {
       check(
-        JSON.stringify(await send()) === JSON.stringify(obs),
+        JSON.stringify(await send(both)) === JSON.stringify(obs) &&
+          JSON.stringify(await send()) === JSON.stringify(obs),
         "unchanged core",
       );
     }
@@ -268,6 +295,7 @@ Deno.test("both real handlers: .11, grant, disabled, holds, bounded input, exact
     );
     row = device;
     policy = false;
+    check(!Object.hasOwn(await send(both), "pitFactsV1"), "facts denied");
     check(!(await send()).pitVisitsV1, "deny");
     policy = true;
     Deno.env.set(flag, "TRUE");

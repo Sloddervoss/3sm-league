@@ -86,6 +86,7 @@ const TYRE_SHADOW_SESSIONS_V2 = Deno.env.get("TYRE_SHADOW_SESSIONS_V2") === "tru
 let observationCapability = initialObservationCapability();
 
 const PIT_VISITS_ENABLED = Deno.env.get("SIMHUB_PIT_VISITS_V1_ENABLED") === "true";
+const PIT_FACTS_ENABLED = Deno.env.get("SIMHUB_PIT_FACTS_V1_ENABLED") === "true";
 const LINE_V1_ENABLED = Deno.env.get("SIMHUB_LINE_V1_ENABLED") === "true";
 
 const clientAddress = (request: Request): string => (
@@ -295,6 +296,7 @@ Deno.serve(async (request) => {
         observationCapability.available && Array.isArray(metadata.observationSchemas) &&
         metadata.observationSchemas.includes(2) &&
         probeLineV1(signal => service.rpc("simhub_line_v1_ready", {}).abortSignal(signal)));
+      const visitStarted = performance.now();
       const pendingVisit = PIT_VISITS_ENABLED && observationMode === "on" && observationCapability.available
         ? pendingPolicy.then(policy => pitVisitCapability(policy, context.deviceId, context.ownerUserId,
           signal => service.rpc("simhub_pit_visit_grant_v1", { p_token_hash: tokenHash }).abortSignal(signal)))
@@ -437,6 +439,10 @@ Deno.serve(async (request) => {
       const pitVisitsV1 = pendingVisit && await pendingVisit;
       const upgrade = await pendingUpgrade;
       const lineV1 = await pendingLine;
+      // Optional history work can outlive a grant. Never advertise facts on
+      // a stale response or issue a second grant query to refresh it.
+      const grantAge = performance.now() - visitStarted;
+      const factsReady = PIT_FACTS_ENABLED && grantAge >= 0 && grantAge < 60000;
 
       return jsonResponse(request, {
         accepted: true,
@@ -450,6 +456,7 @@ Deno.serve(async (request) => {
           available: observationCapability.available,
           ...(policy ? { policy } : {}),
           ...(pitVisitsV1 && observationCapability.available ? { pitVisitsV1 } : {}),
+          ...(factsReady && pitVisitsV1 && observationCapability.available ? { pitFactsV1: pitVisitsV1 } : {}),
           ...upgrade,
         },
       }, 202);
