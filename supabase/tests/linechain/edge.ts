@@ -102,7 +102,7 @@ globalThis.fetch = async (input, init) => {
   throw Error("unexpected fetch");
 };
 await import("../../functions/simhub-ingest-v3/index.ts");
-function once() {
+function once(expectedRetries = 0) {
   const result = new Deno.Command("deno", {
     args: [
       "run",
@@ -124,7 +124,7 @@ function once() {
     stats.observations,
     stats.examples,
     stats.candidates,
-  ], [0, 0, 0, 0]);
+  ], [expectedRetries, 0, 0, 0]);
   return stats;
 }
 const frames = batch === "1" ? 2 : 4;
@@ -297,7 +297,7 @@ for await (const bytes of posts()) {
     if (late) assert.equal(once().materialized, 1);
     assert.equal(once().jobs, delayed ? 1 : 2);
     assert.deepEqual(readSeal(), seal);
-  } else assert.equal(once().jobs, frame.lapSummaries.length);
+  } else assert.equal(once(held ? 1 : 0).jobs, frame.lapSummaries.length);
   assert.equal(
     query(
       `select count(*) from pitwall_learning.source_revisions r join simhub_lap_summaries l on l.summary_uid=r.source_uid and r.content_hash=l.content_hash and r.record_revision=l.record_revision where r.payload->'observation'=jsonb_strip_nulls(l.observation)`,
@@ -306,8 +306,17 @@ for await (const bytes of posts()) {
   );
   assert.equal(
     query(`select count(*) from pitwall_learning.jobs where status<>'done'`),
-    0,
+    held ? 1 : 0,
   );
+  if (held) {
+    assert.equal(
+      query(`select count(*) from pitwall_learning.jobs j
+        join pitwall_learning.line_current c on c.revision=j.source_revision_id
+        where j.kind='source_validate' and j.status='pending' and c.lap=4
+          and j.attempts=1 and j.next_attempt_at-j.updated_at=interval '5 seconds'`),
+      1,
+    );
+  }
 }
 assert.equal(persists, frames);
 if (slow) assert(previousCapture - firstCapture > 10000);
