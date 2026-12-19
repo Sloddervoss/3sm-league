@@ -1,4 +1,5 @@
-/** Offline only. Input is a single authoritative, as-of revision stream; never team fuel_samples. */
+/** Legacy series vs archived frame, NOT a fitted model test. For independent
+ * fitted race scoring use freezeFuelRace / scoreFuelRace in fuelRaceReplay. */
 import {estimateFuelPerLap} from "../strategy/fuelModel";
 import {FUEL_FORECAST_LAP_OFFSET,qualifyFuelRevision,labelFuelForecast,
  type VisibleFuelRevision, type QualifiedFuelObservation, type ProspectiveFuelForecast} from "./fuelEvidence";
@@ -278,7 +279,7 @@ export function reportFuelReplay(input: ReadonlyArray<ReportableAttempt>): FuelR
     const stats = (field: "candidateError" | "baselineError") => {
       const errors = pairedAttempts.map(p => p[field]);
       return { mae: paired ? errors.reduce((sum, x) => sum + Math.abs(x), 0) / paired : null,
-        under: errors.filter(x => x > 0).length };
+        under: paired ? errors.filter(x => x > 0).length : null };
     };
     const candidate = stats("candidateError"), baseline = stats("baselineError");
     totalAttempts += n; totalPaired += paired;
