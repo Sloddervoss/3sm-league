@@ -12,6 +12,8 @@ def records():
         time = 30 + (2 if i == 3 else i) / 60
         # 330 for one step, 100 on a zero-duration step, then 130.
         lf = ({1: 330, 2: 100}.get(i, 130), -i, 80 if i == 2 else 1, min(i, 5))
+        if i == 101:  # The closing anchor belongs to the next lap, not this peak.
+            lf = (150, 150, 151, 152)
         rf = None if i == 4 else lf
         rr = (150, 1, 2, 3) if 1 <= i < 101 else None
         yield (42, 0, i, time, lap, pct, 0, (lf, rf, None, rr))
@@ -87,7 +89,7 @@ class JoinTest(unittest.TestCase):
         a, b, c = self.keys
         for keys in (None, (a,b,c), [a,b], [a,b,c,c], [a,b,a], [b,a,c],
                      [a,tuple(b),c], [a,b[:-1],c], [a,b+[0],c],
-                     [list(self.rows[2][:7]), b, c], [a,b,list(self.rows[7][:7])]):
+                     [list(self.rows[2][:7]), b, c], [a,b,list(self.rows[102][:7])]):
             with self.assertRaises(ValueError):
                 summarize(records(), keys)
         for field, value in [(0, 43), (1, 1), (2, 2), (3, float('nan')), (4, 1),
