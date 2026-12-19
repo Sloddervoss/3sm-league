@@ -70,6 +70,8 @@ namespace ThreeSM.EnduranceConnector
         private string _visitBinding;
         private bool _visitInitialized, _visitHadGrant;
         private bool _visitOptedOut;
+        private int _visitEdits;
+        private bool _visitPurgePending;
         private long _visitRequest, _visitEpoch, _visitRequestGeneration;
         private string _visitVersion;
         private string _visitSegment;
@@ -955,18 +957,21 @@ namespace ThreeSM.EnduranceConnector
                 activeSend = _activeSend;
                 activePairing = _activePairing;
             }
+            bool editing;
             lock (_visitGate)
             {
                 _visitRequest++;
                 _visitBinding = null;
-                try { if (_visitDelivery != null) _visitDelivery.Dispose(); }
-                catch (Exception) { SimHub.Logging.Current.Warn("3SM pit visits: shutdown failed"); }
-                _visitDelivery = null;
+                editing = _visitEdits != 0;
+                if (!editing) CloseVisits();
             }
             DisposeDiagnostics();
             // Meetlaag eerst afsluiten: de laatste ronde en een open pitbezoek worden nog
             // bewaard in de outbox voordat de HTTP-client verdwijnt.
-            if (_observationHost != null) _observationHost.Stop();
+            // ChangeSettings owns the host gate. Its callback may itself be
+            // waiting for End; settlement still owns the deferred stop below.
+            if (editing && _observationHost != null) _ = Task.Run(_observationHost.Stop);
+            else if (_observationHost != null) _observationHost.Stop();
             else EndMeasurementSession("plugin_stop");
             _shutdown.Cancel();
             // Directe SDK-lezer: alleen de eigen read-only handle vrijgeven. Nooit een
@@ -1319,11 +1324,40 @@ namespace ThreeSM.EnduranceConnector
                 // A fresh ingest must re-authorize even if this edit was unrelated.
                 lock (_visitGate)
                 {
+                    if (Volatile.Read(ref _ending) != 0) return;
                     if (_visitBinding != null) ObserveVisitResponse(++_visitRequest, 0, null);
+                    _visitEdits++;
                 }
-                try { _wearLaunch.Update(Settings, update); }
-                finally { RefreshVisitAuthority(identity); }
+                try
+                {
+                    // Retry a failed retirement before an edit can reopen the
+                    // shared legacy launch gate, not after a transient opt-in.
+                    if (_visitPurgePending) RefreshVisitAuthority(identity);
+                    _wearLaunch.Update(Settings, s =>
+                    {
+                        try { update(s); }
+                        finally { if (_visitPurgePending) s.ObservationPreference = false; }
+                    });
+                }
+                finally
+                {
+                    lock (_visitGate)
+                    {
+                        _visitEdits--;
+                        RefreshVisitAuthority(identity);
+                        if (_visitEdits == 0 && Volatile.Read(ref _ending) != 0) CloseVisits();
+                    }
+                }
             }
+        }
+
+        // Under _visitGate. An edit that crossed End owns the lease until it
+        // has inspected the final preference, even if its callback threw.
+        private void CloseVisits()
+        {
+            try { if (_visitDelivery != null) _visitDelivery.Dispose(); }
+            catch (Exception) { SimHub.Logging.Current.Warn("3SM pit visits: shutdown failed"); }
+            _visitDelivery = null;
         }
 
         internal void ApplyDiagnosticsSettings()
@@ -1721,17 +1755,23 @@ namespace ThreeSM.EnduranceConnector
             var binding = Settings?.ObservationBinding();
             lock (_visitGate)
             {
-                // End owns disposal. A tick already in progress is not a revocation.
-                if (_visitDelivery == null || Volatile.Read(ref _ending) != 0) return;
-                if (Settings != null && !Settings.ObservationOptIn)
+                if (_visitDelivery == null) return;
+                if (Settings != null && (!Settings.ObservationOptIn || _visitPurgePending))
                 {
                     if (!_visitOptedOut)
                     {
-                        SuspendVisits();
+                        _visitRequest++;
+                        _visitEpoch++;
+                        _visitBinding = null;
+                        _visitInitialized = false;
                         _visitOptedOut = PurgeRevokedVisits();
+                        _visitPurgePending = !_visitOptedOut;
+                        if (_visitPurgePending) Settings.ObservationPreference = false;
                     }
-                    return;
+                    if (!Settings.ObservationOptIn) return;
                 }
+                // End alone is not a revocation. Never re-arm during shutdown.
+                if (Volatile.Read(ref _ending) != 0) return;
                 _visitOptedOut = false;
                 var allowed = Volatile.Read(ref _pairingBusy) == 0
                     && Settings != null && Settings.UseCentralRelay
@@ -1769,14 +1809,11 @@ namespace ThreeSM.EnduranceConnector
         {
             try
             {
-                _visitDelivery.PurgeRevoked();
-                return true;
+                if (_visitDelivery.PurgeRevoked()) return true;
             }
-            catch (Exception)
-            {
-                SimHub.Logging.Current.Warn("3SM pit visits: purge unavailable");
-                return false;
-            }
+            catch (Exception) { }
+            SimHub.Logging.Current.Warn("3SM pit visits: purge unavailable");
+            return false;
         }
 
         private void SuspendVisits(string revokedBinding = null)

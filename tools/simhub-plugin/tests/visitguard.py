@@ -26,7 +26,7 @@ parts = [
     section('private static string Serialize(object', 'private static T Deserialize<T>('),
     section('private ObservationProducerIdentity CommitProspectiveObservation(', 'private void ObserveObservationReadiness(')
     .replace('Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)', 'dir'),
-    section('public void End(PluginManager', 'DisposeDiagnostics();').replace('PluginManager pluginManager', '') + '}',
+    section('public void End(PluginManager', '_shutdown.Cancel();').replace('PluginManager pluginManager', '') + '}',
     section('const string Device =', 'public static int Run(', fixture),
 ]
 project = next(tests.glob('*.csproj')).read_text().replace('..\\3SM.EnduranceConnector\\', str(plugin) + '/')

@@ -62,13 +62,15 @@ namespace ThreeSM.EnduranceConnector
             try
             {
                 if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathRooted(directory)) throw new IOException();
-                Directory.CreateDirectory(directory);
                 file = Path.Combine(directory, "pit-visits-v1.bin");
+                Directory.CreateDirectory(directory);
                 lease = new FileStream(file + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                 File.Delete(file + ".tmp");
-                if (lease.Length != 0) Purge();
-                if (fault) return;
-                Restore();
+                using (var marker = OpenMarker())
+                {
+                    if (lease.Length != 0 || Revoked(marker)) Retire(marker);
+                    else Restore();
+                }
                 Prune(v => false);
             }
             catch (Exception) { fault = true; rows.Clear(); }
@@ -76,7 +78,7 @@ namespace ThreeSM.EnduranceConnector
 
         private bool Ready()
         {
-            if (disposed || version == 0 || binding == null) return false;
+            if (disposed || fault || version == 0 || binding == null) return false;
             long age = millis() - observed;
             return age >= 0 && age < 60000;
         }
@@ -116,15 +118,15 @@ namespace ThreeSM.EnduranceConnector
                 established = valid;
             }
         }
-        internal void PurgeRevoked()
+        internal bool PurgeRevoked()
         {
             lock (gate)
             {
-                if (disposed) return;
+                if (disposed) return false;
                 Revoke();
                 binding = token = scope = null;
                 endpoint = null; established = false;
-                Purge();
+                return Purge();
             }
         }
         internal void ObserveResponse(string bindingKey, string responseJson, long? generation = null, string connector = null)
@@ -132,6 +134,7 @@ namespace ThreeSM.EnduranceConnector
             lock (gate)
             {
                 if (disposed || binding == null || bindingKey != binding) return;
+                using (var permission = CheckMarker()) if (permission == null) return;
                 // Compare and install under the same lock as HTTP revocation.
                 if (generation.HasValue && generation.Value != fence) return;
                 string updated = null; int policy = 0; bool denied = false;
@@ -162,7 +165,9 @@ namespace ThreeSM.EnduranceConnector
                 catch (Exception) { return false; }
                 if (!Matches(visit) || Expired(visit)) return false;
                 var prior = rows.Find(v => v.Uid == visit.Uid);
-                if (prior != null) return !prior.Blocked && prior.Json == bodyJson;
+                if (prior != null)
+                    using (var permission = CheckMarker())
+                        return permission != null && !prior.Blocked && prior.Json == bodyJson;
                 if (rows.Count >= Capacity) Prune(v => v.Blocked);
                 if (fault || rows.Count >= Capacity || !Ready()) return false;
                 rows.Add(visit);
@@ -220,7 +225,11 @@ namespace ThreeSM.EnduranceConnector
                         }
                         active = cancel;
                         cancel.CancelAfter(deadlineMs);
-                        pending = client.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancel.Token);
+                        using (var permission = CheckMarker())
+                        {
+                            if (permission == null || !Current(row, ticket)) return;
+                            pending = client.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancel.Token);
+                        }
                     }
                     // Some handlers ignore cancellation during body reads. Stop
                     // waiting without launching the same UID twice or allowing
@@ -282,7 +291,7 @@ namespace ThreeSM.EnduranceConnector
             if (ack)
             {
                 rows.Remove(row);
-                if (!Save()) rows.Add(row);
+                if (!Save() && Matches(row)) rows.Add(row);
                 return;
             }
             switch (status)
@@ -343,25 +352,79 @@ namespace ThreeSM.EnduranceConnector
                 if (reader.BaseStream.Position != reader.BaseStream.Length) throw new InvalidDataException();
             }
         }
-        // A snapshot contains a single scope and policy. Mark revocations on
-        // the independent lease first: a locked snapshot or interrupted unlink
-        // must not bring an old grant back to life on the next startup.
-        private void Purge()
+        // The lifetime lease protects the snapshot. The short exclusive marker
+        // serializes revocation with restore, commit and HTTP start across hosts.
+        // Never wait on a lifetime lease, a response or another host's gate.
+        private FileStream OpenMarker()
         {
-            if (lease == null || disposed) return;
-            bool empty = rows.Count == 0;
+            if (file == null) throw new IOException();
+            for (int attempt = 0; ; attempt++)
+            {
+                try { return new FileStream(file + ".revoke", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+                catch (IOException) when (attempt < 20) { Thread.Sleep(5); }
+            }
+        }
+        private bool Revoked(FileStream marker)
+        {
+            if (marker.Length != 0) return true;
+            // File.Exists also returns false for access and I/O errors.
+            try { File.GetAttributes(file + ".pending"); return true; }
+            catch (FileNotFoundException) { return false; }
+        }
+        // Only the lease holder may clear markers, and only after unlink.
+        private void Retire(FileStream marker)
+        {
             rows.Clear();
+            File.Delete(file);
+            File.Delete(file + ".pending");
+            if (lease.Length != 0) { lease.SetLength(0); lease.Flush(true); }
+            marker.SetLength(0); marker.Flush(true);
+        }
+        private FileStream CheckMarker()
+        {
+            if (fault || disposed || lease == null) return null;
+            FileStream marker = null;
             try
             {
-                if (empty && !fault && lease.Length == 0) return;
-                lease.SetLength(1); lease.Flush(true);
-                File.Delete(file);
-                lease.SetLength(0); lease.Flush(true);
+                marker = OpenMarker();
+                if (!Revoked(marker)) return marker;
+                Revoke();
+                Retire(marker);
+            }
+            catch (Exception) { fault = true; }
+            marker?.Dispose();
+            return null;
+        }
+        private bool Purge()
+        {
+            rows.Clear();
+            if (disposed) return false;
+            try
+            {
+                using (var marker = OpenMarker())
+                {
+                    marker.WriteByte(1); marker.Flush(true);
+                    // A non-writer leaves a durable tombstone; it must never
+                    // delete or rewrite another host's snapshot itself.
+                    if (lease != null) Retire(marker);
+                }
+                return true;
             }
             catch (Exception)
             {
                 fault = true;
-                try { File.Delete(file); } catch (Exception) { }
+                // A stuck synchronous launch can outlast the bounded wait.
+                // Leave a fail-safe for restart, but never certify generation
+                // reuse without the serialized fence. No snapshot access here.
+                try
+                {
+                    if (lease != null) { lease.SetLength(1); lease.Flush(true); }
+                    else if (file != null)
+                        using (var pending = new FileStream(file + ".pending", FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
+                        { pending.WriteByte(1); pending.Flush(true); }
+                }
+                catch (Exception) { }
+                return false;
             }
         }
         private void Prune(Predicate<Visit> remove)
@@ -373,7 +436,14 @@ namespace ThreeSM.EnduranceConnector
         {
             try
             {
-                if (rows.Count == 0) { File.Delete(file); return true; }
+                if (rows.Count == 0)
+                {
+                    using (var permission = CheckMarker())
+                    {
+                        if (permission == null) return false;
+                        File.Delete(file); return true;
+                    }
+                }
                 byte[] data;
                 using (var stream = new MemoryStream())
                 using (var writer = new BinaryWriter(stream, Wire.Utf8))
@@ -387,8 +457,12 @@ namespace ThreeSM.EnduranceConnector
                 {
                     output.Write(data, 0, data.Length); output.Flush(true);
                 }
-                if (File.Exists(file)) File.Replace(file + ".tmp", file, null);
-                else File.Move(file + ".tmp", file);
+                using (var permission = CheckMarker())
+                {
+                    if (permission == null) { File.Delete(file + ".tmp"); return false; }
+                    if (File.Exists(file)) File.Replace(file + ".tmp", file, null);
+                    else File.Move(file + ".tmp", file);
+                }
                 return true;
             }
             catch (Exception)
