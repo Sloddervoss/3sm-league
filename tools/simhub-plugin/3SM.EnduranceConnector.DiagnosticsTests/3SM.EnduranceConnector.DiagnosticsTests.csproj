@@ -59,6 +59,7 @@
     <Compile Include="..\3SM.EnduranceConnector\ObservationReadiness.cs" Link="ObservationReadiness.cs" />
     <Compile Include="..\3SM.EnduranceConnector\TrackIdentityReader.cs" Link="TrackIdentityReader.cs" />
     <Compile Include="..\3SM.EnduranceConnector\TelemetrySampler.cs" Link="TelemetrySampler.cs" />
+    <Compile Include="..\3SM.EnduranceConnector\LineMeasurement.cs" Link="LineMeasurement.cs" />
     <Compile Include="..\3SM.EnduranceConnector\LapAccumulator.cs" Link="LapAccumulator.cs" />
     <Compile Include="..\3SM.EnduranceConnector\PitServiceTracker.cs" Link="PitServiceTracker.cs" />
     <Compile Include="..\3SM.EnduranceConnector\TyreAnchorTracker.cs" Link="TyreAnchorTracker.cs" />

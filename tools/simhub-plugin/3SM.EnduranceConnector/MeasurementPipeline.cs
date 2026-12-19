@@ -139,6 +139,7 @@ namespace ThreeSM.EnduranceConnector
         /// <summary>Eén tick uit de SDK. Geen netwerk, geen pairing, geen verzendinterval.</summary>
         public void Observe(TelemetrySample sample)
         {
+            if (sample == null || sample.ObservedAtUtc == default(DateTime)) _sampler.InterruptLine();
             if (sample == null) return;
             sample.SegmentId = null; // Only an admitted tick can authorize visit capture.
             if (sample.ObservedAtUtc == default(DateTime)) return;
@@ -461,6 +462,8 @@ namespace ThreeSM.EnduranceConnector
         private void EnqueueSummary(LapAggregate aggregate)
         {
             if (aggregate == null) return;
+            if (aggregate.PitLap == true || aggregate.FuelAddedLitresObserved > 0)
+                aggregate.ObservationResult = aggregate.ObservationResult?.WithLine(aggregate, null);
             // Observe and End arrive here only AFTER pit attribution. A consumed
             // observation never also enters the version-1 legacy outbox.
             if (_observationSink != null && _observationSink(aggregate))

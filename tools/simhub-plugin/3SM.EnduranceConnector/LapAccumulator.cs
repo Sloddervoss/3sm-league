@@ -56,6 +56,9 @@ namespace ThreeSM.EnduranceConnector
         // Simulator source ID, never the paired account owner.
         public string CurrentDriverId { get; set; }
         public int ObservationSchemaVersion { get; set; }
+        public bool LineV1Enabled { get; set; }
+        internal LineSignals Line { get; set; }
+        internal TelemetrySample LineSnapshot() { return (TelemetrySample)MemberwiseClone(); }
         public bool? ResetOrTow { get; set; }
         public double? ResetSourceTime { get; set; }
         public double? ResetSourceLap { get; set; }

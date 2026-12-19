@@ -190,6 +190,23 @@ namespace ThreeSM.EnduranceConnector
         public string Detail { get { return _detail; } }
         public IReadOnlyList<string> OmittedGroups { get { return _omittedGroups; } }
 
+        internal ObservationCaptureResult WithLine(LapAggregate row, MeasurementLineV1Dto line)
+        {
+            var o = Observation;
+            if (o == null || (line == null && o.LineV1 == null)) return this;
+            var q = o.FuelQuality;
+            if (line != null && (o.Version != 2 || o.Context == null || !o.Context.SessionUniqueId.HasValue
+                || !o.Context.SessionNumber.HasValue || q == null || q.DriverChanged != false
+                || q.PitRoad != false || q.ResetOrTow != false || q.Refuel == true
+                || row.DriverChanged == true || row.PitLap == true || row.FuelAddedLitresObserved > 0)) return this;
+            var dto = new MeasurementObservationV1Dto(o.Version, o.Capture, o.Interval, o.PitRoad,
+                o.Refuel, o.DriverNameContinuity, o.Context, q, line);
+            var json = MeasurementJson.Serialize(dto);
+            if (ObservationWireBudget.Utf8Bytes(json) > ObservationContract.MaxWireBytes)
+                return Refused(ObservationCaptureCodes.TooLarge, "observation te groot", _omittedGroups);
+            return new ObservationCaptureResult(dto, json, Code, Detail, _omittedGroups);
+        }
+
         public string ToJson()
         {
             return _json;
@@ -721,7 +738,8 @@ namespace ThreeSM.EnduranceConnector
             MeasurementObservationPitRoadV1Dto pitRoad,
             MeasurementObservationRefuelV1Dto refuel,
             MeasurementObservationDriverNameContinuityV1Dto continuity,
-            MeasurementObservationContextV1Dto context, MeasurementFuelQualityDto fuelQuality = null)
+            MeasurementObservationContextV1Dto context, MeasurementFuelQualityDto fuelQuality = null,
+            MeasurementLineV1Dto lineV1 = null)
         {
             _version = version;
             _capture = capture;
@@ -731,6 +749,7 @@ namespace ThreeSM.EnduranceConnector
             _continuity = continuity;
             _context = context;
             _fuelQuality = fuelQuality;
+            LineV1 = version == 2 ? lineV1 : null;
         }
 
         public int Version { get { return _version; } }
@@ -741,6 +760,29 @@ namespace ThreeSM.EnduranceConnector
         public MeasurementObservationDriverNameContinuityV1Dto DriverNameContinuity { get { return _continuity; } }
         public MeasurementObservationContextV1Dto Context { get { return _context; } }
         public MeasurementFuelQualityDto FuelQuality { get { return _fuelQuality; } }
+        // Local typed output only. No DataMember until the negotiated codec is installed.
+        public MeasurementLineV1Dto LineV1 { get; }
+    }
+
+    public sealed class MeasurementLineV1Dto
+    {
+        public string SessionType { get; private set; }
+        public int StartMs { get; private set; }
+        public int EndMs { get; private set; }
+        public int StartGapMs { get; private set; }
+        public int EndGapMs { get; private set; }
+        public string Regime { get; private set; }
+        public int? StartMl { get; private set; }
+        public int? EndMl { get; private set; }
+        public int? CoastMs { get; private set; }
+
+        public MeasurementLineV1Dto(string sessionType, int startMs, int endMs, int startGapMs,
+            int endGapMs, string regime, int? startMl, int? endMl, int? coastMs)
+        {
+            SessionType = sessionType; StartMs = startMs; EndMs = endMs;
+            StartGapMs = startGapMs; EndGapMs = endGapMs; Regime = regime;
+            StartMl = startMl; EndMl = endMl; CoastMs = coastMs;
+        }
     }
 
     [DataContract]

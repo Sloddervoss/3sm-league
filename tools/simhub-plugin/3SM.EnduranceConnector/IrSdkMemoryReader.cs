@@ -238,6 +238,69 @@ namespace ThreeSM.EnduranceConnector
             return value;
         }
 
+        internal static void PopulateLineEvidence(TelemetrySample sample, IrSdkImage image,
+            string sessionType, bool uniquePlayer, int? completed, double? driverIndex, uint? simHubFlags, bool? electric)
+        {
+            sample.Line = null;
+            if (!sample.LineV1Enabled || !uniquePlayer || image == null || !image.Connected
+                || sample.SdkTick != image.TickCount || !(completed >= 0 && completed < 100000)
+                || completed != image.ReadScalar("LapCompleted", TypeInt) || sample.LapNumber != completed + 1
+                || sample.ResetSourceLap != sample.LapNumber || image.ReadScalar("SessionState", TypeInt) != 4
+                || image.ReadScalar("PlayerTrackSurface", TypeInt) != 3 || image.ReadScalar("OnPitRoad", TypeBool) != 0)
+                return;
+
+            var c = sample.ObservationLapContext;
+            var uid = image.ReadScalar("SessionUniqueID", TypeInt);
+            var flags = image.ReadScalar("SessionFlags", TypeBitField);
+            var incidents = image.ReadScalar("PlayerCarMyIncidentCount", TypeInt);
+            var distance = image.ReadScalar("LapDistPct", TypeFloat);
+            var player = image.ReadScalar("PlayerCarIdx", TypeInt);
+            if (c == null || !(uid > 0) || (c.SessionUniqueId.HasValue && c.SessionUniqueId != uid)
+                || !c.SessionNumber.HasValue || c.SessionNumber != image.ReadScalar("SessionNum", TypeInt)
+                || !flags.HasValue || !(incidents >= 0) || !(distance >= 0 && distance <= 1)
+                || !(player >= 0 && player < RawChannelReader.CarSlots) || player != driverIndex) return;
+            var combined = (uint)flags.Value;
+            if (simHubFlags.HasValue) combined |= simHubFlags.Value;
+            if ((combined & 0xE0000011u) != 0) return; // start sequence, red, checkered
+            // SessionUniqueID is a telemetry scalar, not a SubSessionID or transport id.
+            if (!c.SessionUniqueId.HasValue)
+                sample.ObservationLapContext = new ObservationLapContext(c.CarId, c.TrackId, c.TrackName,
+                    c.TrackConfig, (int)uid.Value, c.SessionNumber);
+            IrSdkVariable level;
+            bool litres = electric == false && image._variables.TryGetValue("FuelLevel", out level)
+                && string.Equals(level.Unit, "l", StringComparison.OrdinalIgnoreCase);
+            sample.Line = new LineSignals {
+                SessionType = sessionType, Distance = distance.Value, Flags = combined,
+                Incidents = (int)incidents.Value, Player = (int)player.Value,
+                Traffic = image.ReadTraffic((int)player.Value, distance.Value),
+                Fuel = litres ? CaptureValueRules.FuelLitres(image.ReadScalar("FuelLevel", TypeFloat)) : null,
+                Throttle = image.ReadScalar("Throttle", TypeFloat), Brake = image.ReadScalar("Brake", TypeFloat)
+            };
+        }
+
+        // Positive field coverage requires both complete SDK arrays, not a truncated opponent list.
+        // Nearby in either direction (1% of a lap) is proximity, not a slipstream claim.
+        private bool? ReadTraffic(int player, double distance)
+        {
+            IrSdkVariable surface, position;
+            if (!_variables.TryGetValue("CarIdxTrackSurface", out surface) || surface.Type != TypeInt
+                || (surface.Count != 64 && surface.Count != RawChannelReader.CarSlots)
+                || !_variables.TryGetValue("CarIdxLapDistPct", out position) || position.Type != TypeFloat || position.Count != surface.Count
+                || ReadNumber(surface.Name, player) != 3 || ReadNumber(position.Name, player) != distance) return null;
+            bool covered = true;
+            for (int i = 0; i < surface.Count; i++)
+            {
+                if (i == player) continue;
+                var location = ReadNumber(surface.Name, i);
+                var other = ReadNumber(position.Name, i);
+                if ((location == -1 && other == -1) || location == 1 || location == 2) continue;
+                if (location != 3 || !(other >= 0 && other <= 1)) { covered = false; continue; }
+                var delta = Math.Abs(other.Value - distance);
+                if (Math.Min(delta, 1 - delta) <= .01) return true;
+            }
+            return covered ? (bool?)false : null;
+        }
+
         /// <summary>Grootte in bytes van een iRacing-veldtype; 0 = geen numeriek type.</summary>
         public static int SizeOf(int type)
         {
