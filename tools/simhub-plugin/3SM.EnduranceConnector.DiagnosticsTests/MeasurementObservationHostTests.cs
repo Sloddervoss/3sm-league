@@ -108,7 +108,7 @@ internal static class MeasurementObservationHostTests
         });
     }
 
-    private static string AckAll(string body)
+    internal static string AckAll(string body)
     {
         var json = MeasurementJson.DeserializeDictionary(body);
         Func<string, string> series = key =>

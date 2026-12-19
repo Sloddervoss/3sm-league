@@ -11,7 +11,7 @@ internal static class LineMeasurementTests
         "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "11111111-2222-4333-8444-555555555555", 7, true);
 
     // Exercise the same channel mapping as BuildMeasurementSample on synthetic SDK bytes.
-    private static IrSdkImage Image(int ms, int lap, string mode)
+    internal static IrSdkImage Image(int ms, int lap, string mode, int lapMs = 10000)
     {
         var channels = new List<(string name, int type, byte[] bytes)>();
         void I(string name, int value) => channels.Add((name, 2, BitConverter.GetBytes(value)));
@@ -24,9 +24,9 @@ internal static class LineMeasurementTests
         B("OnPitRoad", mode == "pit"); B("PlayerCarInPitStall", false);
         channels.Add(("SessionTime", 5, BitConverter.GetBytes(mode == "clock" ? double.NaN : ms / 1000d)));
         if (mode != "flags") channels.Add(("SessionFlags", 3, BitConverter.GetBytes(mode == "yellow" ? 0x4004 : mode == "wave" ? 0x8004 : mode == "start" ? 0x20000000 : mode == "red" ? 0x10 : 4)));
-        var distance = (ms % 10000) / 10000f;
-        F("LapDistPct", distance); F("Throttle", mode == "pedal" ? float.NaN : ms % 10000 < 1000 ? 0 : 1); F("Brake", 0);
-        if (mode != "dry") F("FuelLevel", 60 - ms * .0003f + (mode == "fill" ? 10 : 0));
+        var distance = (ms % lapMs) / (float)lapMs;
+        F("LapDistPct", distance); F("Throttle", mode == "pedal" ? float.NaN : ms % lapMs < 1000 ? 0 : 1); F("Brake", 0);
+        if (mode != "dry") F("FuelLevel", 60 - ms * (3f / lapMs) + (mode == "fill" ? 10 : 0));
         I("PlayerCarIdx", 0);
         if (mode != "field")
         {

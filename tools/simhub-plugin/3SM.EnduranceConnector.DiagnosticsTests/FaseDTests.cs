@@ -397,6 +397,7 @@ internal static class FaseDTests
             if (string.Equals(args[0], "--only-normal-observation", StringComparison.Ordinal))
             {
                 Group("NormalObservationUpgradeTests", () => NormalObservationUpgradeTests.Run(Check));
+                Group("LineWireTests", () => LineWireTests.Run(Check));
                 Console.WriteLine("RESULT passed=" + passed + " failed=" + failed);
                 return failed == 0 ? 0 : 1;
             }
