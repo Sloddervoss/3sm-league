@@ -382,6 +382,11 @@ internal static class FaseDTests
                     return 1;
                 }
             }
+            if (args[0] == "--wear-fixtures")
+            {
+                WearClockTests.Run((id, ok, reason) => { if (!ok) throw new Exception(id + reason); }, Console.WriteLine);
+                return 0;
+            }
             if (args[0] == "--only-rejections")
             {
                 Group("RejectionTests", () => RejectionTests.Run(Check));
@@ -519,6 +524,7 @@ internal static class FaseDTests
                 Group("MeasurementPitTests", () => MeasurementPitTests.Run(Check));
                 Group("MeasurementPitEdgeTests", () => MeasurementPitEdgeTests.Run(Check));
                 Group("MeasurementAnchorTests", () => MeasurementAnchorTests.Run(Check));
+                Group("WearClockTests", () => WearClockTests.Run(Check));
                 Group("MeasurementOutboxTests", () => MeasurementOutboxTests.Run(Check));
                 Group("MeasurementTransportTests", () => MeasurementTransportTests.Run(Check));
                 Group("ControlClientTests", () => ControlClientTests.Run(Check));
@@ -565,6 +571,7 @@ internal static class FaseDTests
             baselineChecks += Group("MeasurementPitTests", () => MeasurementPitTests.Run(Check));
             baselineChecks += Group("MeasurementPitEdgeTests", () => MeasurementPitEdgeTests.Run(Check));
             baselineChecks += Group("MeasurementAnchorTests", () => MeasurementAnchorTests.Run(Check));
+            baselineChecks += Group("WearClockTests", () => WearClockTests.Run(Check));
             baselineChecks += Group("MeasurementOutboxTests", () => MeasurementOutboxTests.Run(Check));
             baselineChecks += Group("MeasurementTransportTests", () => MeasurementTransportTests.Run(Check));
             baselineChecks += Group("ControlClientTests", () => ControlClientTests.Run(Check));

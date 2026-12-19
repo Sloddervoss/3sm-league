@@ -308,11 +308,12 @@ namespace ThreeSM.EnduranceConnector
         // Also used when measurement initialization failed (sender == null).
         internal static Task<HttpResponseMessage> LaunchLegacyV3(HttpClient http, HttpRequestMessage request,
             WearLaunchGate gate, MeasurementSender sender, Func<string> buildCore, Func<string, string> finalizeBody,
-            int maxBytes, DateTime attemptUtc, CancellationToken cancellationToken, out MeasurementBatchPlan plan)
+            int maxBytes, DateTime attemptUtc, CancellationToken cancellationToken, out MeasurementBatchPlan plan,
+            Func<bool> wearValid = null)
         {
             for (var attempt = 0; attempt < 2; attempt++)
             {
-                var permit = gate.Snapshot();
+                var permit = gate.Snapshot(wearValid);
                 plan = null;
                 var body = buildCore();
                 if (sender != null)
