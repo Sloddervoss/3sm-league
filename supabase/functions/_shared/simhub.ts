@@ -934,6 +934,13 @@ export const randomDeviceToken = (): string => {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 };
 
+export const deviceToken = (request: Request): string => {
+  const authorization = request.headers.get("authorization") || "";
+  if (!authorization.toLowerCase().startsWith("bearer ")) return "";
+  const token = authorization.slice(7).trim();
+  return token.length >= 32 && token.length <= 160 ? token : "";
+};
+
 export const sha256Hex = async (value: string): Promise<string> => {
   const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
