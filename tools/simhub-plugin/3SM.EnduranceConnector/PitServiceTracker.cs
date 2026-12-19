@@ -143,6 +143,8 @@ namespace ThreeSM.EnduranceConnector
         public string SegmentId { get; set; }
         public int? EnterLap { get; set; }
         public int? ExitLap { get; set; }
+        internal TelemetrySample PendingLapEvidence;
+        internal bool ExplicitExit;
         public DateTime EnteredAtUtc { get; set; }
         public DateTime? ExitedAtUtc { get; set; }
         public double? EnterSessionTimeSeconds { get; set; }
@@ -265,10 +267,8 @@ namespace ThreeSM.EnduranceConnector
                 // Pipeline clears the caller's SegmentId after admission for weak sessions.
                 var previousSegment = _segmentId;
                 Open(sample);
-                if (previous == null || previous.OnPitRoad != false || previousSegment != sample.SegmentId
-                    || previous.ObservedSessionId != sample.ObservedSessionId || previous.ResetOrTow == true
-                    || previous.SdkTick >= sample.SdkTick || previous.ObservedAtUtc >= sample.ObservedAtUtc
-                    || (sample.ObservedAtUtc - previous.ObservedAtUtc).TotalSeconds > MaxEdgeTelemetryGapSeconds)
+                if (!ContinuousEdge(previous, sample) || previous.OnPitRoad != false || previousSegment != sample.SegmentId
+                    || previous.ObservedSessionId != sample.ObservedSessionId || previous.ResetOrTow == true)
                     _current.Problems.Add("fuel_entry_unconfirmed");
             }
             else if (!onPitRoad && _onPitRoad)
@@ -277,7 +277,19 @@ namespace ThreeSM.EnduranceConnector
                 // daar staan de uitgangsronde, het uittijdstip en de laatste brandstof in.
                 if (_current != null && sample.SdkTick == _current.ExitSdkTick)
                     _current.Problems.Add("fuel_exit_duplicate_tick");
+                if (_current != null && (!ContinuousEdge(previous, sample) || previous.OnPitRoad != true))
+                    _current.Problems.Add("fuel_exit_unconfirmed");
                 Observe(sample);
+                if (_current != null && sample.ResetSourceLap.HasValue && sample.ResetSourceLap != sample.LapNumber)
+                {
+                    // SDK Lap can lead the completed-laps counter. Do not relabel the
+                    // raw edge. Only a fresh step is eligible for later confirmation.
+                    if (previous != null && previous.OnPitRoad == true && previous.LapNumber == sample.LapNumber
+                        && previous.ResetSourceLap == previous.LapNumber && sample.ResetSourceLap == sample.LapNumber + 1
+                        && FreshStep(previous, sample))
+                        _current.PendingLapEvidence = sample.LineSnapshot();
+                    else _current.Problems.Add("fuel_exit_lap_conflict");
+                }
                 if (_current != null) _current.Result.FuelAfterLitres = CaptureValueRules.FuelLitres(sample.FuelLitres);
                 CloseCurrent(sample.ObservedAtUtc, null, true);
             }
@@ -326,6 +338,29 @@ namespace ThreeSM.EnduranceConnector
             return false;
         }
 
+        internal static bool FreshStep(TelemetrySample a, TelemetrySample b)
+        {
+            return ContinuousEdge(a, b) && (b.ObservedAtUtc - a.ObservedAtUtc).TotalSeconds <= .25
+                && b.SessionTimeSeconds - a.SessionTimeSeconds <= .25
+                && a.ResetOrTow == false && b.ResetOrTow == false && a.ResetSourceTime >= 0
+                && b.ResetSourceTime > a.ResetSourceTime && b.ResetSourceTime - a.ResetSourceTime <= .25
+                && Math.Abs(a.ResetSourceTime.Value - a.SessionTimeSeconds.Value) <= .25
+                && Math.Abs(b.ResetSourceTime.Value - b.SessionTimeSeconds.Value) <= .25
+                && !string.IsNullOrWhiteSpace(a.CurrentDriverId) && a.CurrentDriverId == b.CurrentDriverId
+                && a.CurrentDriverName == b.CurrentDriverName && a.SegmentId != null && a.SegmentId == b.SegmentId
+                && a.ObservedSessionId == b.ObservedSessionId;
+        }
+
+        private static bool ContinuousEdge(TelemetrySample previous, TelemetrySample sample)
+        {
+            if (previous == null) return false;
+            var elapsed = sample.SessionTimeSeconds - previous.SessionTimeSeconds;
+            return previous.SessionTimeSeconds >= 0 && elapsed > 0 && elapsed <= MaxEdgeTelemetryGapSeconds
+                && previous.SdkTick >= 0 && sample.SdkTick > previous.SdkTick
+                && sample.ObservedAtUtc > previous.ObservedAtUtc
+                && (sample.ObservedAtUtc - previous.ObservedAtUtc).TotalSeconds <= MaxEdgeTelemetryGapSeconds;
+        }
+
         private void Open(TelemetrySample sample)
         {
             _visitCounter++;
@@ -362,13 +397,14 @@ namespace ThreeSM.EnduranceConnector
                 if (visit.MaxSampleGapSeconds == null || between > visit.MaxSampleGapSeconds.Value)
                     visit.MaxSampleGapSeconds = between;
             }
-            if (visit.LastSessionTimeSeconds.HasValue && sample.SessionTimeSeconds.HasValue
-                && sample.SessionTimeSeconds.Value < visit.LastSessionTimeSeconds.Value - 0.001)
+            if (sample.SessionTimeSeconds < visit.LastSessionTimeSeconds)
                 visit.Problems.Add("session_clock_rewound");
             if (sample.SessionTimeSeconds - visit.LastSessionTimeSeconds > MaxEdgeTelemetryGapSeconds)
                 visit.Problems.Add("fuel_session_gap");
             visit.LastSampleAtUtc = sample.ObservedAtUtc;
-            visit.LastSessionTimeSeconds = sample.SessionTimeSeconds;
+            // Only a veto baseline. Never substitute it for either edge's own clock.
+            if (sample.SessionTimeSeconds >= 0 && sample.SessionTimeSeconds <= 604800)
+                visit.LastSessionTimeSeconds = sample.SessionTimeSeconds;
 
             if (sample.ResetOrTow == true) visit.ResetOrTowObserved = true;
             else if (!sample.ResetOrTow.HasValue) visit.ResetOrTowUnknown = true;
@@ -475,6 +511,7 @@ namespace ThreeSM.EnduranceConnector
             if (!string.IsNullOrEmpty(reason)) visit.Problems.Add(reason);
             if (visit.ExitLap < visit.EnterLap && !visit.Problems.Contains("lap_number_reset_in_visit"))
                 visit.Problems.Add("lap_number_reset_in_visit");
+            visit.ExplicitExit = explicitExit;
             ComputeFuelDelta(visit);
             if (explicitExit) EmitExit(visit);
             _completed.Add(visit);

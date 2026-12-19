@@ -53,7 +53,7 @@ namespace ThreeSM.EnduranceConnector
         private readonly Func<LapAggregate, bool> _observationSink;
         private PitServiceTracker _pits;
         private PitVisit _pendingExit;
-        private string _zeroVisitId;
+        private int? _pendingExitLap;
         private TyreAnchorTracker _anchors;
         private string _segmentId;
         private string _observedSessionId;
@@ -135,7 +135,7 @@ namespace ThreeSM.EnduranceConnector
             _observedSessionId = MeasurementIds.SanitizeObservedSessionId(observedSessionId);
             _pits = new PitServiceTracker(_segmentId);
             _pendingExit = null;
-            _zeroVisitId = null;
+            _pendingExitLap = null;
             _anchors = new TyreAnchorTracker(_ids, _segmentId);
             _sampler.BeginSession(_segmentId, _observedSessionId);
         }
@@ -159,7 +159,6 @@ namespace ThreeSM.EnduranceConnector
 
             if (_partialLapSession == null) _sampler.Offer(sample);
             var closed = _sampler.Drain();
-            PreserveMeasuredZero(closed);
 
             _pits.Update(sample);
             EnqueuePitEdges();
@@ -170,7 +169,8 @@ namespace ThreeSM.EnduranceConnector
             // vertrek hoort. De brandstofdelta volgt pas bij het uittik.
             var openVisit = _pits.Current;
             var openLap = _sampler.Current;
-            if (openVisit != null && openLap != null) openLap.NotePitVisit(openVisit.PitVisitId, null);
+            if (openVisit != null && openLap != null && openLap.LapNumber == sample.LapNumber)
+                openLap.NotePitVisit(openVisit.PitVisitId, null);
 
             var lastVisit = visits.Count > 0 ? visits[visits.Count - 1] : null;
 
@@ -192,15 +192,19 @@ namespace ThreeSM.EnduranceConnector
             // The raw exit may cross the line one tick before the rate-limited sampler.
             if (_pendingExit != null)
             {
-                if (sample.ResetOrTow == true || sample.LapNumber != _pendingExit.ExitLap
+                var evidence = _pendingExit.PendingLapEvidence;
+                if (sample.ResetOrTow == true || sample.LapNumber != _pendingExitLap
+                    || (evidence != null && (sample.OnPitRoad != false || sample.ResetSourceLap != _pendingExitLap
+                        || !PitServiceTracker.FreshStep(evidence, sample)))
                     || sample.ObservedAtUtc < _pendingExit.ExitedAtUtc
                     || (sample.ObservedAtUtc - _pendingExit.ExitedAtUtc.Value).TotalSeconds > PitServiceTracker.MaxEdgeTelemetryGapSeconds)
                     _pendingExit = null;
-                else if (openLap != null && openLap.LapNumber == _pendingExit.ExitLap)
+                else if (openLap != null && openLap.LapNumber == _pendingExitLap)
                 {
-                    NoteExit(openLap, _pendingExit);
+                    openLap.NotePitExit(_pendingExit.PitVisitId, _pendingExit.Result.FuelAddedLitresObserved);
                     _pendingExit = null;
                 }
+                else _pendingExit.PendingLapEvidence = null; // confirmed, sampler still behind
             }
             AttributeVisits(visits, closed);
 
@@ -241,7 +245,6 @@ namespace ThreeSM.EnduranceConnector
             }
 
             var closed = _sampler.Close(code);
-            PreserveMeasuredZero(closed);
             foreach (var aggregate in closed) EnqueueSummary(aggregate);
             _ended = true; // Keep final status readable, but never reuse this segment.
             return closed;
@@ -437,31 +440,25 @@ namespace ThreeSM.EnduranceConnector
                     }
                 }
                 if (current == null) continue;
-                if (current.LapNumber == visit.ExitLap) NoteExit(current, visit);
-                else if (Touches(current.LapNumber, visit))
+                if (!visit.ExplicitExit)
                 {
-                    current.NotePitVisit(visit.PitVisitId, null);
-                    if (visit.ExitLap == current.LapNumber + 1) _pendingExit = visit;
+                    // Closing a segment is not another departure on this lap.
+                    if (Touches(current.LapNumber, visit)) current.NotePitVisit(visit.PitVisitId, null);
+                    continue;
+                }
+                var target = visit.PendingLapEvidence == null ? visit.ExitLap : visit.ExitLap + 1;
+                if (current.LapNumber == target)
+                    current.NotePitExit(visit.PitVisitId, visit.Result.FuelAddedLitresObserved);
+                else
+                {
+                    if (Touches(current.LapNumber, visit)) current.NotePitVisit(visit.PitVisitId, null);
+                    if (target == current.LapNumber + 1)
+                    {
+                        _pendingExit = visit;
+                        _pendingExitLap = target;
+                    }
                 }
             }
-        }
-
-        private void NoteExit(LapAccumulator lap, PitVisit visit)
-        {
-            var fuel = visit.Result.FuelAddedLitresObserved;
-            lap.NotePitVisit(visit.PitVisitId, fuel);
-            // The accumulator sums positive increments only. Preserve measured zero
-            // separately until this exact lap closes, without overwriting a positive sum.
-            if (fuel == 0) _zeroVisitId = visit.PitVisitId;
-        }
-
-        private void PreserveMeasuredZero(IList<LapAggregate> closed)
-        {
-            if (_zeroVisitId == null || closed.Count == 0) return;
-            foreach (var lap in closed)
-                if (lap.PitVisitIds != null && Array.IndexOf(lap.PitVisitIds, _zeroVisitId) >= 0)
-                    lap.FuelAddedLitresObserved = lap.FuelAddedLitresObserved ?? 0;
-            _zeroVisitId = null;
         }
 
         private static bool Touches(int lapNumber, PitVisit visit)

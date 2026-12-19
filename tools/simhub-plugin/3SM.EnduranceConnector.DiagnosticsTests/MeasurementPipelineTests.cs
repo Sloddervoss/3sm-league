@@ -180,6 +180,94 @@ internal static class MeasurementPipelineTests
         FuelWire("interrupt", 45, null, interrupt: true);
         FuelWire("thin", 45, 5, thin: true);
 
+        MeasurementLapSummaryDto[] Replay(string mode)
+        {
+            var meter = Pipeline(out var box, "sim-sub11-s3");
+            bool two = mode.StartsWith("two");
+            bool delayed = mode.StartsWith("delay");
+            for (int i = 0; i < 100; i++)
+            {
+                double seconds = i * .05;
+                var s = new TelemetrySample {
+                    ObservedAtUtc = T0.AddSeconds(mode == "thinEntry" && i == 20 ? .97 : seconds),
+                    ObservedSessionId = "sim-sub11-s3", SdkTick = i, SessionTimeSeconds = 100 + seconds,
+                    LapNumber = two || i < (mode == "thinEntry" ? 20 : delayed ? 41 : 40) ? 5 : 6,
+                    OnPitRoad = i >= 20 && i < 40 || two && i >= 60 && (i < 80 || mode == "twoOpen"),
+                    FuelLitres = i < 40 || mode == "twoUnknown" ? 40 : i >= 80 ? 48 : 45,
+                    ResetOrTow = false, CurrentDriverId = "a"
+                };
+                if (delayed && mode != "delay")
+                {
+                    s.ResetSourceLap = i < 40 ? 5 : 6;
+                    s.ResetSourceTime = mode == "delayStale" && i == 40 ? 50 : s.SessionTimeSeconds;
+                    if (mode == "delayLate" && i == 41) s.LapNumber = 5;
+                    if (mode == "delaySwap" && i >= 41) s.CurrentDriverId = "b";
+                }
+                if (i == 80 && (mode == "twoUnknown" || mode == "twoPartial") || i == 40 && mode == "twoFirstUnknown") s.FuelLitres = null;
+                if (mode == "gap" && i == 30 || mode == "missingInside" && i == 39 || mode == "missingOutside" && i == 19) s.SessionTimeSeconds = null;
+                if (mode == "gap" && i > 30 || mode == "gapEntry" && i >= 20) s.SessionTimeSeconds += 20;
+                if (mode == "clockExit" && i == 40 || mode == "clockEntry" && i == 20) s.SessionTimeSeconds = 100 + (i - 1) * .05;
+                meter.Observe(s);
+            }
+            meter.End("test");
+            return box.Due(T0.AddSeconds(20), 20, 5).Laps.Select(Summary).OrderBy(x => x.LapNumber).ToArray();
+        }
+        foreach (var mode in new[] { "gap", "gapEntry", "clockEntry", "clockExit", "missingInside", "missingOutside" })
+        {
+            var pair = Replay(mode);
+            Check("PM-" + mode, pair.Length == 2 && pair.All(x => x.PitLap == true && x.FuelAddedLitresObserved == null),
+                "geen peilverschil over onbewezen klokflanken");
+        }
+        foreach (var mode in new[] { "twoUnknown", "twoPartial", "twoFirstUnknown", "twoPlus" })
+        {
+            var row = Replay(mode).Single();
+            Check("PM-" + mode, row.PitVisitIds?.Distinct().Count() == 2 && row.FuelAddedLitresObserved == (mode == "twoPlus" ? 8 : (double?)null),
+                "twee vertrekken: volledig totaal of onbekend");
+        }
+        var openTail = Replay("twoOpen").Single();
+        Check("PM-twoOpen", openTail.PitVisitIds?.Length == 2 && openTail.FuelAddedLitresObserved == 5,
+            "sessie-einde is geen tweede vertrek");
+        var thinRows = Replay("thinEntry");
+        Check("PM-thinEntry", thinRows.Length == 2 && thinRows[0].PitLap != true && thinRows[0].PitVisitIds == null
+            && thinRows[1].PitVisitIds?.Length == 1 && thinRows[1].FuelAddedLitresObserved == 5, "geen bezoek op vorige ronde");
+        foreach (var mode in new[] { "delay", "delaySdk", "delayStale", "delayLate", "delaySwap" })
+        {
+            var pair = Replay(mode);
+            bool sdk = mode == "delaySdk";
+            Check("PM-" + mode, pair.Length == 2 && pair[0].PitLap == true && (pair[1].PitLap == true) == sdk
+                && pair[0].FuelAddedLitresObserved == (mode == "delay" ? 5 : (double?)null)
+                && pair[1].FuelAddedLitresObserved == (sdk ? 5 : (double?)null), "correctie alleen met verse SDK-stap én tellerbevestiging");
+        }
+
+        // A complete, measured crossing followed by a pit entry 20 ms later.
+        var lineRows = new List<LapAggregate>();
+        var lineMeter = new MeasurementPipeline(LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json")),
+            new MeasurementIdFactory(), new SamplerOptions { ObservationCaptureEnabled = true },
+            lap => { lineRows.Add(lap); return true; });
+        var pairing = new ObservationPairingBinding("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "11111111-2222-4333-8444-555555555555", 7, true);
+        for (int ms = 9900; ms <= 21000; ms += ms == 20000 ? 20 : 50)
+        {
+            bool pit = ms > 20000 && ms < 20500;
+            var sample = new TelemetrySample {
+                ObservedAtUtc = T0.AddMilliseconds(ms), SdkTick = ms, SessionTimeSeconds = ms / 1000d,
+                LapNumber = 1 + ms / 10000, CurrentDriverId = "a", CurrentDriverName = "Driver",
+                ObservationSchemaVersion = 2, ObservationPairingBinding = pairing, LineV1Enabled = true,
+                ObservationLapContext = new ObservationLapContext("car", 4, "Track", "GP", 42, 3),
+                ObservedSessionId = "sim-sub11-s3", OnPitRoad = pit, InPitStall = false,
+                FuelLitres = 60 - ms * .0003, AirTempC = 20, TrackTempC = 30, LatAccelG = 1, LongAccelG = 0
+            };
+            IrSdkImage.PopulateResetEvidence(sample, LineMeasurementTests.Image(ms, sample.LapNumber.Value, pit ? "pit" : ""));
+            if (!pit) sample.Line = new LineSignals { SessionType = "Race", Distance = ms % 10000 / 10000d,
+                Flags = 4, Traffic = false, Fuel = sample.FuelLitres };
+            lineMeter.Observe(sample);
+        }
+        lineMeter.End("test");
+        var clean = lineRows.Single(x => x.LapNumber == 2);
+        var passage = clean.ObservationResult?.Observation?.LineV1;
+        Check("PM-line", clean.PitLap != true && clean.PitVisitIds == null && passage?.StartMs == 10000
+            && passage.EndMs == 20000 && passage.StartMl == 57000 && passage.EndMl == 54000
+            && lineRows.Single(x => x.LapNumber == 3).PitLap == true, "voltooide lineV1 blijft intact vóór uitgedunde inrit");
+
         // -------------------------------------------------- sessiewissel zonder restart
         pipeline = Pipeline(out var switchOutbox);
         for (var index = 0; index < 40; index++) Emit(pipeline, index * 0.05, 3, 40, false, wearFl: 95, setsUsed: 1);
