@@ -1223,6 +1223,7 @@ internal static class MeasurementObservationSendTests
         }
 
         // OS22 — restart keeps the exact frozen row after a failed attempt.
+        foreach (var status in new[] { 503, 403 })
         {
             var dir = NewDirectory();
             var store = Store(dir);
@@ -1231,7 +1232,8 @@ internal static class MeasurementObservationSendTests
             var frozen = Capture(store, obs);
             var handler = new CapturingHandler
             {
-                Respond = delegate { return Task.FromResult(JsonResponse(503, string.Empty)); }
+                Respond = delegate { return Task.FromResult(JsonResponse(status,
+                    "{\"error\":\"connector_update_required\",\"accepted\":true}")); }
             };
             var coordinator = Coordinator(store, outbox, handler, null);
             var failed = Send(coordinator);
@@ -1249,8 +1251,9 @@ internal static class MeasurementObservationSendTests
             };
             var retryCoordinator = Coordinator(restarted, outbox, retryHandler, null);
             var retry = Send(retryCoordinator, now: T0.AddMinutes(4));
-            Check("OS22 na HTTP503 en restart blijven UID/revisie/RowJson exact; retry levert één keer",
+            Check("OS22 na HTTP" + status + " en restart blijven UID/revisie/RowJson exact; retry levert één keer",
                 failed.Status == ObservationSendStatus.Deferred && entryOk
+                && failed.HttpStatus == status && failed.UpdateRequired == (status == 403)
                 && retry.Status == ObservationSendStatus.Delivered
                 && restarted.EntryCount == 0 && restarted.DeliveredTotal == 1,
                 "failed=" + failed.Status + " entryOk=" + entryOk

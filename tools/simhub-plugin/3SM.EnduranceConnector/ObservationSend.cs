@@ -226,6 +226,7 @@ namespace ThreeSM.EnduranceConnector
         public int HttpStatus { get; private set; }
         public string Body { get; private set; }
         public bool BodyTruncated { get; private set; }
+        internal bool UpdateRequired { get; set; }
         public string Diagnostic { get; private set; }
 
         internal static ObservationTransportResponse Response(int status, string body)
@@ -303,7 +304,11 @@ namespace ThreeSM.EnduranceConnector
                 {
                     var status = (int)response.StatusCode;
                     if (!response.IsSuccessStatusCode)
-                        return ObservationTransportResponse.Response(status, null);
+                    {
+                        var rejected = ObservationTransportResponse.Response(status, null);
+                        rejected.UpdateRequired = await RequiresUpdateAsync(response, cancellationToken).ConfigureAwait(false);
+                        return rejected;
+                    }
 
                     var body = await ReadBoundedAsync(response.Content, _maxResponseBytes,
                         cancellationToken).ConfigureAwait(false);
@@ -311,6 +316,24 @@ namespace ThreeSM.EnduranceConnector
                     return ObservationTransportResponse.Response(status, body);
                 }
             }
+        }
+
+        // Never feed an error body to either ACK parser or retain it in a diagnostic.
+        internal static async Task<bool> RequiresUpdateAsync(HttpResponseMessage response, CancellationToken token)
+        {
+            if ((int)response.StatusCode != 403) return false;
+            try
+            {
+                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    timeout.CancelAfter(2000);
+                    var body = await ReadBoundedAsync(response.Content, 4096, timeout.Token).ConfigureAwait(false);
+                    object error;
+                    return body != null && MeasurementJson.DeserializeDictionary(body).TryGetValue("error", out error)
+                        && string.Equals(error as string, "connector_update_required", StringComparison.Ordinal);
+                }
+            }
+            catch (Exception) when (!token.IsCancellationRequested) { return false; }
         }
 
         private static async Task<string> ReadBoundedAsync(HttpContent content, int maximum,
@@ -680,6 +703,7 @@ namespace ThreeSM.EnduranceConnector
         // Explicit local pre-transport proof; Posted=false alone never authorizes fallback.
         public bool SafeToBypass { get; internal set; }
         public int HttpStatus { get; internal set; }
+        internal bool UpdateRequired { get; set; }
         public int BodyBytes { get; internal set; }
         public ObservationPairingBinding Binding { get; internal set; }
         public ObservationOfferedBatch Offered { get; internal set; }
@@ -1449,6 +1473,7 @@ namespace ThreeSM.EnduranceConnector
                     attemptId, "http_" + response.HttpStatus.ToString(CultureInfo.InvariantCulture));
                 http.Posted = true;
                 http.HttpStatus = response.HttpStatus;
+                http.UpdateRequired = response.UpdateRequired;
                 http.Offered = envelope.Batch;
                 http.Binding = envelope.Binding;
                 http.BodyBytes = envelope.BodyBytes;

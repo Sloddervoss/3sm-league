@@ -81,7 +81,7 @@ namespace ThreeSM.EnduranceConnector
         private int _updateCheckBusy;
         private int _updateInstallBusy;
         private int _updateStageBusy;
-        private long _lastGameSeenUtcTicks;
+        private readonly AutoUpdateIdleGate _idle = new AutoUpdateIdleGate(TimeSpan.FromMinutes(30));
         private long _lastAutoApplyCheckUnixMs;
         private long _autoApplyBlockedUntilUtcTicks;
         private string _deviceToken = string.Empty;
@@ -92,7 +92,7 @@ namespace ThreeSM.EnduranceConnector
         private string _updateStatus = "Updatecontrole nog niet gestart.";
         private bool _updateAvailable;
         private UpdaterStateStore _updaterStateStore;
-        private UpdaterState _updaterState;
+        private volatile UpdaterState _updaterState;
         private readonly object _diagnosticsGate = new object();
         private DiagnosticsClient _diagnostics;
         private OverlayPropertyPublisher _overlayPublisher;
@@ -138,9 +138,11 @@ namespace ThreeSM.EnduranceConnector
         public string InstalledVersion { get { return LocalVersion.ToString(); } }
         // De geladen assemblyversie: het ijkpunt voor de updatevergelijking.
         private Version LocalVersion { get { return GetType().Assembly.GetName().Version; } }
-        public string Status { get { return _status; } private set { SetStatus(value); } }
+        public string Status { get { return UpdateRequired ? "Update verplicht · telemetrie gepauzeerd" : _status; } private set { SetStatus(value); } }
         public string LastTelemetrySummary { get { return _lastTelemetrySummary; } }
-        public string UpdateStatus { get { return _updateStatus; } }
+        public bool UpdateRequired { get { return _rejections.UpdateRequired; } }
+        public string UpdateStatus { get { return UpdateRequired && _updateStatus != null && _updateStatus.StartsWith("Actueel", StringComparison.Ordinal)
+            ? "Nog geen nieuwere versie aangeboden. Controleer later opnieuw." : _updateStatus; } }
         public bool UpdateAvailable { get { return _updateAvailable; } }
         public bool IsPaired { get { lock (_settingsGate) return !string.IsNullOrWhiteSpace(_deviceToken) && !string.IsNullOrWhiteSpace(Settings.DeviceId) && !string.IsNullOrWhiteSpace(Settings.BoundOwnerUserId); } }
         public event PropertyChangedEventHandler PropertyChanged;
@@ -230,7 +232,7 @@ namespace ThreeSM.EnduranceConnector
                     try
                     {
                         await Task.Delay(TimeSpan.FromSeconds(15), _shutdown.Token).ConfigureAwait(false);
-                        TryAutoApplyUpdate(false, true);
+                        TryAutoApplyUpdate(!CanAutoRestart(), true);
                     }
                     catch (OperationCanceledException) { }
                     catch (Exception ex) { try { SimHub.Logging.Current.Warn("3SM Endurance: auto-update bij starten mislukt: " + ex.Message); } catch { } }
@@ -300,7 +302,7 @@ namespace ThreeSM.EnduranceConnector
 
                 string launchMessage;
                 Exception launchFailure;
-                if (!LaunchUpdaterAndExit(remoteVersion, stagedDll, out launchMessage, out launchFailure))
+                if (!LaunchUpdaterAndExit(remoteVersion, stagedDll, out launchMessage, out launchFailure, automatic: false))
                 {
                     // Originele fout opnieuw gooien: de catch-blokken hieronder regelen de
                     // UAC-annulering en de annulering bij afsluiten exact zoals voorheen.
@@ -336,16 +338,26 @@ namespace ThreeSM.EnduranceConnector
         // de DLL vervangen kan worden. Herbruikt door de handmatige én de automatische route.
         // Bij een mislukking geeft failure de originele fout terug, zodat de handmatige route
         // zijn bestaande UAC- en annuleringsafhandeling houdt.
-        private bool LaunchUpdaterAndExit(Version remoteVersion, string stagedDll, out string message, out Exception failure)
+        private bool LaunchUpdaterAndExit(Version remoteVersion, string stagedDll, out string message, out Exception failure, bool automatic = true)
         {
             message = null;
             failure = null;
-            string expectedHash, expectedSignature; long expectedLength;
+            string expectedHash; long expectedLength;
             lock (_settingsGate)
             {
                 expectedHash = NormalizeSha256(Settings.LastKnownRemoteSha256);
                 expectedLength = Settings.LastKnownRemoteByteLength;
-                expectedSignature = Settings.LastKnownRemoteSignature;
+                // STAGED can come from an earlier process. Never trust a journal path
+                // or cached metadata as proof of a verified newer release.
+                var manifest = new VersionResponse {
+                    Version = Settings.LastKnownRemoteVersion, DllUrl = Settings.LastKnownRemoteDllUrl,
+                    Sha256 = expectedHash, ByteLength = expectedLength,
+                    FileName = Settings.LastKnownRemoteFileName, Signature = Settings.LastKnownRemoteSignature
+                };
+                if (!UpdateVersionPolicy.IsNewer(remoteVersion, LocalVersion)
+                    || !string.Equals(stagedDll, StagedDllFor(remoteVersion), StringComparison.OrdinalIgnoreCase)
+                    || !ValidateReleaseManifest(manifest, remoteVersion))
+                { message = "De opgeslagen update kon niet worden geverifieerd."; return false; }
             }
             try
             {
@@ -381,6 +393,8 @@ namespace ThreeSM.EnduranceConnector
                 using (var updaterLock = new FileStream(updaterExe, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (var readyEvent = new System.Threading.EventWaitHandle(false, EventResetMode.ManualReset, readyEventName))
                 {
+                    if (automatic && !CanAutoRestart())
+                    { message = "Automatische update uitgesteld tot na de sessie."; return false; }
                     var updaterProcess = Process.Start(new ProcessStartInfo
                     {
                         FileName = updaterExe,
@@ -408,6 +422,13 @@ namespace ThreeSM.EnduranceConnector
                         {
                             _ = dispatcher.BeginInvoke(new Action(() =>
                             {
+                                // A game may have started during UAC, the ready handshake
+                                // or while this callback was queued. Never force shutdown.
+                                if (automatic && !CanAutoRestart())
+                                {
+                                    SetUpdateStatus("Update uitgesteld · rond eerst je sessie af.");
+                                    return;
+                                }
                                 var window = application.MainWindow;
                                 if (window != null) window.Close();
                             }));
@@ -476,6 +497,8 @@ namespace ThreeSM.EnduranceConnector
 
             var downloadCap = expectedLength > 0 && expectedLength <= int.MaxValue ? (int)expectedLength : 5 * 1024 * 1024;
             await DownloadUpdateAsync(downloadUri, file, downloadCap, _shutdown.Token).ConfigureAwait(false);
+            if (new FileInfo(file).Length != expectedLength)
+                throw new InvalidDataException("De gedownloade DLL heeft niet de aangekondigde grootte.");
             if (!FixedTimeEquals(ComputeSha256(file), expectedHash))
                 throw new InvalidDataException("SHA-256-controle van de update is mislukt.");
 
@@ -537,6 +560,11 @@ namespace ThreeSM.EnduranceConnector
             }
         }
 
+        private bool CanAutoRestart()
+        {
+            return Volatile.Read(ref _ending) == 0 && AutoUpdateOn() && _idle.CanRestart(_sendClock.ElapsedMilliseconds);
+        }
+
         // Veilig moment: nooit tijdens een game; bij starten pas na het herstart-budget
         // (24 uur), bij idle pas na 30 minuten zonder game. Maximaal één herstart per 24 uur.
         private void TryAutoApplyUpdate(bool gameIsAround, bool launchMoment)
@@ -555,11 +583,7 @@ namespace ThreeSM.EnduranceConnector
                 lock (_settingsGate) lastTicks = Settings.LastAutoUpdateRestartUtcTicks;
                 if (lastTicks > 0 && now - new DateTime(lastTicks, DateTimeKind.Utc) < TimeSpan.FromHours(24)) return;
 
-                if (!launchMoment)
-                {
-                    var lastSeen = Interlocked.Read(ref _lastGameSeenUtcTicks);
-                    if (lastSeen > 0 && now - new DateTime(lastSeen, DateTimeKind.Utc) < TimeSpan.FromMinutes(30)) return;
-                }
+                if (!CanAutoRestart()) return;
 
                 Version remote;
                 if (!TryGetPendingRemoteVersion(out remote)) return;
@@ -577,8 +601,8 @@ namespace ThreeSM.EnduranceConnector
                     if (LaunchUpdaterAndExit(remote, staged, out message, out failure))
                     {
                         lock (_settingsGate) { Settings.LastAutoUpdateRestartUtcTicks = now.Ticks; this.SaveCommonSettings("ConnectorSettings", Settings); }
-                        SetUpdateStatus("Auto-update " + remote + " wordt geïnstalleerd · SimHub start opnieuw.");
-                        SimHub.Logging.Current.Info("3SM Endurance: auto-update " + remote + " toegepast (" + (launchMoment ? "bij starten" : "bij idle") + ").");
+                        SetUpdateStatus("Auto-update " + remote + " aangevraagd · wacht op een veilige herstart.");
+                        SimHub.Logging.Current.Info("3SM Endurance: auto-update " + remote + " aangevraagd (" + (launchMoment ? "bij starten" : "bij idle") + ").");
                     }
                     else
                     {
@@ -612,7 +636,11 @@ namespace ThreeSM.EnduranceConnector
                 lock (_settingsGate) lastCheck = Settings.LastVersionCheckUtc;
                 if (!force && lastCheck.HasValue && DateTime.UtcNow - lastCheck.Value < TimeSpan.FromHours(autoUpdateOn ? 6 : 24)) return;
                 if (force) SetUpdateStatus("Controleren op updates…");
-                SetUpdaterState(new UpdaterState { state = "CHECKING" });
+                // Keep a verified staged download available through an offline
+                // manifest check. A failed GET must not destroy the startup path.
+                var staged = _updaterState;
+                if (staged == null || staged.state != "STAGED")
+                    SetUpdaterState(new UpdaterState { state = "CHECKING" });
 
                 var localVersion = LocalVersion;
                 // TEST/canary builds append their release channel so the version check selects
@@ -702,6 +730,7 @@ namespace ThreeSM.EnduranceConnector
             try
             {
                 if (Volatile.Read(ref _ending) != 0) return;
+                _idle.Observe(data.GameRunning || data.GameInMenu || data.GameReplay, _sendClock.ElapsedMilliseconds);
                 var isIRacing = string.Equals(data.GameName, "IRacing", StringComparison.OrdinalIgnoreCase);
                 var running = isIRacing && data.GameRunning;
                 var isInCar = running && data.NewData != null && !data.NewData.Spectating && !data.GameInMenu && !data.GameReplay;
@@ -740,13 +769,20 @@ namespace ThreeSM.EnduranceConnector
                 PublishOverlay(running, isInCar);
                 // Auto-update op een veilig moment: nooit tijdens een game en bij idle
                 // pas na 30 minuten zonder game (verder max. één herstart per 24 uur).
-                if (running || data.GameRunning || data.GameInMenu)
-                    Interlocked.Exchange(ref _lastGameSeenUtcTicks, DateTime.UtcNow.Ticks);
+                var pendingUpdate = _updaterState;
+                if (UpdateRequired && (pendingUpdate == null || pendingUpdate.state != "STAGED")
+                    && Volatile.Read(ref _updateCheckBusy) == 0
+                    && Volatile.Read(ref _updateInstallBusy) == 0 && Volatile.Read(ref _updateStageBusy) == 0
+                    && _rejections.TakeUpdateCheck(_sendClock.ElapsedMilliseconds))
+                    _ = Task.Run(async () => await CheckForUpdateAsync(_shutdown.Token, true).ConfigureAwait(false));
                 var nowUnixMs = DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond;
                 if (nowUnixMs - Interlocked.Read(ref _lastAutoApplyCheckUnixMs) >= 60000)
                 {
                     Interlocked.Exchange(ref _lastAutoApplyCheckUnixMs, nowUnixMs);
-                    TryAutoApplyUpdate(running || data.GameInMenu, false);
+                    // UAC and the ready handshake may block. Keep game ticks flowing
+                    // so the dispatcher sees a session that starts in the meantime.
+                    if (CanAutoRestart())
+                        _ = Task.Run(() => TryAutoApplyUpdate(!CanAutoRestart(), false));
                     // Houd de versie fris tijdens langere sessies (de check zelf is
                     // afgeknepen op 6 uur wanneer auto-update aanstaat).
                     bool centralRelay;
@@ -1346,6 +1382,7 @@ namespace ThreeSM.EnduranceConnector
                     }
                 }
                 _sessionId = "simhub-" + Guid.NewGuid().ToString("N");
+                ResetUpdateWarning();
                 Interlocked.Exchange(ref _sequence, -1);
                 _tyreTracker.Reset();
                 // Nieuw device = nieuw team: het oude plan en de oude cache zijn ongeldig.
@@ -1432,6 +1469,7 @@ namespace ThreeSM.EnduranceConnector
                     return false;
                 }
             }
+            ResetUpdateWarning();
             ApplyDiagnosticsSettings();
             // Token is nu leeg: stop het pollen en wis het plan van dit device, anders
             // blijft het dashboard de oude stint tonen.
@@ -2433,6 +2471,24 @@ namespace ThreeSM.EnduranceConnector
             return number;
         }
 
+        private void ResetUpdateWarning()
+        {
+            _rejections.ResetPairing();
+            NotifyUpdateWarning();
+        }
+
+        private void NotifyUpdateWarning()
+        {
+            // UI listeners must not interrupt ACK processing or pairing commits.
+            try
+            {
+                OnPropertyChanged("UpdateRequired");
+                OnPropertyChanged("UpdateStatus");
+                OnPropertyChanged("Status");
+            }
+            catch (Exception) { }
+        }
+
         private async Task SendV3Async(TelemetryEnvelopeV3 envelope, Uri endpoint, string token,
             ObservationProducerIdentity identity, CancellationToken cancellationToken)
         {
@@ -2456,7 +2512,9 @@ namespace ThreeSM.EnduranceConnector
                     () => SendLegacyV3Async(envelope, endpoint, token, identity, cancellationToken), cancellationToken).ConfigureAwait(false);
                 if (result != null)
                 {
-                    _rejections.Record(envelope.TransportSessionId, result.HttpStatus, _sendClock.ElapsedMilliseconds);
+                    var wasRequired = UpdateRequired;
+                    _rejections.Record(envelope.TransportSessionId, result.HttpStatus, _sendClock.ElapsedMilliseconds, result.UpdateRequired);
+                    if (wasRequired != UpdateRequired) NotifyUpdateWarning();
                     DiagnosticsClient diagnostics;
                     lock (_diagnosticsGate) diagnostics = _diagnostics;
                     if (diagnostics != null)
@@ -2504,7 +2562,10 @@ namespace ThreeSM.EnduranceConnector
                         MaxPayloadBytes, attemptUtc, cancellationToken, out measurementPlan);
                     using (var response = await pending.ConfigureAwait(false))
                     {
-                        _rejections.Record(envelope.TransportSessionId, (int)response.StatusCode, _sendClock.ElapsedMilliseconds);
+                        var required = await HttpObservationSendTransport.RequiresUpdateAsync(response, cancellationToken).ConfigureAwait(false);
+                        var wasRequired = UpdateRequired;
+                        _rejections.Record(envelope.TransportSessionId, (int)response.StatusCode, _sendClock.ElapsedMilliseconds, required);
+                        if (wasRequired != UpdateRequired) NotifyUpdateWarning();
                         if (diagnosticsAtAttempt != null) diagnosticsAtAttempt.RecordIngestResult(attemptUtc, (int)response.StatusCode, response.IsSuccessStatusCode);
                         ingestResultRecorded = true;
                         if (!response.IsSuccessStatusCode) throw new HttpRequestException("relay HTTP " + (int)response.StatusCode);
