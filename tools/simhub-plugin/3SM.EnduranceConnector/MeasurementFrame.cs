@@ -122,7 +122,16 @@ namespace ThreeSM.EnduranceConnector
         public const int MaxEventsPerFrame = 20;
         public const int MaxLapsPerFrame = 3;
         public const int MaxMeasurementBatchBytes = 16384;
-        public const int MaxFrameBodyBytes = 24576;
+        public const int MaxFrameBodyBytes = 23999;
+
+        internal static int RowBudget(string capabilities, int coreBytes, MeasurementLimits limits)
+        {
+            var wrapper = MeasurementJson.Bytes(MeasurementJson.Batch(null, null));
+            var body = Math.Min(limits.MaxFrameBodyBytes, MaxFrameBodyBytes);
+            var batch = Math.Min(limits.MaxMeasurementBatchBytes, MaxMeasurementBatchBytes);
+            // Replace the wrapper braces by a separator and reserve one byte of margin.
+            return Math.Min(batch - wrapper, body - coreBytes - MeasurementJson.Bytes(BuildHead(capabilities)) - 1 - wrapper);
+        }
 
         public static MeasurementBatchPlan Plan(OutboxBatch due, string coreCapabilitiesJson, int coreBodyBytes,
             MeasurementLimits limits)
@@ -130,17 +139,15 @@ namespace ThreeSM.EnduranceConnector
             if (limits == null) limits = MeasurementLimits.Default();
             var plan = new MeasurementBatchPlan();
             if (due == null) return plan;
-
-            var maxBody = Math.Min(limits.MaxFrameBodyBytes, MaxFrameBodyBytes);
-            var maxBatch = Math.Min(limits.MaxMeasurementBatchBytes, MaxMeasurementBatchBytes);
+            var budget = RowBudget(coreCapabilitiesJson, coreBodyBytes, limits);
+            IList<ObservationLedgerEntry> none = null;
+            if (due.Schedule != null && !due.Selected) due = due.Schedule.Select(due, ref none, budget, 0);
+            plan.Batch.Schedule = due.Schedule;
 
             // De vaste leden (schemaRevision + capabilities) kosten altijd ruimte, ook
             // zonder metingen. Ze horen bij het frame, niet bij de batch.
             var head = BuildHead(coreCapabilitiesJson);
-            // Vaste leden met lege reeksen: die ruimte is altijd bezet, ook zonder rijen.
-            var fixedMembers = head + ",\"measurementEvents\":[],\"lapSummaries\":[]";
-            var available = maxBody - coreBodyBytes - fixedMembers.Length - 2; // 2: komma en marge
-            if (available <= 2)
+            if (budget <= 2)
             {
                 plan.Reason = "frame_budget_exhausted";
                 plan.DeferredEvents = due.Events.Count;
@@ -152,12 +159,14 @@ namespace ThreeSM.EnduranceConnector
 
             var events = new List<string>();
             var laps = new List<string>();
-            var budget = Math.Min(available, maxBatch);
             var used = 0;
             var added = 0;
 
-            AddSeries(due.Laps, limits.MaxLapsPerFrame, laps, ref used, ref added, budget, plan.Batch.Laps);
-            AddSeries(due.Events, limits.MaxEventsPerFrame, events, ref used, ref added, budget, plan.Batch.Events);
+            var eventsFirst = due.Schedule?.Turn == 1;
+            var eventLimit = Math.Min(MaxEventsPerFrame, limits.MaxEventsPerFrame);
+            if (eventsFirst) AddSeries(due.Events, eventLimit, events, ref used, ref added, budget, plan.Batch.Events);
+            AddSeries(due.Laps, Math.Min(MaxLapsPerFrame, limits.MaxLapsPerFrame), laps, ref used, ref added, budget, plan.Batch.Laps);
+            if (!eventsFirst) AddSeries(due.Events, eventLimit, events, ref used, ref added, budget, plan.Batch.Events);
 
             plan.DeferredLaps = due.Laps.Count - laps.Count;
             plan.DeferredEvents = due.Events.Count - events.Count;
@@ -182,7 +191,7 @@ namespace ThreeSM.EnduranceConnector
                 var row = entry.RowJson;
                 if (string.IsNullOrEmpty(row)) continue;
                 var cost = MeasurementJson.Bytes(row) + (rows.Count == 0 ? 0 : 1);
-                if (used + cost > budget) return;
+                if (used + cost > budget) continue;
                 used += cost;
                 added += cost;
                 rows.Add(row);
@@ -308,7 +317,8 @@ namespace ThreeSM.EnduranceConnector
                 var body = buildCore();
                 if (sender != null)
                     body = sender.BuildBody(body, Encoding.UTF8.GetByteCount(body), attemptUtc, out plan) ?? body;
-                body = finalizeBody(body);
+                var finalized = finalizeBody(body);
+                if (Encoding.UTF8.GetByteCount(finalized) <= MeasurementFramePlanner.MaxFrameBodyBytes) body = finalized;
                 if (Encoding.UTF8.GetByteCount(body) > maxBytes) throw new InvalidOperationException("payload_too_large");
                 request.Content = new StringContent(body, Encoding.UTF8, "application/json");
                 var pending = permit.TryStart(() => http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken));

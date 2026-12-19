@@ -79,6 +79,7 @@ namespace ThreeSM.EnduranceConnector
     public sealed class AckSeriesReport
     {
         public int Received { get; set; }
+        internal bool OverBudget { get; set; }
         public List<AckId> Accepted { get; set; }
         public List<AckId> Duplicates { get; set; }
         public List<AckId> Superseded { get; set; }
@@ -112,6 +113,10 @@ namespace ThreeSM.EnduranceConnector
     /// <summary>Eén verzonden batch: de items in payloadvolgorde.</summary>
     public sealed class OutboxBatch
     {
+        internal SplitSchedule Schedule;
+        internal bool Selected;
+        internal bool MixedFeedback;
+        internal bool ObservationWaiting;
         public List<OutboxEntry> Events { get; set; }
         public List<OutboxEntry> Laps { get; set; }
 
@@ -169,6 +174,7 @@ namespace ThreeSM.EnduranceConnector
         [DataMember(Name = "events", Order = 7)] public OutboxEntryDto[] Events { get; set; }
         [DataMember(Name = "laps", Order = 8)] public OutboxEntryDto[] Laps { get; set; }
         [DataMember(Name = "captureBinding", Order = 9)] public string Binding { get; set; }
+        [DataMember(Name = "schedule", Order = 10, EmitDefaultValue = false)] public SplitSchedule Schedule { get; set; }
     }
 
     /// <summary>
@@ -190,6 +196,7 @@ namespace ThreeSM.EnduranceConnector
         private const int FileVersion = 2;
         // One binding per atomic snapshot. Never infer it from the login at Load.
         private string _storedBinding;
+        private SplitSchedule _schedule;
         private Func<string> _authority;
         private bool _loadBlocked;
         private byte[] _published;
@@ -235,6 +242,7 @@ namespace ThreeSM.EnduranceConnector
 
         private void RetireRows()
         {
+            _schedule = null;
             if (_events.Count + _laps.Count > 0) LastDropReason = "binding_changed";
             DroppedEvents += _events.Count;
             DroppedLaps += _laps.Count;
@@ -386,6 +394,7 @@ namespace ThreeSM.EnduranceConnector
             lock (_gate)
             {
                 if (!Current()) return batch;
+                batch.Schedule = _schedule;
                 Collect(_events, nowUtc, maxEvents, batch.Events, WearSharingEnabled != null && !WearSharingEnabled());
                 Collect(_laps, nowUtc, maxLaps, batch.Laps);
             }
@@ -417,6 +426,38 @@ namespace ThreeSM.EnduranceConnector
 
         // ------------------------------------------------------------------- ACK
 
+        // Mixed feedback must include observation rows even when no legacy row
+        // travelled. Commit the plan before either queue can consume its ACK.
+        internal void ScheduleMixed(MeasurementAckReport ack, ObservationPairingBinding binding,
+            IList<ObservationOfferedRow> observations, IEnumerable<ObservationLedgerEntry> ledger)
+        {
+            lock (_gate)
+            {
+                var key = BindingKey(binding);
+                if (_loadBlocked || key == null || ActiveBinding != key
+                    || !Offered(ack.Batch.Events, _events, OutboxSeries.Events)
+                    || !Offered(ack.Batch.Laps, _laps, OutboxSeries.Laps)) return;
+                if (ack.Batch.IsEmpty && _schedule == null && !ack.Laps.OverBudget) return;
+                var prior = new Checkpoint(this);
+                if (_storedBinding != key)
+                {
+                    RetireRows();
+                    _storedBinding = key;
+                }
+                ScheduleFeedback(ack, observations, ledger);
+                if (!SaveLocked()) prior.Restore();
+            }
+        }
+
+        private void ScheduleFeedback(MeasurementAckReport ack, IList<ObservationOfferedRow> observations,
+            IEnumerable<ObservationLedgerEntry> ledger)
+        {
+            // A late response may still confirm exact rows, but must never
+            // replace a newer partition or resurrect an already drained group.
+            if (ack.Batch.Schedule != _schedule) return;
+            _schedule = SplitSchedule.Advance(_schedule, ack, observations, _events.Concat(_laps), ledger);
+        }
+
         /// <summary>
         /// Verwerkt het antwoord van de server. Alleen een bevestiging per rij haalt een
         /// rij weg; een afgewezen reeks (<c>stored:false</c>) laat alles staan met de
@@ -439,6 +480,7 @@ namespace ThreeSM.EnduranceConnector
                     || !Offered(ack.Batch.Laps, _laps, OutboxSeries.Laps))
                     return new AckOutcome { BlockError = "stale_offer" };
                 var prior = new Checkpoint(this);
+                if (!ack.Batch.MixedFeedback) ScheduleFeedback(ack, null, null);
                 var eventsStored = ApplySeries(ack.Events, ack.Batch == null ? null : ack.Batch.Events,
                     _events, true, outcome, nowUtc);
                 var lapsStored = ApplySeries(ack.Laps, ack.Batch == null ? null : ack.Batch.Laps,
@@ -623,6 +665,7 @@ namespace ThreeSM.EnduranceConnector
             internal Checkpoint(MeasurementOutbox box)
             {
                 var binding = box._storedBinding;
+                var schedule = box._schedule;
                 var events = box._events.ToArray();
                 var laps = box._laps.ToArray();
                 var droppedEvents = box.DroppedEvents;
@@ -640,6 +683,7 @@ namespace ThreeSM.EnduranceConnector
                 }
                 Restore = () => {
                     box._storedBinding = binding;
+                    box._schedule = schedule;
                     box._events.Clear(); box._events.AddRange(events);
                     box._laps.Clear(); box._laps.AddRange(laps);
                     box.DroppedEvents = droppedEvents; box.DroppedLaps = droppedLaps;
@@ -665,6 +709,7 @@ namespace ThreeSM.EnduranceConnector
                 RejectedEvents = 0;
                 RejectedLaps = 0;
                 _storedBinding = null;
+                _schedule = null;
                 _published = null;
                 _loadBlocked = false;
                 LastPersistenceError = LastDropReason = null;
@@ -690,6 +735,8 @@ namespace ThreeSM.EnduranceConnector
                                 || file.Events == null || file.Laps == null || MeasurementJson.Serialize(file) != json)
                                 throw new InvalidDataException();
                             _storedBinding = file.Binding;
+                            // Scheduling hints can never be grounds to discard pending rows.
+                            _schedule = file.Schedule?.Valid() == true ? file.Schedule : null;
                             Restore(file.Events, _events, _limits.MaxEvents, true);
                             Restore(file.Laps, _laps, _limits.MaxLaps, false);
                         }
@@ -763,6 +810,7 @@ namespace ThreeSM.EnduranceConnector
                 {
                     Version = FileVersion,
                     Binding = _storedBinding,
+                    Schedule = _schedule,
                     DroppedEvents = DroppedEvents,
                     DroppedLaps = DroppedLaps,
                     RejectedEvents = RejectedEvents,
@@ -873,6 +921,9 @@ namespace ThreeSM.EnduranceConnector
                 report.Batch = new OutboxBatch
                 {
                     Events = batch.Events?.ConvertAll(item => item?.Freeze()),
+                    Schedule = batch.Schedule,
+                    MixedFeedback = batch.MixedFeedback,
+                    ObservationWaiting = batch.ObservationWaiting,
                     Laps = batch.Laps?.ConvertAll(item => item?.Freeze())
                 };
             if (string.IsNullOrWhiteSpace(json))
@@ -956,6 +1007,8 @@ namespace ThreeSM.EnduranceConnector
             if (source.TryGetValue("stored", out raw))
             {
                 target.Stored = true.Equals(raw) && target.BlockError == null;
+                target.OverBudget = false.Equals(raw) && target.BlockError == "payload_too_large"
+                    && target.Accepted.Count + target.Duplicates.Count + target.Superseded.Count == 0;
             }
             else
             {
