@@ -27,7 +27,7 @@ internal static class MeasurementPipelineTests
         return pipeline;
     }
 
-    private static void Emit(MeasurementPipeline pipeline, double seconds, int lap, double fuel, bool onPitRoad,
+    private static void Emit(MeasurementPipeline pipeline, double seconds, int lap, double? fuel, bool onPitRoad,
         int? flags = null, double? wearFl = null, double? wearFr = null, double? wearRl = null, double? wearRr = null,
         int? setsUsed = null, string sessionId = null, long? tick = null)
     {
@@ -154,6 +154,31 @@ internal static class MeasurementPipelineTests
         Check("L16", lapSix != null && lapSix.WearObservationIds != null
             && lapSix.WearObservationIds.Any(uid => wearEvent != null && wearEvent.Contains(uid)),
             "de ronde verwijst naar die wear-waarneming");
+
+        void FuelWire(string id, double? exit, double? expected, bool interrupt = false, bool thin = false)
+        {
+            var meter = Pipeline(out var box);
+            for (int i = 0; i < 40; i++)
+                Emit(meter, i * .05, 5, i < 30 ? 40 : 42, i >= 20, PitServiceFlags.FuelFill, wearFl: 90);
+            if (interrupt) meter.Observe(null);
+            Emit(meter, thin ? 1.97 : 2, 6, exit, false, PitServiceFlags.FuelFill, wearFl: 90, tick: 40);
+            for (int i = 41; i < 80; i++) Emit(meter, i * .05, 6, 70, false, wearFl: 90);
+            meter.End("test");
+            var rows = box.Due(T0.AddSeconds(20), 20, 5).Laps.Select(Summary).OrderBy(x => x.LapNumber).ToArray();
+            var json = new MeasurementSender(box, null, null, null).BuildBody("{}", 2, T0.AddSeconds(20), out var batch);
+            Check("PF-wire-" + id, rows.Length == 2 && rows[0].FuelAddedLitresObserved == null
+                && rows[1].FuelAddedLitresObserved == expected && rows[1].PitLap == true
+                && rows[0].PitVisitIds.Single() == rows[1].PitVisitIds.Single()
+                && json != null && batch.Batch.Laps.Count == 2 && !json.Contains("pit_service_completed")
+                && json.Split("\"fuelAddedLitresObserved\"").Length == (expected.HasValue ? 2 : 1),
+                "uitrit op finish: alleen netto op ronde 6, geen uitgevoerde service uit aanvraag");
+        }
+        FuelWire("missing", null, null);
+        FuelWire("negative", 39, null);
+        FuelWire("zero", 40, 0);
+        FuelWire("positive", 43.0015, 3.002);
+        FuelWire("interrupt", 45, null, interrupt: true);
+        FuelWire("thin", 45, 5, thin: true);
 
         // -------------------------------------------------- sessiewissel zonder restart
         pipeline = Pipeline(out var switchOutbox);
