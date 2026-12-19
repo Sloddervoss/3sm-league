@@ -63,7 +63,7 @@ namespace ThreeSM.EnduranceConnector
         private string _interruptedSession;
         private string _candidate;
         private DateTime _candidateSince;
-        private bool _skipPartialLap;
+        private string _partialLapSession;
         private int? _lap;
         private long? _tick;
         private double? _time;
@@ -112,8 +112,20 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         public void BeginSession(string observedSessionId)
         {
-            if (_segmentId != null && !_ended) End("session_changed");
-            ClearIdentity();
+            StartSegment(observedSessionId, null);
+        }
+
+        private void StartSegment(string observedSessionId, string partialLapSession)
+        {
+            if (_segmentId != null && !_ended) CloseSegment("session_changed");
+            if (partialLapSession == null) ClearIdentity();
+            else
+            {
+                // Trackers restart, but keep the original identity and last known
+                // lap/clock/context for vetoes only, even on an unindexed tick.
+                _interruptedSession = _candidate = null;
+                _partialLapSession = partialLapSession;
+            }
             _ended = false;
             _captureBinding = _outbox.ActiveBinding;
             _lastAnchorKind = null;
@@ -135,7 +147,7 @@ namespace ThreeSM.EnduranceConnector
             if (binding == null) return;
             if (!EnsureSession(sample)) return;
 
-            if (!_skipPartialLap) _sampler.Offer(sample);
+            if (_partialLapSession == null) _sampler.Offer(sample);
             var closed = _sampler.Drain();
 
             _pits.Update(sample);
@@ -180,6 +192,13 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         public IList<LapAggregate> End(string reason)
         {
+            var closed = CloseSegment(reason);
+            ClearIdentity();
+            return closed;
+        }
+
+        private IList<LapAggregate> CloseSegment(string reason)
+        {
             if (_captureBinding == null || _captureBinding != _outbox.ActiveBinding)
             {
                 DiscardSegment();
@@ -201,7 +220,6 @@ namespace ThreeSM.EnduranceConnector
             var closed = _sampler.Close(code);
             foreach (var aggregate in closed) EnqueueSummary(aggregate);
             _ended = true; // Keep final status readable, but never reuse this segment.
-            ClearIdentity();
             return closed;
         }
 
@@ -231,7 +249,7 @@ namespace ThreeSM.EnduranceConnector
             _carId = _trackConfig = null;
             _trackId = _sessionNumber = _sessionUniqueId = null;
             _lap = null;
-            _skipPartialLap = false;
+            _partialLapSession = null;
             _tick = null;
             _time = null;
             _utc = default(DateTime);
@@ -272,6 +290,12 @@ namespace ThreeSM.EnduranceConnector
             return suffix > 4 ? id.Substring(0, suffix) : id;
         }
 
+        private static bool FallbackChanged(string previous, string current)
+        {
+            return Changed(FallbackKey(previous, "sim-event"), FallbackKey(current, "sim-event"))
+                || Changed(FallbackKey(previous, "sim-uid"), FallbackKey(current, "sim-uid"));
+        }
+
         private bool Conflict(TelemetrySample sample)
         {
             var c = sample.ObservationLapContext;
@@ -295,15 +319,19 @@ namespace ThreeSM.EnduranceConnector
             bool missing = observed != session && MissingPart(session, observed);
             // Normal intra-lap driver/context changes belong to the accumulator;
             // only use them as a veto when handling an identity interruption.
-            bool conflict = (missing || _interruptedSession != null) && Conflict(sample);
+            bool conflict = (missing || _interruptedSession != null || _partialLapSession != null) && Conflict(sample);
             bool repeatedFallback = missing && _interruptedSession != null && observed == _candidate
                 && StrongSession(observed);
             if (missing && _interruptedSession != null && observed != _candidate)
             {
-                conflict |= Changed(FallbackKey(_candidate, "sim-event"), FallbackKey(observed, "sim-event"))
-                    || Changed(FallbackKey(_candidate, "sim-uid"), FallbackKey(observed, "sim-uid"));
+                conflict |= FallbackChanged(_candidate, observed);
             }
-            if (sample.LapNumber > _lap) _skipPartialLap = false;
+            if (sample.LapNumber > _lap) _partialLapSession = null;
+            // A stronger key returning after a sustained downgrade is not
+            // proof of a new run, even across a second interruption.
+            bool recovery = !conflict && _partialLapSession != null && observed != session
+                && (observed == _partialLapSession || MissingPart(_partialLapSession, observed))
+                && !FallbackChanged(session, observed);
             if (!_ended && _interruptedSession == null && missing && !conflict)
             {
                 // Discard the damaged lap, including its observation and tracker
@@ -333,13 +361,13 @@ namespace ThreeSM.EnduranceConnector
                     && (sample.ObservedAtUtc - _candidateSince).TotalSeconds < 1;
                 if (!waiting)
                 {
-                    BeginSession(observed);
-                    _skipPartialLap = !boundary && !conflict && (missing || observed == session);
+                    bool partial = !boundary && !conflict && (missing || observed == session || recovery);
+                    StartSegment(observed, partial ? (_partialLapSession ?? session) : null);
                 }
             }
             else if (_segmentId == null || _ended || observed != _observedSessionId || conflict)
             {
-                BeginSession(observed);
+                StartSegment(observed, recovery ? _partialLapSession : null);
             }
 
             _tick = sample.SdkTick ?? _tick;
