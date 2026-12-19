@@ -58,7 +58,7 @@ class EnduranceConnectorPlugin
                 new EnduranceConnectorPlugin().Post(mixed, edit);
         foreach (string mode in new[] { "restart", "stop-race", "off", "upgrade", "edit-off" })
             new EnduranceConnectorPlugin().Journal(mode);
-        foreach (var scenario in new[] { "lease-off", "lease-reset", "end-off", "end-before", "end-edit", "late", "io", "retry" })
+        foreach (var scenario in new[] { "lease-off", "lease-reset", "end-off", "end-before", "end-edit", "late", "io", "retry", "writer-retry" })
             new EnduranceConnectorPlugin().Revocation(scenario);
         return failures;
     }
@@ -120,7 +120,7 @@ class EnduranceConnectorPlugin
             seed.ObserveResponse(Key, Grant);
             if (!seed.Enqueue(Key, Body())) throw new Exception("seed");
         }
-        using var holder = scenario.StartsWith("end-") ? null : Open();
+        using var holder = scenario.StartsWith("end-") || scenario == "writer-retry" ? null : Open();
         holder?.UpdateAuthority(Key, true, Url, Token);
         holder?.ObserveResponse(Key, Grant);
         var late = new TaskCompletionSource<HttpResponseMessage>();
@@ -151,7 +151,7 @@ class EnduranceConnectorPlugin
                 Directory.Delete(path + ".revoke");
                 UpdateSettings(s => s.ObservationPreference = false);
             } else Check("durable before generation save", Settings.ObservationPairingGeneration == 1 && fencedBeforeSave);
-        } else if (scenario == "retry") {
+        } else if (scenario == "retry" || scenario == "writer-retry") {
             File.Delete(path + ".revoke");
             Directory.CreateDirectory(path + ".revoke");
             UpdateSettings(s => s.ObservationPreference = false);
@@ -160,6 +160,14 @@ class EnduranceConnectorPlugin
             Directory.Delete(path + ".revoke");
             UpdateSettings(s => s.ObservationPreference = true);
             Check("opt-in after durable retry", Settings.ObservationOptIn);
+            Check(scenario + " needs fresh grant", !current.Enqueue(Key, Body(Device)));
+            ObserveVisitResponse(BeginVisitRequest(id.Binding), 202, Grant);
+            if (holder == null) {
+                Check("writer resumes without restart", current.Enqueue(Key, Body(Device)));
+                relay.Respond(200, Ack(Device)); PumpVisits(); current.Work.Wait();
+                Check("only fresh visit delivered", current.Pending == 0 && relay.Bodies.Count == 1
+                    && Encoding.UTF8.GetString(relay.Bodies.Single()) == Body(Device));
+            } else Check("non-writer stays fenced", !current.Enqueue(Key, Body(Device)));
         } else {
             void Stop() { if (!Task.Run(End).Wait(3000)) throw new TimeoutException(); }
             UpdateSettings(s => {

@@ -26,7 +26,7 @@ namespace ThreeSM.EnduranceConnector
         private readonly Random jitter = new Random();
         private readonly string file;
         private FileStream lease;
-        private bool disposed, fault;
+        private bool disposed, fault, retryPurge;
         private Uri endpoint;
         private string binding, scope, token, epoch;
         private int version;
@@ -391,7 +391,7 @@ namespace ThreeSM.EnduranceConnector
                 Revoke();
                 Retire(marker);
             }
-            catch (Exception) { fault = true; }
+            catch (Exception) { retryPurge = true; fault = true; }
             marker?.Dispose();
             return null;
         }
@@ -408,10 +408,15 @@ namespace ThreeSM.EnduranceConnector
                     // delete or rewrite another host's snapshot itself.
                     if (lease != null) Retire(marker);
                 }
+                // Only recover a failure originating in this revocation path.
+                // Lease, restore and ordinary snapshot errors remain fail-closed.
+                if (lease != null && retryPurge) fault = false;
+                retryPurge = false;
                 return true;
             }
             catch (Exception)
             {
+                if (!fault && lease != null) retryPurge = true;
                 fault = true;
                 // A stuck synchronous launch can outlast the bounded wait.
                 // Leave a fail-safe for restart, but never certify generation
