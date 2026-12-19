@@ -221,17 +221,29 @@ def main():
     send = method(plugin_source, 'SendV3Async')
     ack = method(plugin_source, 'AcknowledgeMeasurements')
     authority = method(plugin_source, 'MeasurementAuthorityCurrent')
+    # Keep critical expressions contiguous: ordered fragments alone allow
+    # early returns, body replacement or a different serializer in between.
+    mixed = send.startswith(
+        'try { if (_observationHost == null) { await SendLegacyV3Async(envelope, endpoint, token, identity, cancellationToken).ConfigureAwait(false); return; } '
+        'var pace = envelope.PaceCapture; var attemptUtc = DateTime.UtcNow; '
+        'var result = await _observationHost.SendAsync(() => { envelope.PaceCapture = null; '
+        'try { return SerializePermittedTelemetry(envelope, identity); } finally { envelope.PaceCapture = pace; } '
+        '}, endpoint, identity, attemptUtc, body => PitwallWire.AppendWithinBudget('
+        'PaceCaptureBuffer.AppendWithinBudget(body, pace), envelope.StopEvidence, MaxPayloadBytes), '
+        '() => SendLegacyV3Async(envelope, endpoint, token, identity, cancellationToken), cancellationToken, '
+        '() => WearEvidenceValid(envelope, identity)).ConfigureAwait(false);')
     sends = (
-        ordered(send, 'if (_observationHost == null) { await SendLegacyV3Async(',
-                'await _observationHost.SendAsync(', '() => SendLegacyV3Async(envelope, endpoint, token, identity, cancellationToken)',
-                '() => WearEvidenceValid(envelope, identity)', 'finally { Volatile.Write(ref _sendBusy, 0); }')
+        mixed and send.endswith('finally { Volatile.Write(ref _sendBusy, 0); }')
         and ordered(method(frame, 'BuildBody'), 'plan = Plan(coreBodyBytes, nowUtc);',
                     'if (!plan.HasMeasurements) return null;', 'return MeasurementJson.InjectIntoFrame(coreBodyJson, members);')
-        and ordered(launch, 'var permit = gate.Snapshot(wearValid);', 'var body = buildCore();',
-                    'if (sender != null) body = sender.BuildBody(body, Encoding.UTF8.GetByteCount(body), attemptUtc, out plan) ?? body;',
-                    'var finalized = finalizeBody(body);', 'request.Content = new StringContent(body, Encoding.UTF8,',
-                    'var pending = permit.TryStart(() => http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken));',
-                    'if (pending != null) return CompleteLegacyAsync(pending, cancellationToken);')
+        and launch.startswith(
+            'for (var attempt = 0; attempt < 2; attempt++) { var permit = gate.Snapshot(wearValid); plan = null; var body = buildCore(); '
+            'if (sender != null) body = sender.BuildBody(body, Encoding.UTF8.GetByteCount(body), attemptUtc, out plan) ?? body; '
+            'var finalized = finalizeBody(body); if (Encoding.UTF8.GetByteCount(finalized) <= MeasurementFramePlanner.MaxFrameBodyBytes) body = finalized; '
+            'if (Encoding.UTF8.GetByteCount(body) > maxBytes) throw new InvalidOperationException(""); '
+            'request.Content = new StringContent(body, Encoding.UTF8, ""); '
+            'var pending = permit.TryStart(() => http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)); '
+            'if (pending != null) return CompleteLegacyAsync(pending, cancellationToken);')
         and ordered(legacy, 'var pending = MeasurementSender.LaunchLegacyV3(_http, request, _wearLaunch, _measurementSender,',
                     '() => SerializePermittedTelemetry(envelope, identity)', 'out measurementPlan, () => WearEvidenceValid(envelope, identity)',
                     'using (var response = await pending.ConfigureAwait(false))',
@@ -243,10 +255,10 @@ def main():
         and authority == ('return identity != null && identity.HasAuthorization && identity.Binding.IsComplete '
                           '&& string.Equals(identity.Token, _deviceToken, StringComparison.Ordinal) '
                           '&& ObservationBindingFence.SameBinding(identity.Binding, Settings.ObservationBinding());')
-        and ack.startswith('if (plan == null || !plan.HasMeasurements || _measurementOutbox == null) return;')
-        and ordered(ack,
-                    'var ack = MeasurementAckParser.Parse(responseBody, plan.Batch); var outcome = _measurementOutbox.ApplyAck(ack, now);',
-                    '_measurementOutbox.MarkAttempt(remaining, now, !stored);')
+        and ack.startswith('if (plan == null || !plan.HasMeasurements || _measurementOutbox == null) return; '
+                           'try { var now = DateTime.UtcNow; var ack = MeasurementAckParser.Parse(responseBody, plan.Batch); '
+                           'var outcome = _measurementOutbox.ApplyAck(ack, now);')
+        and '_measurementOutbox.MarkAttempt(remaining, now, !stored);' in ack
         and len(re.findall(r'\bAcknowledgeMeasurements\s*\(', plugin_source)) == 2
         and len(re.findall(r'_measurementOutbox\s*\??\.\s*ApplyAck\s*\(', plugin_source)) == 1)
     check('W06', sends, 'LaunchLegacyV3 → BuildBody → gated HTTP → success/body → authority → parse/apply ACK')
@@ -268,8 +280,12 @@ def main():
         and '_observationHost = new ObservationProducerHost(' in init
         and ordered(tick, 'EndMeasurementSession(', 'ObserveMeasurements(pluginManager, data, running, isInCar);',
                     'await SendV3Async(envelope, endpoint, token, producerIdentity, _shutdown.Token)')
-        and '_observationHost.Observe(() => observed = BuildMeasurementSample(manager, data));' in method(plugin_source, 'ObserveMeasurements')
-        and '_observationHost.BindSample(sample, new ObservationLapContext(' in method(plugin_source, 'BuildMeasurementSample')
+        and ('try { TelemetrySample observed = null; if (_observationHost != null) '
+             '_observationHost.Observe(() => observed = BuildMeasurementSample(manager, data));') in method(plugin_source, 'ObserveMeasurements')
+        and ordered(method(plugin_source, 'BuildMeasurementSample'),
+                    'if (_observationHost != null) _observationHost.BindSample(sample, new ObservationLapContext(',
+                    'if (sample.LineV1Enabled) { IrSdkImage.PopulateLineEvidence(sample, sdk, ReadSessionType(snapshot.SessionTypeName, channels),',
+                    '} return sample;')
         and '_observationHost.EndSession(reason)' in method(plugin_source, 'EndMeasurementSession')
         and 'await _observationHost.SendAsync(' in send
         and 'await PairWithHostAsync(code, _shutdown.Token)' in method(plugin_source, 'PairAsync')
@@ -381,7 +397,7 @@ def main():
     visit = class_body(plugin_source, 'VisitTransport') or ''
     serialize = method(plugin_source, 'SerializePermittedTelemetry')
     check("W14-readiness-seams",
-        ordered(init, '_measurementOutbox.WearLaunch = _wearLaunch;',
+        mixed and ordered(init, '_measurementOutbox.WearLaunch = _wearLaunch;',
                 '_measurementOutbox.WearSharingEnabled = () => Settings != null && Settings.TyreTelemetryEnabled;',
                 '_observationReadiness = new ObservationReadinessCache(() => _readinessClock.ElapsedMilliseconds);',
                 '_observationReadiness.WearConsent = () => Settings != null && Settings.ObservationOptIn && Settings.TyreTelemetryEnabled && Settings.UseCentralRelay ? _wearLaunch.ConsentEpoch : null;',
@@ -420,7 +436,8 @@ def main():
                     'ObservationReadinessCache readiness = null, Func<ObservationProducerIdentity, bool> central = null)',
                     '_optIn = optIn ?? delegate { return false; };', '_readiness = readiness;',
                     '_central = central ?? delegate { return true; };', 'new OwnedTransport(this, transport)')
-        and 'return id.HasAuthorization && _central(id) && _fence.IsCurrent(id.Binding)' in method(host, 'ActiveBinding')
+        and method(host, 'ActiveBinding') == ('var id = _identity; return id.HasAuthorization && _central(id) '
+                                           '&& _fence.IsCurrent(id.Binding) ? id.BindingKey : null;')
         and method(host, 'Eligible') == ('return !_ended && !_transitioning && ActiveBinding() != null '
                                          '&& _identity.Binding.IsComplete && _optIn() && ReceiverReady();')
         and method(host, 'ReceiverReady') == (
@@ -429,7 +446,11 @@ def main():
             'try { return cache.IsReadyFor(identity.Binding, true); } catch (Exception) { return false; }')
         and method(host, 'CanSend') == ('return !_ended && !_transitioning && expected != null && expected.HasAuthorization '
                                         '&& object.ReferenceEquals(expected, _identity) && _central(expected);')
-        and 'sample.ObservationPairingBinding = Eligible() ? _identity.Binding : null;' in method(host, 'BindSample')
+        and method(host, 'BindSample') == (
+            'if (sample == null) return; lock (_gate) { sample.ObservationPairingBinding = Eligible() ? _identity.Binding : null; '
+            'sample.ObservationLapContext = sameTickContext; var level = sample.ObservationPairingBinding != null ? WireLevel() : ObservationWireLevel.V1; '
+            'sample.ObservationSchemaVersion = level >= ObservationWireLevel.V2 ? 2 : 1; '
+            'sample.LineV1Enabled = _lineAtFactoryStart != false && level == ObservationWireLevel.Line; }')
         and ordered(method(class_body(host, 'OwnedTransport') or '', 'SendAsync'),
                     'if (!ObservationBindingFence.SameBinding(envelope.Binding, _host._identity.Binding) || envelope.Token != _host._identity.Token)',
                     'return Task.FromResult(ObservationTransportResponse.BindingChanged());',
