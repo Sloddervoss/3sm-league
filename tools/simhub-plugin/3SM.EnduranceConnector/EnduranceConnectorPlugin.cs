@@ -646,7 +646,8 @@ namespace ThreeSM.EnduranceConnector
 
         private bool CanAutoRestart()
         {
-            return Volatile.Read(ref _ending) == 0 && AutoUpdateOn() && _idle.CanRestart(_sendClock.ElapsedMilliseconds);
+            return Volatile.Read(ref _ending) == 0 && AutoUpdateOn() && _idle.CanRestart(_sendClock.ElapsedMilliseconds)
+                && Volatile.Read(ref _sendBusy) == 0;
         }
 
         // Veilig moment: nooit tijdens een game; bij starten pas na het herstart-budget
