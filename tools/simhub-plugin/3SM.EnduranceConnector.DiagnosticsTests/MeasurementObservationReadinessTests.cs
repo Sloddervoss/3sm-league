@@ -121,6 +121,8 @@ internal static class MeasurementObservationReadinessTests
         Reader(counted);
         StrictTypes(counted);
         Ttl(counted);
+        GrantContinuity(counted);
+        RetryAfterDowngrade(counted).GetAwaiter().GetResult();
         Trust(counted);
         Ordering(counted);
         Seams(counted).GetAwaiter().GetResult();
@@ -398,6 +400,101 @@ internal static class MeasurementObservationReadinessTests
     {
         var request = cache.BeginRequest(Identity());
         cache.Publish(request, 202, body);
+    }
+
+    private static string Grant(ObservationWireLevel level)
+    {
+        var schemas = level == ObservationWireLevel.V1 ? "[1]" : "[1,2]";
+        var line = level == ObservationWireLevel.Line ? "true" : "false";
+        var observation = FuturePolicy.Insert(1, "\"identity\":{\"deviceId\":\"" + Device
+            + "\",\"ownerUserId\":\"" + Owner + "\"},\"observationSchemas\":" + schemas + ",");
+        return EdgeBody(observation).Insert(1, "\"wearEvidenceV1\":true,\"lineV1\":" + line + ",");
+    }
+
+    private static void GrantContinuity(Action<string, bool, string> check)
+    {
+        var clock = new Clock(1000);
+        var cache = Armed(clock);
+        var binding = Identity().Binding;
+        var consent = new object();
+        cache.WearConsent = () => consent;
+        var full = Grant(ObservationWireLevel.Line);
+        AssertPublish(cache, full);
+        var epoch = cache.CaptureEpoch;
+        var wear = cache.WearGrantFor(binding);
+        bool Allows(ObservationWireLevel level) => cache.AllowsCapture(epoch, binding, level);
+        check("grant-full", Allows(ObservationWireLevel.Line) && wear != null, "line and wear initially granted");
+        AssertPublish(cache, Grant(ObservationWireLevel.V2));
+        AssertPublish(cache, full);
+        check("grant-line-gap", Allows(ObservationWireLevel.V2) && !Allows(ObservationWireLevel.Line)
+            && cache.WearGrantFor(binding) == wear, "line cannot revive; plain V2 and wear continuous");
+        epoch = cache.CaptureEpoch;
+        AssertPublish(cache, Grant(ObservationWireLevel.V1));
+        var lower = cache.CaptureEpoch;
+        AssertPublish(cache, full);
+        check("grant-v2-gap", Allows(ObservationWireLevel.V1) && !Allows(ObservationWireLevel.V2)
+            && !Allows(ObservationWireLevel.Line) && !cache.AllowsCapture(lower, binding, ObservationWireLevel.V2),
+            "only V1 continuous; an upgrade cannot authorize an earlier ungranted V2");
+        epoch = cache.CaptureEpoch;
+        consent = new object();
+        AssertPublish(cache, full);
+        check("grant-wear-gap", Allows(ObservationWireLevel.Line) && cache.WearGrantFor(binding) != wear,
+            "wear consent rotates independently");
+        foreach (var gap in new[] { "ttl", "denial", "owner", "generation" })
+        {
+            epoch = cache.CaptureEpoch;
+            if (gap == "ttl") clock.Value += ObservationReadinessCache.TtlMilliseconds;
+            else if (gap == "denial") AssertPublish(cache, EdgeBody(ThreeField));
+            else
+            {
+                cache.SetCurrentIdentity(gap == "owner" ? Identity(owner: Device).Binding : Identity(8).Binding, true, gap);
+                cache.SetCurrentIdentity(binding, true, "restored");
+            }
+            AssertPublish(cache, full);
+            check("grant-gap-" + gap, !Allows(ObservationWireLevel.V1) && !Allows(ObservationWireLevel.V2)
+                && !Allows(ObservationWireLevel.Line) && cache.AllowsCapture(cache.CaptureEpoch, binding, ObservationWireLevel.Line),
+                "new grant only, no old capture");
+        }
+    }
+
+    private sealed class SwitchFault : IObservationLedgerFaults
+    {
+        public bool Block = true;
+        public void BeforePreserve() { }
+        public void BeforeSwitch() { if (Block) throw new IOException("synthetic switch failure"); }
+        public void AfterSwitch() { }
+    }
+
+    private static async Task RetryAfterDowngrade(Action<string, bool, string> check)
+    {
+        foreach (var level in new[] { ObservationWireLevel.V1, ObservationWireLevel.V2 })
+        {
+            var root = DirectoryFor("retry-" + level);
+            var cache = Armed(new Clock(1000));
+            var legacy = new MeasurementOutbox(Path.Combine(root, "legacy.json"));
+            var fault = new SwitchFault();
+            ObservationLedgerStore store = null;
+            using (var http = new HttpClient(new Handler()))
+            using (var host = new ObservationProducerHost(legacy, new MeasurementIdFactory(), Identity(), () => true, () => false,
+                fence => store = new ObservationLedgerStore(Path.Combine(root, "ledger.json"), fence, new ObservationLedgerOptions(), null, fault),
+                new HttpObservationSendTransport(http, 16384), () => "{}", null, () => T0, null, cache))
+            {
+                AssertPublish(cache, Grant(level));
+                Tick(host, 0, 1); Tick(host, 1, 1); Tick(host, 2, 2);
+                var row = host.PendingCandidate;
+                check("grant-claim-" + level, row != null && ObservationWire.Required(row.RowJson) == level
+                    && store.ReservationCount == 1 && host.LastCaptureDiagnostic == "NotCommitted", "one exact claim");
+                AssertPublish(cache, Grant(level == ObservationWireLevel.V1 ? ObservationWireLevel.V2 : ObservationWireLevel.Line));
+                AssertPublish(cache, Grant(level));
+                fault.Block = false;
+                Tick(host, 3, 2);
+                check("grant-retry-" + level, row != null && store.Find(row.Uid, row.RecordRevision)?.RowJson == row.RowJson
+                    && store.ReservationCount == 0 && host.PendingCandidate == null && legacy.LapCount == 0,
+                    "loss of optional schema preserves UID, revision and exact JSON");
+                host.Stop();
+                await Bounded(host.Settlement);
+            }
+        }
     }
 
     // ------------------------------------------------------- response seams
