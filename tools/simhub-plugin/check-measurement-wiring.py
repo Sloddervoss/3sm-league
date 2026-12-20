@@ -169,12 +169,25 @@ def capture_admission(coordinator):
 def capture_route(host, coordinator, store):
     # Host capture no longer passes Eligible as a delegate to public TryCapture.
     # Follow the stamped candidate through both admission checks and the writer.
-    return (ordered(method(host, 'Observe', 'TelemetrySample'),
-                    '_samplerOptions.ObservationCaptureEnabled = Eligible();',
-                    'RetryPending(); Pipeline.Observe(sample);')
+    # A queued transition can still abort before RevokeIntake. Only retry pauses;
+    # the session closes and the next admitted tick uses the original candidate.
+    return (method(host, 'EndSession') == (
+            'lock (_gate) { if (_ended) return; if (!_transitioning) RetryPending(); '
+            'SettleRevokedClaim(); Pipeline.End(reason); }')
+        and method(host, 'RevokeIntake') == 'RevokeCapture(); _legacy.Bind(null); Pipeline.DiscardSegment();'
+        and method(host, 'RevokeCapture') == '_consentEpoch = new object(); if (_pending != null) _captureBlocked = true;'
+        and method(host, 'CanObserve') == (
+            'if (_intakeStopped || _ended || _transitioning) return false; if (ActiveBinding() != null) return true; '
+            'if (_pending != null) RevokeCapture(); return false;')
+        and method(host, 'Observe', 'TelemetrySample') == (
+            'lock (_gate) { if (!CanObserve()) return; _samplerOptions.ObservationCaptureEnabled = Eligible(); '
+            'if (sample != null && sample.LineV1Enabled && (!_samplerOptions.ObservationCaptureEnabled '
+            '|| WireLevel() != ObservationWireLevel.Line)) sample.LineV1Enabled = false; '
+            'RetryPending(); Pipeline.Observe(sample); }')
         and ordered(method(host, 'CaptureSummary'),
                     'var consent = _consentEpoch; var epoch = _readiness?.CaptureEpoch;',
                     'if (!Eligible()) return false;',
+                    'if (_pending != null || _captureBlocked) { LastCaptureDiagnostic = ""; return true; } var row = aggregate.ToObservationSummary(',
                     'var candidate = ObservationLedgerCandidate.TryCreate(row, aggregate.ObservationPairingBinding, _clock(), out diagnostic);',
                     '_pendingEpoch = epoch; if (_readiness != null) _pendingWire = ObservationWire.Required(candidate.RowJson); '
                     '_pendingConsent = consent; _pending = candidate; ObservationLedgerCaptureResult result; '
@@ -211,12 +224,28 @@ def leased_dispatch(host, coordinator):
     transition = method(host, 'TransitionAsync')
     commit = method(host, 'CommitIdentityAsync')
     lease = method(coordinator, 'TransitionAsync')
+    late = method(coordinator, 'CompleteTransitionAfterTimeout')
     return (lease.count('commit(') == 1 and 'commit(' not in transition
+        and lease.count('ReleaseLease(') == lease.count('FinishPair(') == 1
         and ordered(lease,
+                    'var ownershipHandedOff = false;',
                     'acquired = await _lease.WaitAsync(_leaseWaitMilliseconds, cancellationToken).ConfigureAwait(false);',
-                    'if (!acquired) return new ObservationPairTransitionResult( ObservationPairTransitionStatus.LeaseTimeout, false, null, "");',
-                    'lock (_admission) _pairing = true; if (linked.IsCancellationRequested || IsDisposed)',
-                    'task = commit(linked.Token);')
+                    'if (!acquired) return new ObservationPairTransitionResult( ObservationPairTransitionStatus.LeaseTimeout, false, null, ""); '
+                    'if (IsDisposed) { ReleaseLease(); return new ObservationPairTransitionResult( ObservationPairTransitionStatus.Refused, false, null, ""); } '
+                    'var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken); linked.CancelAfter(_pairTransitionTimeoutMilliseconds); '
+                    'try { Task<ObservationPairCommit> task; try { lock (_admission) _pairing = true; if (linked.IsCancellationRequested || IsDisposed) '
+                    'return new ObservationPairTransitionResult(cancellationToken.IsCancellationRequested ? ObservationPairTransitionStatus.Canceled '
+                    ': IsDisposed ? ObservationPairTransitionStatus.Refused : ObservationPairTransitionStatus.TimedOut, false, null, ""); '
+                    'task = commit(linked.Token);',
+                    'var winner = await Task.WhenAny(task, delay).ConfigureAwait(false); if (winner != task) { linked.Cancel(); '
+                    'ownershipHandedOff = true; try { CompleteTransitionAfterTimeout(task, linked); } '
+                    'catch (Exception) { ownershipHandedOff = false; throw; }')
+        and lease.endswith('finally { if (!ownershipHandedOff) { linked.Dispose(); FinishPair(); } } } '
+                           'finally { if (!ownershipHandedOff) EndOperation(); }')
+        and late.startswith('task.ContinueWith(delegate(Task<ObservationPairCommit> completed) { try {')
+        and late.endswith('finally { try { linked.Dispose(); } catch (ObjectDisposedException) { } FinishPair(); EndOperation(); } '
+                          '}, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);')
+        and method(coordinator, 'FinishPair').endswith('finally { ReleaseLease(); }')
         and transition.count('CommitIdentityAsync(') == commit.count('commit(') == 1
         and ordered(transition, 'using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, _shutdown.Token))',
                     'var result = await Coordinator.TransitionAsync(token => { dispatch = token; lock (_launch) lock (_gate) { '
@@ -377,8 +406,11 @@ def main():
     store = strip_comments(read(PLUGIN / 'ObservationLedgerStore.cs'))
     tick = method(plugin_source, 'DataUpdate')
     check('W08-host-callgraph', 'InitMeasurementLayer();' in method(plugin_source, 'Init')
-        and '_observationHost = new ObservationProducerHost(' in init
-        and ordered(tick, 'EndMeasurementSession(', 'ObserveMeasurements(pluginManager, data, running, isInCar);',
+        and ordered(init, '_observationHost = new ObservationProducerHost(',
+                    'ObservationBindingFence.SameBinding(id.Binding, Settings.ObservationBinding())); _measurementPipeline = _observationHost.Pipeline;')
+        and ordered(tick, 'Interlocked.Exchange(ref _sequence, -1); } if (!running && _gameWasRunning) { '
+                    '_stintClock.Stop(); EndMeasurementSession(""); }', '_gameWasRunning = running;',
+                    'ObserveMeasurements(pluginManager, data, running, isInCar);',
                     'await SendV3Async(envelope, endpoint, token, producerIdentity, _shutdown.Token)')
         and ('try { TelemetrySample observed = null; if (_observationHost != null) '
              '_observationHost.Observe(() => observed = BuildMeasurementSample(manager, data));') in method(plugin_source, 'ObserveMeasurements')
@@ -386,7 +418,8 @@ def main():
                     'if (_observationHost != null) _observationHost.BindSample(sample, new ObservationLapContext(',
                     'if (sample.LineV1Enabled) { IrSdkImage.PopulateLineEvidence(sample, sdk, ReadSessionType(snapshot.SessionTypeName, channels),',
                     '} return sample;')
-        and '_observationHost.EndSession(reason)' in method(plugin_source, 'EndMeasurementSession')
+        and method(plugin_source, 'EndMeasurementSession').startswith(
+            'if (_measurementPipeline == null) return; try { if (_observationHost != null) _observationHost.EndSession(reason);')
         and 'await _observationHost.SendAsync(' in send
         and 'await PairWithHostAsync(code, _shutdown.Token)' in method(plugin_source, 'PairAsync')
         and ordered(method(plugin_source, 'PairWithHostAsync'), 'await _observationHost.TransitionAsync(', 'await PairCoreAsync(code, cancel)')
@@ -547,6 +580,10 @@ def main():
             'try { return cache.IsReadyFor(identity.Binding, true); } catch (Exception) { return false; }')
         and method(host, 'CanSend') == ('return !_ended && !_transitioning && expected != null && expected.HasAuthorization '
                                         '&& object.ReferenceEquals(expected, _identity) && _central(expected);')
+        and method(host, 'WireLevel') == (
+            'var state = _readiness?.Snapshot(); if (state == null || !state.Ready || !state.SchemaV2 '
+            '|| !ObservationBindingFence.SameBinding(state.Binding, _identity.Binding)) return ObservationWireLevel.V1; '
+            'return state.LineV1 ? ObservationWireLevel.Line : ObservationWireLevel.V2;')
         and method(host, 'BindSample') == (
             'if (sample == null) return; lock (_gate) { sample.ObservationPairingBinding = Eligible() ? _identity.Binding : null; '
             'sample.ObservationLapContext = sameTickContext; var level = sample.ObservationPairingBinding != null ? WireLevel() : ObservationWireLevel.V1; '
@@ -563,7 +600,9 @@ def main():
             'var task = _inner.SendAsync(envelope, guard, cancel); _host.Own(task); return task; }')
         and ordered(method(host, 'SendAsync', 'Func<string>'),
                     'lock (_gate) { if (!CanSend(expected)) return null; mixed = Eligible(); }',
-                    'if (mixed) {', 'result = await Coordinator.SendOnceAsync(core, endpoint, nowUtc, cancel, '
+                    'if (mixed) { for (var attempt = 0; attempt < 2; attempt++) { var permit = _wearLaunch?.Snapshot(wearValid); '
+                    'ObservationWireLevel level; lock (_gate) { if (!CanSend(expected) || cancel.IsCancellationRequested) return result; '
+                    'level = WireLevel(); } var core = buildCore(); try { result = await Coordinator.SendOnceAsync(core, endpoint, nowUtc, cancel, '
                     '() => { lock (_gate) return CanSend(expected) && Eligible(); }, finalizeBody, permit, level).ConfigureAwait(false);',
                     'if (!result.SafeToBypass && result.Status != ObservationSendStatus.LeaseTimeout) return result; } '
                     'Task send; lock (_launch) { lock (_gate) if (!CanSend(expected) || cancel.IsCancellationRequested) return result; '
@@ -580,8 +619,10 @@ def main():
                     '_identity = identity; if (!_ended) _legacy.Bind(ActiveBinding); ' + publish +
                     ' } return ObservationPairCommit.CommittedWith(identity.Binding); } finally { lock (_gate) _transitioning = false; }')
         and ordered(method(host, 'ObserveIngestAsync'),
-                    'await Coordinator.TransitionAsync(token => { lock (_launch) lock (_gate) {',
-                    'if (!CanSend(expected) || token.IsCancellationRequested || !_optIn() || !_readiness.CanUpgrade(request, status, body))',
+                    'await Coordinator.TransitionAsync(token => { lock (_launch) lock (_gate) { '
+                    'if (!CanSend(expected) || token.IsCancellationRequested || !_optIn() || !_readiness.CanUpgrade(request, status, body)) '
+                    'return Task.FromResult(ObservationPairCommit.Failed("")); _transitioning = true; try { '
+                    'if (!_legacy.PrepareFreshGeneration()) return Task.FromResult(ObservationPairCommit.Failed("")); '
                     'var upgraded = durableUpgrade(expected); if (upgraded == null) return Task.FromResult(ObservationPairCommit.Failed("")); '
                     'RevokeIntake(); _identity = upgraded; _legacy.Bind(ActiveBinding); '
                     'if (!string.Equals(expected.Token, upgraded.Token, StringComparison.Ordinal) '
