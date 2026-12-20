@@ -44,7 +44,17 @@ namespace ThreeSM.EnduranceConnector
     internal sealed class ObservationLedgerFileSystem : IObservationLedgerFileSystem
     {
         public bool Exists(string path) { return File.Exists(path); }
-        public long Length(string path) { return new FileInfo(path).Length; }
+        public long Length(string path)
+        {
+            var file = new FileInfo(path);
+            try { return file.Length; }
+            catch (FileNotFoundException)
+            {
+                // FileInfo.Length also reports a directory as a missing file.
+                if ((File.GetAttributes(path) & FileAttributes.Directory) != 0) throw new IOException("expected_file");
+                throw;
+            }
+        }
         public byte[] ReadAllBytes(string path) { return File.ReadAllBytes(path); }
         public void Delete(string path) { if (File.Exists(path)) File.Delete(path); }
 
@@ -184,6 +194,7 @@ namespace ThreeSM.EnduranceConnector
             // Immutable exact original payload. A reservation is not a budget
             // placeholder: a retry must present these same bytes.
             public string RowJson;
+            public ObservationLedgerCaptureResult HostDecision;
         }
 
         private enum SwitchOutcome
@@ -376,16 +387,17 @@ namespace ThreeSM.EnduranceConnector
 
         public ObservationLedgerCaptureResult Capture(ObservationLedgerCandidate candidate)
         {
-            return CaptureChecked(candidate, null);
+            return CaptureChecked(candidate, null, null);
         }
 
         // Only a leaf readiness read; never call back into host locks from the store.
-        internal ObservationLedgerCaptureResult CaptureChecked(ObservationLedgerCandidate candidate, Func<bool> cacheGuard)
+        internal ObservationLedgerCaptureResult CaptureChecked(ObservationLedgerCandidate candidate,
+            ObservationProducerHost host, object consent)
         {
             if (candidate == null) throw new ArgumentNullException("candidate");
             lock (_gate)
             {
-                if (cacheGuard != null && !cacheGuard()) return null;
+                if (host != null && !host.CaptureStillReady(candidate, consent)) return null;
                 if (_failedClosed)
                 {
                     return CaptureResult(ObservationLedgerCaptureStatus.RefusedStoreFailedClosed,
@@ -570,13 +582,88 @@ namespace ThreeSM.EnduranceConnector
                     return CaptureResult(ObservationLedgerCaptureStatus.Captured, candidate,
                         null, null, false);
                 }
-                if (uncertain)
-                {
-                    return RecoverUncertain(candidate, status, diagnostic);
-                }
-                return CaptureResult(ObservationLedgerCaptureStatus.NotCommitted, candidate,
-                    null, diagnostic, false);
+                _reservedBytes = reservedTotal;
+                var decision = uncertain ? RecoverUncertain(candidate, status, diagnostic)
+                    : CaptureResult(ObservationLedgerCaptureStatus.NotCommitted, candidate, null, diagnostic, false);
+                if (decision.Status == ObservationLedgerCaptureStatus.NotCommitted)
+                    _reservations[key].HostDecision = host == null ? null : decision;
+                return decision;
             }
+        }
+
+        // The private host receipt is single-use, replaced even on an identical
+        // retry. Never infer ownership from a count, UID or equal-sized payload.
+        internal bool RetireRevokedClaim(ObservationLedgerCandidate candidate, ObservationLedgerCaptureResult decision)
+        {
+            lock (_gate)
+            {
+                if (_failedClosed || candidate == null || decision == null
+                    || decision.Status != ObservationLedgerCaptureStatus.NotCommitted) return false;
+                var key = IdentityKey(candidate.Uid, candidate.RecordRevision);
+                Reservation claim;
+                if (!_reservations.TryGetValue(key, out claim) || !ReferenceEquals(claim.HostDecision, decision)
+                    || claim.RowJson != candidate.RowJson || !ObservationBindingFence.SameBinding(claim.Binding, candidate.Binding)
+                    || claim.Budget != ObservationLedgerBudget.EntryWorstBytes(candidate.Uid, candidate.RecordRevision,
+                        candidate.RowJson, candidate.Binding, candidate.EnqueuedAtUtc)) return false;
+                try
+                {
+                    if (Unpublished(candidate, key))
+                    {
+                        var remaining = EffectiveWorst(_entries, out _, key);
+                        _reservations.Remove(key);
+                        _reservedBytes = remaining;
+                        return true;
+                    }
+                }
+                catch (Exception) { /* IO ambiguity is not proof of absence. */ }
+                _failedClosed = true;
+                _persistenceError = "revoked_claim_unresolved";
+                return false;
+            }
+        }
+
+        // File.Exists can silently report false on permission failure. Only an
+        // actual missing file is evidence of absence in this initialized store.
+        private bool Present(string path)
+        {
+            if (_files.Exists(path)) return true;
+            try { _files.Length(path); return true; }
+            catch (FileNotFoundException) { return false; }
+        }
+
+        private bool Unpublished(ObservationLedgerCandidate candidate, string key)
+        {
+            foreach (var entry in _entries)
+                if (IdentityKey(entry.Uid, entry.RecordRevision) == key) return false;
+            var target = Present(_path);
+            if (!target && (_actualBytes != 0 || _entries.Count != 0 || Present(_preservePath)
+                || Present(_preserveTempPath))) return false;
+            foreach (var path in new[] { _path, _backupPath })
+            {
+                if (path == _path ? !target : !Present(path)) continue;
+                if (!target || !TryReadSnapshot(path, false, out var rows, out var refused, out var quarantined,
+                        out var delivered, out _, out _, out _)) return false;
+                foreach (var entry in rows)
+                    if (IdentityKey(entry.Uid, entry.RecordRevision) == key) return false;
+                // Load may have resumed deferred entries without rewriting disk.
+                if (path == _path && !SnapshotEquals(_entries, _captureRefused, _quarantineTotal, _deliveredTotal,
+                        rows, refused, quarantined, delivered) && !SnapshotEquals(_entries, _captureRefused,
+                        _quarantineTotal, _deliveredTotal, Resume(rows), refused, quarantined, delivered)) return false;
+            }
+            // Only remove this exact failed staging snapshot. In particular do
+            // not leave an orphan first write that would poison the next Load.
+            if (!Present(_tempPath)) return true;
+            if (!TryReadSnapshot(_tempPath, false, out var staged, out var r, out var q, out var d,
+                    out _, out _, out _) || staged.Count != _entries.Count + 1) return false;
+            var last = staged[staged.Count - 1];
+            if (IdentityKey(last.Uid, last.RecordRevision) != key || last.RowJson != candidate.RowJson
+                || !ObservationBindingFence.SameBinding(last.Binding, candidate.Binding)
+                || last.State != ObservationLedgerState.Pending || last.EnqueuedAtUtc != candidate.EnqueuedAtUtc
+                || last.Attempts != 0 || last.NextAttemptUtc != null || last.Reason != null) return false;
+            staged.RemoveAt(staged.Count - 1);
+            if (!SnapshotEquals(_entries, _captureRefused, _quarantineTotal, _deliveredTotal, staged, r, q, d)) return false;
+            _files.Delete(_tempPath);
+            return !Present(_tempPath);
         }
 
         public ObservationLedgerTransitionResult Defer(string uid, int recordRevision,
@@ -1727,7 +1814,8 @@ namespace ThreeSM.EnduranceConnector
                 entry.RowJson, entry.Binding, entry.EnqueuedAtUtc);
         }
 
-        private long EffectiveWorst(IList<ObservationLedgerEntry> entries, out int effectiveCount)
+        private long EffectiveWorst(IList<ObservationLedgerEntry> entries, out int effectiveCount,
+            string retiringKey = null)
         {
             var budgets = new List<long>(entries.Count + _reservations.Count);
             var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -1739,7 +1827,7 @@ namespace ThreeSM.EnduranceConnector
             }
             foreach (var pair in _reservations)
             {
-                if (seen.Contains(pair.Key)) continue;
+                if (pair.Key == retiringKey || seen.Contains(pair.Key)) continue;
                 budgets.Add(pair.Value.Budget);
             }
             effectiveCount = budgets.Count;

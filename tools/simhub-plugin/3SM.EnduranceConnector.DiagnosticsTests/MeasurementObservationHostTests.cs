@@ -712,7 +712,7 @@ internal static class MeasurementObservationHostTests
             + "\"policy\":{\"captureAllowed\":true,\"policyVersion\":2},\"observationSchemas\":[1,2]}}";
         foreach (var mode in new[] { "busyfull", "end", "full", "timeout", "stop", "optout", "central", "denied",
             "downgrade", "rebind", "regrant", "second", "waiter", "before", "uncertain", "cancel", "pair",
-            "claim-obs", "claim-central", "claim-expiry", "claim-denied", "claim-pair", "sync-launch" })
+            "claim-obs", "claim-central", "claim-expiry", "claim-denied", "claim-pair", "sync-launch", "claim-preack" })
         {
             var dir = DirectoryFor("busy-" + mode);
             var path = Path.Combine(dir, "ledger.json");
@@ -780,6 +780,30 @@ internal static class MeasurementObservationHostTests
             check(key + "-held", (fault ? candidate != null && ledger.EntryCount == 1 : candidate == null && ledger.EntryCount == 2)
                 && !handler.Body.Contains(uid) && (bool)MeasurementJson.DeserializeDictionary(row)["complete"] == full
                 && (fault || host.LastCaptureDiagnostic == "Captured"), "lap 2 synchronously outside offer 1");
+            if (mode == "claim-preack")
+            {
+                host.ChangeSettings(() => enabled = false);
+                host.ChangeSettings(() => enabled = true);
+                host.EndSession("session_end");
+                check(key + "-retired", !first.IsCompleted && ledger.ReservationCount == 0 && host.PendingCandidate == null
+                    && ledger.Entries.Single().RowJson == offered.RowJson && !File.Exists(path + ".tmp")
+                    && ledger.ReservedBytes == ObservationLedgerBudget.SnapshotWorstBytes(ledger.Entries),
+                    "claim retired without awaiting ACK or changing offer");
+                for (var i = 241; i <= 360; i++) Sample(i);
+                host.EndSession("session_end");
+                var fresh = ledger.Entries.SingleOrDefault(e => e.Uid != offered.Uid);
+                check(key + "-fresh", fresh != null && fresh.Uid != uid && fresh.RowJson.Contains("\"lapNumber\":3")
+                    && !handler.Body.Contains(fresh.Uid) && !first.IsCompleted, "new lap durable outside frozen offer");
+                handler.Release.SetResult(true);
+                await Bounded(first);
+                host.Stop();
+                await Bounded(host.Settlement);
+                var disk = new ObservationLedgerStore(path);
+                check(key + "-ack", (await first).ObservationDelivered == 1 && disk.DeliveredTotal == 1 && disk.EntryCount == 1
+                    && disk.Entries[0].RowJson == fresh?.RowJson && box.LapCount == 0 && ledger.ReservedBytes == disk.ReservedBytes,
+                    "late ACK only deletes offered row, never revives or aliases retired claim");
+                continue;
+            }
             var second = mode == "second" ? Send() : null;
             if (second != null) check(key + "-queued", host.Coordinator.PendingLeaseWaiters == 1, "second send waiting");
             if (mode == "waiter")
@@ -986,6 +1010,7 @@ internal static class MeasurementObservationHostTests
         public bool Before;
         public bool After;
         public bool ReadBlocked;
+        public bool IgnoreDelete;
         public void BeforePreserve() { }
         public void BeforeSwitch() { if (Before) throw new IOException("synthetic before-switch"); }
         public void AfterSwitch()
@@ -1008,12 +1033,98 @@ internal static class MeasurementObservationHostTests
         public void WriteTemporary(string path, byte[] bytes) { _real.WriteTemporary(path, bytes); }
         public void Replace(string temp, string target, string backup) { _real.Replace(temp, target, backup); }
         public void Move(string temp, string target) { _real.Move(temp, target); }
-        public void Delete(string path) { _real.Delete(path); }
+        public void Delete(string path) { if (!_faults.IgnoreDelete) _real.Delete(path); }
         public void Preserve(string source, string target) { _real.Preserve(source, target); }
     }
 
     private static void StorageFaults(Action<string, bool, string> check)
     {
+        foreach (var mode in new[] { "clean", "stop", "next", "target", "backup", "foreign", "unreadable", "other", "delete", "preserve", "directory" })
+        {
+            var key = "OH-retire-" + mode;
+            var dir = DirectoryFor(key);
+            var path = Path.Combine(dir, "obs.json");
+            var faults = new Faults { Before = true };
+            var box = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+            var enabled = true;
+            ObservationLedgerStore ledger = null;
+            using var http = new HttpClient(new Handler());
+            using var host = new ObservationProducerHost(box, new MeasurementIdFactory(), Identity(), () => enabled, () => true,
+                fence => ledger = new ObservationLedgerStore(path, fence, new ObservationLedgerOptions { MaxEntries = 1 }, new Files(faults), faults),
+                new HttpObservationSendTransport(http, 16384), () => "{}", null, () => T0.AddMinutes(1));
+            Tick(host, 0, 1); Tick(host, 1, 1); host.EndSession("session_end");
+            var old = host.PendingCandidate;
+            var tmp = path + ".tmp";
+            check(key + "-held", old != null && ledger.ReservationCount == 1 && ledger.ReservedBytes > ObservationLedgerBudget.RootWorstBytes()
+                && !File.Exists(path) && File.ReadAllText(tmp).Contains(old.Uid), "first write failed with one budgeted claim");
+            if (mode == "target") File.Copy(tmp, path);
+            if (mode == "backup") File.Copy(tmp, path + ".bak");
+            if (mode == "directory") Directory.CreateDirectory(path);
+            if (mode == "foreign") File.WriteAllText(tmp, "other evidence");
+            if (mode == "preserve") File.Copy(tmp, path + ".preserved.tmp");
+            if (mode == "delete") faults.IgnoreDelete = true;
+            if (mode == "unreadable") faults.ReadBlocked = true;
+            if (mode == "other") ledger.Capture(old); // supersedes the original decision, even for identical bytes
+            faults.Before = false;
+            host.ChangeSettings(() => enabled = false);
+            host.ChangeSettings(() => enabled = true);
+            if (mode == "stop") host.Stop();
+            else if (mode != "next") host.EndSession("session_end");
+            if (mode != "clean" && mode != "stop" && mode != "next")
+            {
+                check(key + "-closed", ReferenceEquals(old, host.PendingCandidate) && ledger.ReservationCount == 1
+                    && File.Exists(tmp) && box.LapCount == 0 && (mode == "other" || ledger.IsFailedClosed),
+                    "no cleanup without exact decision and proof of absence");
+                continue;
+            }
+            if (mode != "next")
+            {
+                var restart = new ObservationLedgerStore(path);
+                check(key + "-empty", host.PendingCandidate == null && ledger.ReservationCount == 0 && !File.Exists(tmp)
+                    && !restart.IsFailedClosed && restart.EntryCount == 0 && ledger.ReservedBytes == restart.ReservedBytes,
+                    "no orphan or stranded quota at restart");
+            }
+            if (mode == "stop") continue;
+            Tick(host, 2, 2); Tick(host, 3, 2); Tick(host, 4, 3);
+            var disk = new ObservationLedgerStore(path);
+            check(key + "-new", disk.EntryCount == 1 && disk.Entries[0].Uid != old.Uid && disk.Entries[0].RowJson.Contains("\"lapNumber\":2")
+                && ledger.ReservationCount == 0 && disk.CaptureRefused == 0 && ledger.ReservedBytes == disk.ReservedBytes
+                && box.LapCount == 0, "fresh summary synchronously takes sole slot without replay or downgrade");
+        }
+        {
+            var dir = DirectoryFor("two-claims");
+            var path = Path.Combine(dir, "obs.json");
+            var faults = new Faults { Before = true };
+            var enabled = true;
+            using var http = new HttpClient(new Handler());
+            ObservationLedgerStore ledger = null;
+            ObservationProducerHost MakeHost(string name, Func<ObservationBindingFence, ObservationLedgerStore> open) => new ObservationProducerHost(
+                new MeasurementOutbox(Path.Combine(dir, name)), new MeasurementIdFactory(), Identity(), () => enabled, () => true,
+                open, new HttpObservationSendTransport(http, 16384), () => "{}", null, () => T0.AddMinutes(1));
+            // Generate an independent frozen fixture, then seed its reservation
+            // on the actual writer, using the writer's own binding fence.
+            using var first = MakeHost("one.json", fence => new ObservationLedgerStore(Path.Combine(dir, "fixture.json"),
+                fence, new ObservationLedgerOptions(), new Files(faults), faults));
+            Tick(first, 0, 1); Tick(first, 1, 1); first.EndSession("session_end");
+            var exact = first.PendingCandidate;
+            long budget = 0;
+            using var second = MakeHost("two.json", fence =>
+            {
+                ledger = new ObservationLedgerStore(path, fence, new ObservationLedgerOptions { MaxEntries = 2 }, new Files(faults), faults);
+                budget = ledger.Capture(exact).ReservedBytes;
+                return ledger;
+            });
+            Tick(second, 2, 2); Tick(second, 3, 2); second.EndSession("session_end");
+            check("OH-two-held", ledger.ReservationCount == 2 && ledger.ReservedBytes > budget, "two distinct reservations");
+            second.ChangeSettings(() => enabled = false);
+            second.ChangeSettings(() => enabled = true);
+            second.EndSession("session_end");
+            check("OH-two-one", ledger.ReservationCount == 1 && ledger.ReservedBytes == budget && second.PendingCandidate == null,
+                "settling the second reservation preserves the first budget");
+            faults.Before = false;
+            check("OH-two-retry", ledger.Capture(exact).Captured && ledger.ReservationCount == 0 && ledger.Entries.Single().RowJson == exact.RowJson,
+                "other claim retries unchanged");
+        }
         foreach (var mode in new[] { "before", "uncertain", "corrupt", "quota" })
         {
             var dir = DirectoryFor(mode);

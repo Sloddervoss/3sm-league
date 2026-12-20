@@ -921,6 +921,17 @@ namespace ThreeSM.EnduranceConnector
             return CaptureLocal(candidate, out result, null, host, consent);
         }
 
+        internal bool RetireRevokedClaim(ObservationLedgerCandidate candidate, ObservationLedgerCaptureResult decision)
+        {
+            if (Monitor.IsEntered(_admission) || !TryBeginOperation()) return false;
+            try
+            {
+                lock (_admission)
+                    return !_pairing && !IsDisposed && _ledger != null && _ledger.RetireRevokedClaim(candidate, decision);
+            }
+            finally { EndOperation(); }
+        }
+
         private bool CaptureLocal(ObservationLedgerCandidate candidate,
             out ObservationLedgerCaptureResult result, Func<bool> eligible, ObservationProducerHost host, object consent)
         {
@@ -948,7 +959,7 @@ namespace ThreeSM.EnduranceConnector
                     // Store.Capture serializes with ACK, defer and quarantine on its own
                     // monitor and rechecks the live binding under the publication fence.
                     result = host == null ? _ledger.Capture(candidate)
-                        : _ledger.CaptureChecked(candidate, host.CaptureStillReady);
+                        : _ledger.CaptureChecked(candidate, host, consent);
                     return result != null;
                 }
             }

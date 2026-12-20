@@ -48,6 +48,7 @@ namespace ThreeSM.EnduranceConnector
         private readonly ObservationBindingFence _fence;
         private readonly Func<ObservationProducerIdentity, bool> _central;
         private ObservationLedgerCandidate _pending;
+        private ObservationLedgerCaptureResult _retryDecision;
         private object _pendingEpoch;
         private ObservationWireLevel _pendingWire;
         private object _consentEpoch = new object();
@@ -303,6 +304,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 if (_ended) return;
                 RetryPending();
+                SettleRevokedClaim();
                 Pipeline.End(reason);
             }
         }
@@ -312,6 +314,7 @@ namespace ThreeSM.EnduranceConnector
         private bool CaptureSummary(LapAggregate aggregate)
         {
             if (!Monitor.IsEntered(_gate)) return true;
+            SettleRevokedClaim();
             var consent = _consentEpoch;
             var epoch = _readiness?.CaptureEpoch;
             var hasLine = aggregate.ObservationResult?.Observation?.LineV1 != null;
@@ -351,6 +354,7 @@ namespace ThreeSM.EnduranceConnector
 
         private bool ApplyCapture(ObservationLedgerCaptureResult result)
         {
+            _retryDecision = result.Status == ObservationLedgerCaptureStatus.NotCommitted ? result : null;
             LastCaptureDiagnostic = result.Status.ToString(); // bounded category, never raw IO/credential text
             if (result.Captured)
             {
@@ -379,14 +383,36 @@ namespace ThreeSM.EnduranceConnector
                 || _captureBlocked) return false;
             // Run settings providers outside admission and store. Failure here
             // precedes the store decision, so an unclaimed candidate cannot linger.
-            try { return Eligible() && ReferenceEquals(consent, _consentEpoch) && !_ended; }
+            try
+            {
+                if (Eligible()) return ReferenceEquals(consent, _consentEpoch) && !_ended;
+                if (_retryDecision != null) RevokeCapture();
+                return false;
+            }
             catch (Exception) { return false; }
         }
 
-        internal bool CaptureStillReady()
+        internal bool CaptureStillReady(ObservationLedgerCandidate candidate, object consent)
         {
             // Leaf check under the writer: readiness can change without the host.
-            return _readiness == null || _readiness.AllowsCapture(_pendingEpoch, _pending.Binding, _pendingWire);
+            if (!Monitor.IsEntered(_gate) || !ReferenceEquals(_pending, candidate)
+                || !ReferenceEquals(_consentEpoch, consent) || _captureBlocked) return false;
+            if (_readiness == null || _readiness.AllowsCapture(_pendingEpoch, _pending.Binding, _pendingWire)) return true;
+            if (_retryDecision != null) RevokeCapture();
+            return false;
+        }
+
+        // A revocation may run reentrantly during publication. Never release in
+        // the revoker or on a transient admission failure. At a summary/lifetime
+        // boundary only the last definite nonpublication can be settled.
+        private void SettleRevokedClaim()
+        {
+            if (_retryDecision == null || _pending == null || ReferenceEquals(_pendingConsent, _consentEpoch)) return;
+            if (!Coordinator.RetireRevokedClaim(_pending, _retryDecision)) return;
+            _pending = null;
+            _retryDecision = null;
+            _captureBlocked = false;
+            LastCaptureDiagnostic = "revoked_not_committed";
         }
 
         private void RetryPending()
@@ -395,8 +421,7 @@ namespace ThreeSM.EnduranceConnector
             ObservationLedgerCaptureResult result;
             if (!Coordinator.CaptureFromHost(this, _pending, _pendingConsent, out result))
             {
-                // Unlike a new candidate this exact row already has a claim. A
-                // revoked grant must not release that claim or permit a later retry.
+                // Denied admission alone is not proof of revocation or nonpublication.
                 _captureBlocked = true;
                 return;
             }
@@ -539,6 +564,8 @@ namespace ThreeSM.EnduranceConnector
                 _intakeStopped = true;
                 // Stop/End invalidates readiness by lifetime before any next HTTP.
                 InvalidateReadinessLifetime(ObservationReadinessReasons.HostStopped);
+                RevokeCapture();
+                SettleRevokedClaim();
                 Pipeline.End("plugin_stop"); // same post-pit sink, BEFORE closing capture
                 _legacy.Bind(null);
                 _operations++; // Stop itself owns the source through cancellation/disposal.
