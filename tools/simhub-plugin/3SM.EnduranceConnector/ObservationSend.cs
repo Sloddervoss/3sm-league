@@ -900,6 +900,14 @@ namespace ThreeSM.EnduranceConnector
         public bool TryCapture(ObservationLedgerCandidate candidate,
             out ObservationLedgerCaptureResult result, Func<bool> eligible = null)
         {
+            bool busy;
+            return TryCapture(candidate, out result, out busy, eligible);
+        }
+
+        internal bool TryCapture(ObservationLedgerCandidate candidate,
+            out ObservationLedgerCaptureResult result, out bool busy, Func<bool> eligible)
+        {
+            busy = false;
             result = null;
             if (!_enabled || candidate == null || !_bindingFence.IsCurrent(candidate.Binding)) return false;
             if (!TryBeginOperation()) return false;
@@ -907,6 +915,7 @@ namespace ThreeSM.EnduranceConnector
             try
             {
                 acquired = _lease.Wait(0);
+                busy = !acquired;
                 if (!acquired || IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)
                     || (eligible != null && !eligible()) || !EnsureLedgerUnderLease()) return false;
                 result = _ledger.Capture(candidate);
@@ -917,6 +926,12 @@ namespace ThreeSM.EnduranceConnector
                 if (acquired) ReleaseLease();
                 EndOperation();
             }
+        }
+
+        private ObservationLedgerCaptureResult CaptureUnderLease(ObservationLedgerCandidate candidate)
+        {
+            if (IsDisposed || !_bindingFence.IsCurrent(candidate.Binding) || !EnsureLedgerUnderLease()) return null;
+            return _ledger.Capture(candidate);
         }
 
         /// <summary>
@@ -1188,7 +1203,8 @@ namespace ThreeSM.EnduranceConnector
         internal async Task<ObservationSendAttemptResult> SendOnceAsync(string coreBodyJson,
             Uri endpoint, DateTime nowUtc, CancellationToken cancellationToken,
             Func<bool> eligible, Func<string, string> finalizeBody, WearLaunchGate.Permit permit,
-            ObservationWireLevel level = ObservationWireLevel.V1)
+            ObservationWireLevel level = ObservationWireLevel.V1, object captureGate = null,
+            Action<Func<ObservationLedgerCandidate, ObservationLedgerCaptureResult>> retryBusy = null)
         {
             if (!TryBeginOperation())
                 throw new ObjectDisposedException("ObservationSendCoordinator");
@@ -1280,7 +1296,15 @@ namespace ThreeSM.EnduranceConnector
                 }
                 finally
                 {
-                    ReleaseLease();
+                    // Hand off only at actual send completion, after all ACK/defer work.
+                    // Release inside the host gate: no tick can miss the lease between
+                    // the pending check and release, nor can a queued send overtake it.
+                    if (captureGate == null || retryBusy == null) ReleaseLease();
+                    else lock (captureGate)
+                    {
+                        try { retryBusy(CaptureUnderLease); }
+                        finally { ReleaseLease(); }
+                    }
                 }
             }
             finally

@@ -48,6 +48,7 @@ namespace ThreeSM.EnduranceConnector
         private readonly ObservationBindingFence _fence;
         private readonly Func<ObservationProducerIdentity, bool> _central;
         private ObservationLedgerCandidate _pending;
+        private bool _waitingForLease;
         private bool _captureBlocked;
         private readonly WearLaunchGate _wearLaunch;
         private bool _intakeStopped;
@@ -104,6 +105,7 @@ namespace ThreeSM.EnduranceConnector
 
         private void RevokeIntake()
         {
+            _waitingForLease = false;
             _legacy.Bind(null);
             Pipeline.DiscardSegment();
         }
@@ -114,7 +116,13 @@ namespace ThreeSM.EnduranceConnector
             {
                 var previous = _legacy.ActiveBinding;
                 try { change(); }
-                finally { if (previous != _legacy.ActiveBinding) Pipeline.DiscardSegment(); }
+                finally
+                {
+                    var changed = previous != _legacy.ActiveBinding;
+                    if (changed) Pipeline.DiscardSegment();
+                    // A later grant cannot revive this send's deferred capture.
+                    if (_waitingForLease && (changed || !_optIn())) _waitingForLease = false;
+                }
             }
         }
         // Only the exact identity used for an authenticated successful HTTP ingest may
@@ -302,7 +310,7 @@ namespace ThreeSM.EnduranceConnector
             }
             _pending = candidate;
             ObservationLedgerCaptureResult result;
-            if (!Coordinator.TryCapture(candidate, out result, Eligible))
+            if (!Coordinator.TryCapture(candidate, out result, out _waitingForLease, Eligible))
             {
                 LastCaptureDiagnostic = "capture_waiting_for_lease_or_store";
                 return true;
@@ -335,13 +343,38 @@ namespace ThreeSM.EnduranceConnector
         {
             if (_pending == null || !Eligible() || _captureBlocked) return;
             ObservationLedgerCaptureResult result;
-            if (Coordinator.TryCapture(_pending, out result, Eligible))
+            if (Coordinator.TryCapture(_pending, out result, out _waitingForLease, Eligible))
+                ApplyPending(result);
+        }
+
+        // Synchronous, under _gate and the finishing send's lease. Never carry a
+        // missed acquisition across a denial, or loop on a failed publication.
+        private void RetryBusyCapture(Func<ObservationLedgerCandidate, ObservationLedgerCaptureResult> capture)
+        {
+            if (!_waitingForLease) return;
+            _waitingForLease = false;
+            if (_intakeStopped || _pending == null || _captureBlocked) return;
+            try
             {
-                // This exact candidate already belongs to the OBS lane. A later refusal
-                // has no retained source aggregate and cannot generate a legacy row.
-                if (!ApplyCapture(result) && _pending == null)
-                    LastCaptureDiagnostic = "pending_definitively_refused_no_legacy_copy";
+                if (!Eligible() || !_fence.IsCurrent(_pending.Binding)
+                    || ObservationWire.Required(_pending.RowJson) > WireLevel()) return;
+                var result = capture(_pending);
+                if (result != null) ApplyPending(result);
             }
+            catch (Exception)
+            {
+                // Never mask the completed send or assume nonpublication.
+                _captureBlocked = true;
+                LastCaptureDiagnostic = "capture_closed_unresolved";
+            }
+        }
+
+        private void ApplyPending(ObservationLedgerCaptureResult result)
+        {
+            // This exact candidate already belongs to the OBS lane. A later refusal
+            // has no retained source aggregate and cannot generate a legacy row.
+            if (!ApplyCapture(result) && _pending == null)
+                LastCaptureDiagnostic = "pending_definitively_refused_no_legacy_copy";
         }
 
         public async Task<ObservationPairTransitionResult> TransitionAsync(
@@ -419,7 +452,8 @@ namespace ThreeSM.EnduranceConnector
                         ObservationWireLevel level;
                         lock (_gate) level = WireLevel();
                         result = await Coordinator.SendOnceAsync(buildCore(), endpoint, nowUtc, cancel,
-                            () => { lock (_gate) return CanSend(expected) && Eligible(); }, finalizeBody, permit, level).ConfigureAwait(false);
+                            () => { lock (_gate) return CanSend(expected) && Eligible(); }, finalizeBody, permit, level,
+                            _gate, RetryBusyCapture).ConfigureAwait(false);
                         if (result.Status != ObservationSendStatus.PermissionChanged) break;
                     }
                     if (!result.SafeToBypass && result.Status != ObservationSendStatus.LeaseTimeout) return result;
