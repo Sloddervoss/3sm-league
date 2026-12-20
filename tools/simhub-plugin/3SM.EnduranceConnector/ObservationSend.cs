@@ -876,11 +876,23 @@ namespace ThreeSM.EnduranceConnector
         // Never acquire host/launch/outbox under admission; provider is local IO only.
         private readonly object _admission = new object();
         private bool _pairing;
+        private Action _retireAtPairEnd;
 
         private void FinishPair()
         {
-            lock (_admission) _pairing = false;
-            ReleaseLease();
+            try
+            {
+                lock (_admission)
+                {
+                    _pairing = false;
+                    // Both terminal paths have now processed any late fence. Finish
+                    // the already admitted Stop receipt before releasing this lease.
+                    var retire = _retireAtPairEnd;
+                    _retireAtPairEnd = null;
+                    retire?.Invoke();
+                }
+            }
+            finally { ReleaseLease(); }
         }
 
         // Under admission. Never invoke a second constructor/Load after ambiguous IO.
@@ -921,13 +933,30 @@ namespace ThreeSM.EnduranceConnector
             return CaptureLocal(candidate, out result, null, host, consent);
         }
 
-        internal bool RetireRevokedClaim(ObservationLedgerCandidate candidate, ObservationLedgerCaptureResult decision)
+        internal bool RetireRevokedClaim(ObservationLedgerCandidate candidate, ObservationLedgerCaptureResult decision,
+            bool stopping, out Task<bool> deferred)
         {
+            deferred = null;
             if (Monitor.IsEntered(_admission) || !TryBeginOperation()) return false;
             try
             {
                 lock (_admission)
-                    return !_pairing && !IsDisposed && _ledger != null && _ledger.RetireRevokedClaim(candidate, decision);
+                {
+                    if (IsDisposed || _ledger == null) return false;
+                    if (!_pairing) return _ledger.RetireRevokedClaim(candidate, decision);
+                    if (!stopping || _retireAtPairEnd != null) return false;
+
+                    // Registration and FinishPair share admission. The active pair owns
+                    // this work through disposal; never call back into host under admission.
+                    var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    deferred = completion.Task;
+                    _retireAtPairEnd = () =>
+                    {
+                        try { completion.TrySetResult(_ledger.RetireRevokedClaim(candidate, decision)); }
+                        catch (Exception) { completion.TrySetResult(false); }
+                    };
+                    return false;
+                }
             }
             finally { EndOperation(); }
         }

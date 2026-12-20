@@ -68,6 +68,7 @@ internal static class MeasurementObservationHostTests
         Concurrency(counted).GetAwaiter().GetResult();
         FinalBudgetAndKillRestart(counted).GetAwaiter().GetResult();
         StorageFaults(counted);
+        StopDuringPair(counted).GetAwaiter().GetResult();
         GoldenOff(counted);
         Epochs(counted);
         PairMetadata(counted);
@@ -1132,6 +1133,74 @@ internal static class MeasurementObservationHostTests
         public void Move(string temp, string target) { _real.Move(temp, target); }
         public void Delete(string path) { if (!_faults.IgnoreDelete) _real.Delete(path); }
         public void Preserve(string source, string target) { _real.Preserve(source, target); }
+    }
+
+    private static async Task StopDuringPair(Action<string, bool, string> check)
+    {
+        foreach (var mode in new[] { "pairStop", "pairCancel", "timeout", "foreign" })
+        {
+            var key = "OH-stop-" + mode;
+            var dir = DirectoryFor(key);
+            var path = Path.Combine(dir, "obs.json");
+            var tmp = path + ".tmp";
+            var faults = new Faults { Before = true };
+            var handler = new Handler();
+            using var http = new HttpClient(handler);
+            var box = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+            ObservationLedgerStore ledger = null;
+            using var host = new ObservationProducerHost(box, new MeasurementIdFactory(), Identity(), () => true, () => true,
+                fence => ledger = new ObservationLedgerStore(path, fence, new ObservationLedgerOptions(), new Files(faults), faults),
+                new HttpObservationSendTransport(http, 16384), () => "{}", null, () => T0.AddMinutes(1),
+                new ObservationSendOptions { PairTransitionTimeoutMilliseconds = mode == "timeout" ? 350 : 15000 });
+            Tick(host, 0, 1); Tick(host, 1, 1); host.EndSession("session_end");
+            var old = host.PendingCandidate;
+            faults.Before = false;
+            check(key + "-claim", old != null && host.LastCaptureDiagnostic == "NotCommitted" && ledger.ReservationCount == 1
+                && !File.Exists(path) && File.ReadAllText(tmp).Contains(old.Uid), "first write staged but not published");
+            var started = Barrier(); var release = Barrier(); var canceled = false;
+            var pair = host.TransitionAsync(async token =>
+            {
+                started.SetResult(true);
+                if (mode == "pairCancel")
+                {
+                    try { await Task.Delay(Timeout.Infinite, token); }
+                    catch (OperationCanceledException) { canceled = true; }
+                    return null;
+                }
+                await release.Task;
+                return Identity(8);
+            }, CancellationToken.None);
+            await Bounded(started.Task);
+            if (mode == "timeout")
+            {
+                await Bounded(pair);
+                check(key + "-timeout", (await pair).Status == ObservationPairTransitionStatus.TimedOut, "caller bounded");
+            }
+            await Bounded(Task.Run(() => { host.Stop(); host.Stop(); host.Dispose(); }));
+            if (mode != "pairCancel")
+            {
+                check(key + "-owned", !host.Settlement.IsCompleted && !host.Coordinator.Settlement.IsCompleted
+                    && host.Coordinator.LeaseHeld && ledger.ReservationCount == 1 && File.Exists(tmp)
+                    && host.Coordinator.CurrentBinding.PairingGeneration == 7, "no retirement while callback lives");
+                if (mode == "foreign") File.WriteAllText(tmp, "other evidence");
+            }
+            release.TrySetResult(true);
+            await Bounded(pair); await Bounded(host.Settlement);
+            check(key + "-terminal", (await pair).CallbackInvoked && host.Coordinator.Settlement.IsCompleted
+                && !host.Coordinator.LeaseHeld && host.Coordinator.CurrentBinding.PairingGeneration == (mode == "pairCancel" ? 7 : 8)
+                && canceled == (mode == "pairCancel") && handler.Calls == 0 && box.LapCount == 0 && !File.Exists(path),
+                "actual cancellation or late fence without publication");
+            if (mode == "foreign")
+            {
+                check(key + "-closed", ledger.IsFailedClosed && ReferenceEquals(old, host.PendingCandidate)
+                    && ledger.ReservationCount == 1 && File.ReadAllText(tmp) == "other evidence", "recheck proof at terminal boundary");
+                continue;
+            }
+            var restart = new ObservationLedgerStore(path);
+            check(key + "-restart", !restart.IsFailedClosed && restart.EntryCount == 0 && !File.Exists(tmp)
+                && host.PendingCandidate == null && ledger.ReservationCount == 0 && ledger.ReservedBytes == restart.ReservedBytes,
+                "exact claim retired before settlement, clean restart");
+        }
     }
 
     private static void StorageFaults(Action<string, bool, string> check)

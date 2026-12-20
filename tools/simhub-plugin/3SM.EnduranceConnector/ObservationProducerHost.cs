@@ -408,7 +408,22 @@ namespace ThreeSM.EnduranceConnector
         private void SettleRevokedClaim()
         {
             if (_retryDecision == null || _pending == null || ReferenceEquals(_pendingConsent, _consentEpoch)) return;
-            if (!Coordinator.RetireRevokedClaim(_pending, _retryDecision)) return;
+            Task<bool> deferred;
+            if (Coordinator.RetireRevokedClaim(_pending, _retryDecision, _intakeStopped, out deferred))
+                ClearRetiredClaim();
+            else if (deferred != null) Own(FinishRetirementAsync(deferred, _pending, _retryDecision));
+        }
+
+        private async Task FinishRetirementAsync(Task<bool> deferred, ObservationLedgerCandidate candidate,
+            ObservationLedgerCaptureResult decision)
+        {
+            if (!await deferred.ConfigureAwait(false)) return;
+            lock (_gate)
+                if (ReferenceEquals(_pending, candidate) && ReferenceEquals(_retryDecision, decision)) ClearRetiredClaim();
+        }
+
+        private void ClearRetiredClaim()
+        {
             _pending = null;
             _retryDecision = null;
             _captureBlocked = false;
