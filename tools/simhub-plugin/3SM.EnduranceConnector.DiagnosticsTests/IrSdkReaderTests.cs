@@ -138,7 +138,7 @@ internal static class IrSdkReaderTests
             string.Join(",", IrSdkChannels.BrakeLinePressure));
 
         SnapshotLayout(check);
-        return 24;
+        return 25;
     }
 
     private static void SnapshotLayout(Action<string, bool, string> check)
@@ -177,6 +177,14 @@ internal static class IrSdkReaderTests
         var array = reader.Snapshot();
         check("SDK-24 changed count vetoes scalar", array.ReadScalar("LFspeed", IrSdkImage.TypeFloat) == null
             && array.ReadNumber("LFspeed") == 19, Number(array, "LFspeed"));
+        var descriptors = typeof(IrSdkImage).GetField("_variables", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic);
+        string Unit(IrSdkImage frame) => ((System.Collections.Generic.Dictionary<string, IrSdkVariable>)
+            descriptors.GetValue(frame))["LFspeed"].Unit;
+        view.Write(VarHeaderOffset + 112, (byte)'f');
+        var changed = reader.Snapshot();
+        check("SDK-25 unit alone invalidates cached layout", changed.TickCount == array.TickCount &&
+            Unit(array) == "m/s" && Unit(changed) == "f/s", Unit(array) + " -> " + Unit(changed));
     }
 
     private static byte[] BuildImage()
