@@ -440,33 +440,68 @@ namespace ThreeSM.EnduranceConnector
             {
                 using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, _shutdown.Token))
                 {
-                    return await Coordinator.TransitionAsync(token =>
+                    var started = false;
+                    var dispatch = CancellationToken.None;
+                    var result = await Coordinator.TransitionAsync(token =>
                     {
+                        dispatch = token;
                         lock (_launch)
                         lock (_gate)
                         {
                             if (_ended || token.IsCancellationRequested) return Task.FromResult(ObservationPairCommit.Failed("stopped"));
+                            // Reserve the launch boundary; no send can cross it while queued.
+                            var callback = Task.Run(() => CommitIdentityAsync(commit, token, () =>
+                            {
+                                if (_ended || cancel.IsCancellationRequested || token.IsCancellationRequested) return false;
+                                started = true;
+                                return true;
+                            }));
                             _transitioning = true;
-                            // Unknown remote outcome/local rollback never restores old auth.
-                            RevokeIntake();
-                            _identity = new ObservationProducerIdentity(null, null);
-                            // Pair/Unpair invalidates readiness before any next HTTP.
-                            PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
-                            var callback = Task.Run(() => CommitIdentityAsync(commit, token));
                             Own(callback);
                             return callback;
                         }
                     }, linked.Token).ConfigureAwait(false);
+                    // The coordinator invoked our wrapper, not necessarily the plugin.
+                    // On timeout the worker token is already canceled. The same gate at
+                    // dispatch means a false result can never be followed by a late start.
+                    lock (_gate)
+                    {
+                        if (started || !result.CallbackInvoked) return result;
+                        var status = cancel.IsCancellationRequested || linked.IsCancellationRequested || _ended
+                            ? ObservationPairTransitionStatus.Canceled
+                            : dispatch.IsCancellationRequested ? ObservationPairTransitionStatus.TimedOut : result.Status;
+                        return new ObservationPairTransitionResult(status, false, null, "pair_not_started");
+                    }
                 }
             }
             finally { lock (_gate) { _operations--; CompleteSettlement(); } }
         }
 
         private async Task<ObservationPairCommit> CommitIdentityAsync(
-            Func<CancellationToken, Task<ObservationProducerIdentity>> commit, CancellationToken cancel)
+            Func<CancellationToken, Task<ObservationProducerIdentity>> commit, CancellationToken cancel, Func<bool> tryStart)
         {
             try
             {
+                lock (_gate)
+                {
+                    if (_ended || cancel.IsCancellationRequested) return ObservationPairCommit.Failed("stopped");
+                    var previous = _identity;
+                    RevokeIntake();
+                    _identity = new ObservationProducerIdentity(null, null);
+                    PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
+                    if (!tryStart())
+                    {
+                        // Only before dispatch is the old identity still proven. Do not
+                        // restore a grant, a discarded segment or a revoked capture.
+                        if (!_ended)
+                        {
+                            _identity = previous;
+                            _legacy.Bind(ActiveBinding);
+                            PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
+                        }
+                        return ObservationPairCommit.Failed("stopped");
+                    }
+                }
                 var identity = await commit(cancel).ConfigureAwait(false);
                 if (identity == null) return ObservationPairCommit.Failed("identity_unproven");
                 lock (_gate)

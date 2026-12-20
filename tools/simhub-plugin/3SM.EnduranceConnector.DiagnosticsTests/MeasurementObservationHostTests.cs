@@ -527,8 +527,100 @@ internal static class MeasurementObservationHostTests
         }
     }
 
+    private static async Task CanceledLaunch(Action<string, bool, string> check)
+    {
+        var dir = DirectoryFor("canceled-launch");
+        using var cancel = new CancellationTokenSource();
+        using var http = new HttpClient(new Handler());
+        var box = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+        using var host = new ObservationProducerHost(box,
+            new MeasurementIdFactory(), Identity(), () => true, () => false, fence => throw new InvalidOperationException(),
+            new HttpObservationSendTransport(http, 16384), () => "{}", null, () => T0);
+        var started = Barrier(); var release = Barrier();
+        var old = host.Snapshot();
+        var send = Task.Run(() => host.SendAsync(() => "{}", Endpoint, old, T0, null, () =>
+        {
+            started.TrySetResult(true);
+            if (!release.Task.Wait(10000)) throw new TimeoutException("legacy launch");
+            return Task.CompletedTask;
+        }, CancellationToken.None));
+        await Bounded(started.Task);
+        int calls = 0;
+        var pair = Task.Run(() => host.TransitionAsync(token =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult(Identity(8));
+        }, cancel.Token));
+        try
+        {
+            var pairing = typeof(ObservationSendCoordinator).GetField("_pairing",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            if (!SpinWait.SpinUntil(() => (bool)pairing.GetValue(host.Coordinator), 5000)) throw new TimeoutException("pair admission");
+            cancel.Cancel();
+        }
+        finally { release.TrySetResult(true); }
+        await Bounded(Task.WhenAll(pair, send));
+        check("OH-launch-cancel", pair.Result.Status == ObservationPairTransitionStatus.Canceled
+            && !pair.Result.CallbackInvoked && calls == 0 && ReferenceEquals(old, host.Snapshot())
+            && !host.Coordinator.LeaseHeld, "cancellation behind legacy launch never dispatched core or revoked identity");
+        // Hold the worker at the host gate until after cancellation. A queued task
+        // is not a started commit, even if the coordinator hands off its lease.
+        using var queuedCancel = new CancellationTokenSource();
+        var gate = typeof(ObservationProducerHost).GetField("_gate",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(host);
+        Task<ObservationPairTransitionResult> queued;
+        lock (gate)
+        {
+            queued = host.TransitionAsync(token =>
+            {
+                Interlocked.Increment(ref calls);
+                return Task.FromResult(Identity(8));
+            }, queuedCancel.Token);
+            queuedCancel.Cancel();
+        }
+        await Bounded(queued);
+        check("OH-launch-queued", queued.Result.Status == ObservationPairTransitionStatus.Canceled
+            && !queued.Result.CallbackInvoked && calls == 0 && ReferenceEquals(old, host.Snapshot()),
+            "queued worker canceled before dispatch retains the valid binding");
+        using var preparing = new CancellationTokenSource();
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var epoch = typeof(ObservationProducerHost).GetField("_consentEpoch", flags);
+        var previous = epoch.GetValue(host);
+        var binding = box.ActiveBinding;
+        if (!SpinWait.SpinUntil(() => !host.Coordinator.LeaseHeld, 5000)) throw new TimeoutException("queued lease");
+        Task cancellation;
+        Task<ObservationPairTransitionResult> preparation;
+        lock (typeof(MeasurementOutbox).GetField("_gate", flags).GetValue(box))
+        {
+            preparation = host.TransitionAsync(token =>
+            {
+                Interlocked.Increment(ref calls);
+                return Task.FromResult(Identity(8));
+            }, preparing.Token);
+            if (!SpinWait.SpinUntil(() => !ReferenceEquals(previous, epoch.GetValue(host)), 5000))
+                throw new TimeoutException("pair preparation");
+            cancellation = Task.Run(() => preparing.Cancel());
+            if (!SpinWait.SpinUntil(() => preparing.IsCancellationRequested, 5000)) throw new TimeoutException("cancel preparation");
+        }
+        await Bounded(Task.WhenAll(preparation, cancellation));
+        check("OH-launch-prepare", !preparation.Result.CallbackInvoked && calls == 0 && ReferenceEquals(old, host.Snapshot())
+            && binding != null && box.ActiveBinding == binding, "cancellation during intake revocation never reached core or broke binding");
+        int retries = 0;
+        var retry = await host.TransitionAsync(token =>
+        {
+            Interlocked.Increment(ref retries);
+            return Task.FromResult(Identity(9));
+        }, CancellationToken.None);
+        host.Stop();
+        await Bounded(host.Settlement);
+        check("OH-launch-retry", retry.Committed && retry.CallbackInvoked && retries == 1 && calls == 0
+            && host.Coordinator.CurrentBinding.PairingGeneration == 9 && !host.Coordinator.LeaseHeld,
+            "only retry starts and publishes; no late callback through settlement");
+    }
+
     private static async Task Lifecycle(Action<string, bool, string> check)
     {
+        await CanceledLaunch(check);
         var dir = DirectoryFor("lifecycle");
         var providerCalls = 0;
         var handler = new Handler();
@@ -549,8 +641,13 @@ internal static class MeasurementObservationHostTests
             }, CancellationToken.None);
             await Bounded(entered.Task);
             await Bounded(pair);
-            check("OH31", pair.Result.Status == ObservationPairTransitionStatus.TimedOut && host.Coordinator.LeaseHeld
+            check("OH31", pair.Result.CallbackInvoked && pair.Result.Status == ObservationPairTransitionStatus.TimedOut && host.Coordinator.LeaseHeld
                 && !host.Snapshot().HasAuthorization, "bounded public timeout does not restore old auth or release callback lease");
+            var overlaps = 0;
+            var overlap = await host.TransitionAsync(token => { overlaps++; return Task.FromResult(Identity(9)); }, CancellationToken.None);
+            check("OH-launch-owned", overlap.Status == ObservationPairTransitionStatus.LeaseTimeout
+                && !overlap.CallbackInvoked && overlaps == 0 && host.Coordinator.LeaseHeld,
+                "running callback excludes retry even after its caller timed out");
             var legacyCalls = 0;
             await host.SendAsync(() => "{}", Endpoint, old, T0, null,
                 () => { legacyCalls++; return Task.CompletedTask; }, CancellationToken.None);
