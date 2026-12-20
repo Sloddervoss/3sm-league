@@ -24,6 +24,8 @@ class EnduranceConnectorPlugin
     const int MaxPayloadBytes = 24000;
     readonly object _settingsGate = new(), _sendGate = new();
     readonly WearLaunchGate _wearLaunch = new();
+    readonly TyreSnapshotTracker _tyreTracker = new();
+    ObservationReadinessCache _observationReadiness;
     readonly Task _activeSend = null, _activePairing = null;
     int _ending, _pairingBusy = 0;
     bool UpdateRequired = false;
@@ -68,7 +70,7 @@ class EnduranceConnectorPlugin
             new MeasurementIdFactory(), new ObservationProducerIdentity(Token, Settings.ObservationBinding()),
             () => Settings.ObservationOptIn, () => mixed, f => new ObservationLedgerStore(Path.Combine(dir, "ledger"), f),
             new VisitTransport(this, new HttpObservationSendTransport(http, 16384)), () => "{}", new MeasurementLimits(),
-            () => now, null, cache, i => Settings.UseCentralRelay && i.Token == _deviceToken
+            () => now, null, _observationReadiness = cache, i => Settings.UseCentralRelay && i.Token == _deviceToken
                 && ObservationBindingFence.SameBinding(i.Binding, Settings.ObservationBinding()));
 
     void Post(bool mixed, string edit)
@@ -97,9 +99,10 @@ class EnduranceConnectorPlugin
             if ((edit == "at-launch" || edit == "late-off") && !late) { late = body.Contains("\"pitVisits\":["); Edit(); }
             return body;
         }
-        string Core() => SerializePermittedTelemetry(frame);
+        var identity = host.Snapshot();
+        string Core() => SerializePermittedTelemetry(frame, identity);
         relay.Respond(202, Grant);
-        host.SendAsync(Core, new Uri(Url), host.Snapshot(), now, FinalizeBody, async () => {
+        host.SendAsync(Core, new Uri(Url), identity, now, FinalizeBody, async () => {
             legacy = true;
             using var request = new HttpRequestMessage(HttpMethod.Post, Url);
             using var response = await MeasurementSender.LaunchLegacyV3(http, request, _wearLaunch, null,

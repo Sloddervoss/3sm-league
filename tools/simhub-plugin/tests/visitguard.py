@@ -21,7 +21,7 @@ parts = [
     section('private readonly object _visitGate', 'private string _visitSegment'),
     section('internal void UpdateSettings(', 'internal void ApplyDiagnosticsSettings('),
     section('private void RefreshVisitAuthority(', 'private void ObservePitTick('),
-    section('private string SerializePermittedTelemetry(', 'private V3Tyre CaptureTyre('),
+    section('private bool WearEvidenceValid(', 'private V3Tyre CaptureTyre('),
     section('private static string SerializeWithinBudget(', 'private static string UnprotectToken('),
     section('private static string Serialize(object', 'private static T Deserialize<T>('),
     section('private ObservationProducerIdentity CommitProspectiveObservation(', 'private void ObserveObservationReadiness(')
