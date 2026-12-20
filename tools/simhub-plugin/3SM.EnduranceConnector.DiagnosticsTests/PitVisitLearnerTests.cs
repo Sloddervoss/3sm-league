@@ -389,6 +389,53 @@ internal static class PitVisitLearnerTests
         foreach (var prefix in new[] { "sim-uid", "sim-sub", "sim-event" })
             check("pitcaller/range-" + prefix, ValidRace(prefix + "2147483647-s1000") && !ValidRace(prefix + "2147483648-s0")
                 && !ValidRace(prefix + "1-s1001") && !ValidRace(prefix + "01-s3"), "session bounds");
+        // A host can evict every shared regex between callbacks. No parsing
+        // machinery should need rebuilding to check the next live identity.
+        const string transport = "simhub-0123456789abcdef0123456789abcdef";
+        var raceSession = new V3Session { SessionType = "Race", SessionTimeSeconds = 1, ObservedSessionId = "sim-sub11-s3" };
+        int cacheSize = System.Text.RegularExpressions.Regex.CacheSize;
+        try
+        {
+            System.Text.RegularExpressions.Regex.CacheSize = 0;
+            long beforeValidation = GC.GetAllocatedBytesForCurrentThread();
+            bool admitted = limits.Valid(transport, raceSession, identity);
+            long validationBytes = GC.GetAllocatedBytesForCurrentThread() - beforeValidation;
+            check("pitcaller/validation", admitted && validationBytes < 1024, "validation bytes " + validationBytes);
+        }
+        finally { System.Text.RegularExpressions.Regex.CacheSize = cacheSize; }
+        check("pitcaller/transport", !limits.Valid(transport + "\n", raceSession, identity)
+            && !limits.Valid(transport.Replace('a', 'A'), raceSession, identity), "exact lower hex");
+        var changed = limits.Snapshot();
+        changed.Segment = "seg-0123456789aG";
+        check("pitcaller/segment", !changed.Valid(transport, raceSession, identity), "exact segment");
+        changed.Segment = limits.Segment;
+        changed.Version = "00000.99999.0.1";
+        check("pitcaller/version-width", changed.Valid(transport, raceSession, identity), "four decimal groups");
+        foreach (var bad in new[] { "1.2.3", "1.2.3.4.", "1..2.3", "1.2.３.4", "1.2.3.000000" })
+        {
+            changed.Version = bad;
+            check("pitcaller/version-" + bad, !changed.Valid(transport, raceSession, identity), "strict version");
+        }
+        foreach (var bad in new[] { "sim-uid0-s0", "sim-sub1-s00", "sim-event1-s0100", "sim-event1-s1000\n", "sim-sub1-s", "sim-uid1-s٣" })
+            check("pitcaller/race-" + bad.Trim(), !ValidRace(bad), "strict session");
+        // Change policy and UTC independently on the same tick object. Keep
+        // platform-specific ParseExact behavior even outside canonical wire text.
+        changed.Version = limits.Version;
+        changed.Utc = new DateTime(2024, 2, 29, 23, 59, 59, DateTimeKind.Utc).AddTicks(1234560);
+        foreach (var stamp in new[] { "2024-02-29T23:59:59.123456Z", "2024-02-29T23:59:59.123457Z",
+            "2023-02-29T12:00:00.000000Z", "0001-01-01T00:00:00.000000Z", "0000-01-01T00:00:00.000000Z",
+            "2022-10-10T24:00:00.000000Z", "2022-10-10T10:60:00.000000Z", "2016-12-31T23:59:60.000000Z",
+            "2022-10-10T10:00:00.00000xZ", "2022-10-10T10:00:00.000000Z\0", "2022-10-10T10:00:00.000000z", null })
+        {
+            changed.PolicyTime = stamp;
+            bool expected = DateTime.TryParseExact(stamp, PitVisitTick.Stamp, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
+                out var parsed) && parsed <= changed.Utc;
+            check("pitcaller/policy-" + stamp?.TrimEnd('\0'), changed.Valid(transport, raceSession, identity) == expected, "policy time");
+        }
+        changed.PolicyTime = "2024-02-29T23:59:59.123456Z";
+        changed.Utc = changed.Utc.AddTicks(-1);
+        check("pitcaller/future-policy", !changed.Valid(transport, raceSession, identity), "one tick before grant");
         foreach (var mode in new[] { "ok", "traffic", "no-grant", "failed", "epoch", "gap", "interrupt", "tow", "wet", "clock", "driver", "no-sdk", "caution", "revoked", "late-grant", "counter", "counter-repeat", "sdk-clock",
             "early", "sdkback", "reverse", "shift", "partial", "conflict", "unknown-service", "drive", "drive-conflict", "direct-time" })
         {

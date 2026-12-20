@@ -4,7 +4,6 @@ namespace ThreeSM.EnduranceConnector
     using System.Collections.Generic;
     using System.Globalization;
     using System.Runtime.Serialization;
-    using System.Text.RegularExpressions;
 
     // Per callback, nooit uit het latere uploadframe. Alleen de policytijd van
     // de onderhandelde capability mag een afzonderlijke route reserveren.
@@ -39,27 +38,94 @@ namespace ThreeSM.EnduranceConnector
 
         internal bool Valid(string transport, V3Session session, V3Identity id)
         {
-            DateTime policy;
-
             return !string.IsNullOrEmpty(Binding) && StartSequence == false && Utc.Kind == DateTimeKind.Utc
                 && (PolicyVersion == 1 || PolicyVersion == 2)
-                && DateTime.TryParseExact(PolicyTime, Stamp, CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out policy) && policy <= Utc
-                && Regex.IsMatch(Segment ?? "", @"\Aseg-[0-9a-f]{12}\z")
-                && Regex.IsMatch(Version ?? "", @"\A[0-9]{1,5}(?:\.[0-9]{1,5}){3}\z")
-                && Regex.IsMatch(transport, @"\Asimhub-[0-9a-f]{32}\z")
+                && PolicyStarted(PolicyTime, Utc)
+                && HexId(Segment, "seg-", 12) && ValidVersion(Version) && HexId(transport, "simhub-", 32)
                 && ValidRace(session.ObservedSessionId)
                 && session.SessionType == "Race" && session.SessionTimeSeconds <= 604800
                 && Text(id.CurrentDriverId) && Text(id.CarId) && (id.TrackConfig == null || Text(id.TrackConfig));
         }
 
+        // Fast path only for the exact Gregorian wire shape. Leave exceptional
+        // cases (including OS leap-second support) to the original parser.
+        private static bool PolicyStarted(string stamp, DateTime utc)
+        {
+            if (stamp != null && stamp.Length == 27 && stamp[4] == '-' && stamp[7] == '-' && stamp[10] == 'T'
+                && stamp[13] == ':' && stamp[16] == ':' && stamp[19] == '.' && stamp[26] == 'Z')
+            {
+                int year = Digits(stamp, 0, 4), month = Digits(stamp, 5, 2), day = Digits(stamp, 8, 2);
+                int hour = Digits(stamp, 11, 2), minute = Digits(stamp, 14, 2), second = Digits(stamp, 17, 2);
+                int micros = Digits(stamp, 20, 6);
+                if (year > 0 && month >= 1 && month <= 12 && day > 0 && day <= DateTime.DaysInMonth(year, month)
+                    && hour >= 0 && hour < 24 && minute >= 0 && minute < 60 && second >= 0 && second < 60 && micros >= 0)
+                {
+                    var time = new DateTime(year, month, day, hour, minute, second, DateTimeKind.Utc);
+                    return time.Ticks + micros * 10L <= utc.Ticks;
+                }
+            }
+            DateTime policy;
+            return DateTime.TryParseExact(stamp, Stamp, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out policy) && policy <= utc;
+        }
+
+        private static int Digits(string text, int offset, int count)
+        {
+            int value = 0;
+            for (int i = offset; i < offset + count; ++i)
+            {
+                int digit = text[i] - '0';
+                if (digit < 0 || digit > 9) return -1;
+                value = value * 10 + digit;
+            }
+            return value;
+        }
+
+        // These wire identifiers use ASCII, not culture-specific digits. Check
+        // the live strings on every callback without consulting the host regex cache.
+        private static bool HexId(string value, string prefix, int digits)
+        {
+            if (value == null || value.Length != prefix.Length + digits || !value.StartsWith(prefix, StringComparison.Ordinal)) return false;
+            for (int i = prefix.Length; i < value.Length; ++i)
+            {
+                char c = value[i];
+                if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return false;
+            }
+            return true;
+        }
+
+        private static bool ValidVersion(string version)
+        {
+            if (version == null || version.Length < 7 || version.Length > 23) return false;
+            int dots = 0, digits = 0;
+            foreach (char c in version)
+            {
+                if (c == '.' && digits > 0) { dots++; digits = 0; }
+                else if (c < '0' || c > '9' || ++digits > 5) return false;
+            }
+            return dots == 3 && digits > 0;
+        }
+
+        // A canonical, unsigned decimal is ordered by length, then ordinally.
+        private static bool DecimalAtMost(string value, int start, int end, string max)
+        {
+            int digits = end - start;
+            if (digits <= 0 || digits > max.Length || (digits > 1 && value[start] == '0')) return false;
+            for (int i = start; i < end; ++i) if (value[i] < '0' || value[i] > '9') return false;
+            return digits < max.Length || string.CompareOrdinal(value, start, max, 0, digits) <= 0;
+        }
+
         private static bool ValidRace(string race)
         {
-            // Avoid capturing and copying the number every tick. Only a ten-digit
-            // positive decimal can exceed Int32.MaxValue in this grammar.
-            if (!Regex.IsMatch(race, @"\Asim-(?:sub|event|uid)[1-9][0-9]{0,9}-s(?:0|[1-9][0-9]{0,2}|1000)\z")) return false;
-            int start = race.StartsWith("sim-event", StringComparison.Ordinal) ? 9 : 7;
-            return race.IndexOf('-', start) - start < 10 || string.CompareOrdinal(race, start, "2147483647", 0, 10) <= 0;
+            if (race == null || race.Length < 11 || race.Length > 25) return false;
+            int start;
+            if (race.StartsWith("sim-sub", StringComparison.Ordinal) || race.StartsWith("sim-uid", StringComparison.Ordinal)) start = 7;
+            else if (race.StartsWith("sim-event", StringComparison.Ordinal)) start = 9;
+            else return false;
+            int dash = race.IndexOf('-', start);
+            return race[start] != '0' && DecimalAtMost(race, start, dash, "2147483647")
+                && dash + 1 < race.Length && race[dash + 1] == 's'
+                && DecimalAtMost(race, dash + 2, race.Length, "1000");
         }
 
         private static bool Text(string value)
