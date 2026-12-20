@@ -134,6 +134,75 @@ def compile_items(tree, diagnostics=False):
     return items
 
 
+def capture_route(host, coordinator, store):
+    # Host capture no longer passes Eligible as a delegate to public TryCapture.
+    # Follow the stamped candidate through both admission checks and the writer.
+    return (ordered(method(host, 'Observe', 'TelemetrySample'),
+                    '_samplerOptions.ObservationCaptureEnabled = Eligible();',
+                    'RetryPending(); Pipeline.Observe(sample);')
+        and ordered(method(host, 'CaptureSummary'),
+                    'var consent = _consentEpoch; var epoch = _readiness?.CaptureEpoch;',
+                    'if (!Eligible()) return false;',
+                    'var candidate = ObservationLedgerCandidate.TryCreate(row, aggregate.ObservationPairingBinding, _clock(), out diagnostic);',
+                    '_pendingEpoch = epoch; if (_readiness != null) _pendingWire = ObservationWire.Required(candidate.RowJson); '
+                    '_pendingConsent = consent; _pending = candidate; ObservationLedgerCaptureResult result; '
+                    'if (!Coordinator.CaptureFromHost(this, candidate, consent, out result)) {',
+                    '} return ApplyCapture(result);')
+        and ordered(method(host, 'RetryPending'), 'if (_pending == null || _captureBlocked) return;',
+                    'if (!Coordinator.CaptureFromHost(this, _pending, _pendingConsent, out result))',
+                    'if (!ApplyCapture(result) && _pending == null)')
+        and method(coordinator, 'CaptureFromHost') == (
+            'if (host == null) throw new ArgumentNullException(""); return CaptureLocal(candidate, out result, null, host, consent);')
+        and ordered(method(coordinator, 'CaptureLocal'),
+                    'if (IsDisposed || !_bindingFence.IsCurrent(candidate.Binding) '
+                    '|| (host != null && !host.CaptureAllowed(this, candidate, consent)) '
+                    '|| (eligible != null && !eligible())) return false; '
+                    'lock (_admission) { if (_pairing || IsDisposed || !_bindingFence.IsCurrent(candidate.Binding) '
+                    '|| !EnsureLedgerLocal()) return false; }',
+                    'if (host != null && !host.CaptureAllowed(this, candidate, consent)) return false; '
+                    'lock (_admission) { if (_pairing || IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)) return false; '
+                    'result = host == null ? _ledger.Capture(candidate) : _ledger.CaptureChecked(candidate, host, consent); '
+                    'return result != null; }')
+        and method(host, 'CaptureAllowed') == (
+            'if (!Monitor.IsEntered(_gate) || !ReferenceEquals(Coordinator, owner) '
+            '|| !ReferenceEquals(consent, _consentEpoch) || !ReferenceEquals(_pending, candidate) '
+            '|| _captureBlocked) return false; try { if (Eligible()) return ReferenceEquals(consent, _consentEpoch) && !_ended; '
+            'if (_retryDecision != null) RevokeCapture(); return false; } catch (Exception) { return false; }')
+        and method(store, 'CaptureChecked').startswith(
+            'if (candidate == null) throw new ArgumentNullException(""); lock (_gate) { '
+            'if (host != null && !host.CaptureStillReady(candidate, consent)) return null;')
+        and method(host, 'CaptureStillReady') == (
+            'if (!Monitor.IsEntered(_gate) || !ReferenceEquals(_pending, candidate) '
+            '|| !ReferenceEquals(_consentEpoch, consent) || _captureBlocked) return false; '
+            'if (_readiness == null || _readiness.AllowsCapture(_pendingEpoch, _pending.Binding, _pendingWire)) return true; '
+            'if (_retryDecision != null) RevokeCapture(); return false;'))
+
+
+def leased_dispatch(host, coordinator):
+    transition = method(host, 'TransitionAsync')
+    commit = method(host, 'CommitIdentityAsync')
+    lease = method(coordinator, 'TransitionAsync')
+    return (lease.count('commit(') == 1 and 'commit(' not in transition
+        and ordered(lease,
+                    'acquired = await _lease.WaitAsync(_leaseWaitMilliseconds, cancellationToken).ConfigureAwait(false);',
+                    'if (!acquired) return new ObservationPairTransitionResult( ObservationPairTransitionStatus.LeaseTimeout, false, null, "");',
+                    'lock (_admission) _pairing = true; if (linked.IsCancellationRequested || IsDisposed)',
+                    'task = commit(linked.Token);')
+        and transition.count('CommitIdentityAsync(') == commit.count('commit(') == 1
+        and ordered(transition, 'using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, _shutdown.Token))',
+                    'var result = await Coordinator.TransitionAsync(token => { dispatch = token; lock (_launch) lock (_gate) { '
+                    'if (_ended || token.IsCancellationRequested) return Task.FromResult(ObservationPairCommit.Failed("")); '
+                    'var callback = Task.Run(() => CommitIdentityAsync(commit, token, () => { '
+                    'if (_ended || cancel.IsCancellationRequested || token.IsCancellationRequested) return false; '
+                    'started = true; return true; })); _transitioning = true; Own(callback); return callback; } '
+                    '}, linked.Token).ConfigureAwait(false);',
+                    'lock (_gate) { if (started || !result.CallbackInvoked) return result;')
+        and ordered(commit, 'try { lock (_gate) { if (_ended || cancel.IsCancellationRequested) return ObservationPairCommit.Failed("");',
+                    'if (!tryStart()) {', 'return ObservationPairCommit.Failed(""); } } '
+                    'var identity = await commit(cancel).ConfigureAwait(false);',
+                    'finally { lock (_gate) _transitioning = false; }'))
+
+
 def main():
     csproj = read(PLUGIN / "3SM.EnduranceConnector.csproj")
     tests_csproj = read(TESTS / "3SM.EnduranceConnector.DiagnosticsTests.csproj")
@@ -275,6 +344,8 @@ def main():
     # S2D source-only checks. These are not SDK/plugin execution evidence.
     raw_plugin = read(PLUGIN / "EnduranceConnectorPlugin.cs")
     host = strip_comments(read(PLUGIN / 'ObservationProducerHost.cs'))
+    coordinator = class_body(strip_comments(read(PLUGIN / 'ObservationSend.cs')), 'ObservationSendCoordinator') or ''
+    store = strip_comments(read(PLUGIN / 'ObservationLedgerStore.cs'))
     tick = method(plugin_source, 'DataUpdate')
     check('W08-host-callgraph', 'InitMeasurementLayer();' in method(plugin_source, 'Init')
         and '_observationHost = new ObservationProducerHost(' in init
@@ -294,12 +365,10 @@ def main():
         and ordered(method(plugin_source, 'End'), '_observationHost.Stop()', '_observationHost.Settlement')
         and 'Pipeline = new MeasurementPipeline(legacy, ids, _samplerOptions, CaptureSummary)' in host
         and 'Observe(freshSample());' in method(host, 'Observe', 'Func<TelemetrySample>')
-        and 'Pipeline.Observe(sample);' in method(host, 'Observe', 'TelemetrySample')
-        and 'Coordinator.TryCapture(candidate, out result, Eligible)' in method(host, 'CaptureSummary'),
+        and capture_route(host, coordinator, store),
         "static real Init/sample/End/send/Pair/Unpair/shutdown -> shared host -> real pipeline/capture seam")
-    check("W09-lease-boundary", ordered(method(host, 'TransitionAsync'), 'Coordinator.TransitionAsync(token =>',
-                                         'Task.Run(() => CommitIdentityAsync(commit, token))')
-        and "await _plugin.UnpairAsync()" in read(PLUGIN / "SettingsControl.cs")
+    check("W09-lease-boundary", leased_dispatch(host, coordinator)
+        and "await _plugin.UnpairAsync()" in strip_comments(read(PLUGIN / "SettingsControl.cs"))
         and "Task.WaitAll" not in raw_plugin,
         "static callback execution below the existing coordinator lease; awaited UI Unpair; nonblocking SDK End")
 
@@ -427,6 +496,9 @@ def main():
         and "new HttpClientHandler" not in readiness,
         "one memory-only cache feeds the legacy 202 observer and the mixed transport decorator; no POST/disk/timer/global handler")
 
+    # Revocation moved into the leased worker. Check all three publications
+    # independently: revoke before dispatch, restore only before start, commit.
+    publish = 'PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);'
     check("W15-host-readiness-predicate",
         ordered(init, 'new ObservationProducerIdentity(_deviceToken, Settings.ObservationBinding()), () => Settings.ObservationOptIn,',
                 'null, _observationReadiness, id => Settings != null && Settings.UseCentralRelay '
@@ -451,16 +523,41 @@ def main():
             'sample.ObservationLapContext = sameTickContext; var level = sample.ObservationPairingBinding != null ? WireLevel() : ObservationWireLevel.V1; '
             'sample.ObservationSchemaVersion = level >= ObservationWireLevel.V2 ? 2 : 1; '
             'sample.LineV1Enabled = _lineAtFactoryStart != false && level == ObservationWireLevel.Line; }')
-        and ordered(method(class_body(host, 'OwnedTransport') or '', 'SendAsync'),
-                    'if (!ObservationBindingFence.SameBinding(envelope.Binding, _host._identity.Binding) || envelope.Token != _host._identity.Token)',
-                    'return Task.FromResult(ObservationTransportResponse.BindingChanged());',
-                    'if (!_host.Eligible()) return Task.FromResult(ObservationTransportResponse.PermissionChanged());',
-                    'var task = _inner.SendAsync(envelope, guard, cancel);')
-        and ordered(method(host, 'SendAsync'), 'if (!CanSend(expected)) return null; mixed = Eligible();',
-                    'if (mixed)', 'Coordinator.SendOnceAsync(', 'return CanSend(expected) && Eligible();',
-                    'if (!CanSend(expected) || cancel.IsCancellationRequested) return result; send = legacySend();')
-        and all('PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);' in method(host, name)
-                for name in ('TransitionAsync', 'CommitIdentityAsync', 'ObserveIngestAsync'))
+        and method(class_body(host, 'OwnedTransport') or '', 'SendAsync') == (
+            'lock (_host._launch) { lock (_host._gate) { '
+            'if (!ObservationBindingFence.SameBinding(envelope.Binding, _host._identity.Binding) || envelope.Token != _host._identity.Token) '
+            'return Task.FromResult(ObservationTransportResponse.BindingChanged()); '
+            'if (!_host.Eligible()) return Task.FromResult(ObservationTransportResponse.PermissionChanged()); '
+            'var level = _host.WireLevel(); foreach (var row in envelope.Rows) '
+            'if (row.Lane == ObservationAckLane.Observation && ObservationWire.Required(row.RowJson) > level) '
+            'return Task.FromResult(ObservationTransportResponse.PermissionChanged()); } '
+            'var task = _inner.SendAsync(envelope, guard, cancel); _host.Own(task); return task; }')
+        and ordered(method(host, 'SendAsync', 'Func<string>'),
+                    'lock (_gate) { if (!CanSend(expected)) return null; mixed = Eligible(); }',
+                    'if (mixed) {', 'result = await Coordinator.SendOnceAsync(core, endpoint, nowUtc, cancel, '
+                    '() => { lock (_gate) return CanSend(expected) && Eligible(); }, finalizeBody, permit, level).ConfigureAwait(false);',
+                    'if (!result.SafeToBypass && result.Status != ObservationSendStatus.LeaseTimeout) return result; } '
+                    'Task send; lock (_launch) { lock (_gate) if (!CanSend(expected) || cancel.IsCancellationRequested) return result; '
+                    'send = legacySend(); Own(send); } await send.ConfigureAwait(false);')
+        and ordered(method(host, 'TransitionAsync'), 'await Coordinator.TransitionAsync(token => {',
+                    'var callback = Task.Run(() => CommitIdentityAsync(commit, token, () => {',
+                    '_transitioning = true; Own(callback); return callback;')
+        and method(host, 'CommitIdentityAsync') == (
+                    'try { lock (_gate) { if (_ended || cancel.IsCancellationRequested) return ObservationPairCommit.Failed(""); '
+                    'var previous = _identity; RevokeIntake(); _identity = new ObservationProducerIdentity(null, null); ' + publish + ' '
+                    'if (!tryStart()) { if (!_ended) { _identity = previous; _legacy.Bind(ActiveBinding); ' + publish +
+                    ' } return ObservationPairCommit.Failed(""); } } var identity = await commit(cancel).ConfigureAwait(false); '
+                    'if (identity == null) return ObservationPairCommit.Failed(""); lock (_gate) { '
+                    '_identity = identity; if (!_ended) _legacy.Bind(ActiveBinding); ' + publish +
+                    ' } return ObservationPairCommit.CommittedWith(identity.Binding); } finally { lock (_gate) _transitioning = false; }')
+        and ordered(method(host, 'ObserveIngestAsync'),
+                    'await Coordinator.TransitionAsync(token => { lock (_launch) lock (_gate) {',
+                    'if (!CanSend(expected) || token.IsCancellationRequested || !_optIn() || !_readiness.CanUpgrade(request, status, body))',
+                    'var upgraded = durableUpgrade(expected); if (upgraded == null) return Task.FromResult(ObservationPairCommit.Failed("")); '
+                    'RevokeIntake(); _identity = upgraded; _legacy.Bind(ActiveBinding); '
+                    'if (!string.Equals(expected.Token, upgraded.Token, StringComparison.Ordinal) '
+                    '|| !_readiness.TryCarryAfterUpgrade(request, upgraded)) ' + publish +
+                    ' return Task.FromResult(ObservationPairCommit.CommittedWith(upgraded.Binding));')
         and 'cache.SetCurrentIdentity(identity.Binding, identity.HasAuthorization, reasonCode)' in method(host, 'PublishReadinessIdentity')
         and 'InvalidateReadinessLifetime(ObservationReadinessReasons.HostStopped);' in method(host, 'Stop')
         and 'cache.InvalidateLifetime(reasonCode)' in method(host, 'InvalidateReadinessLifetime')
