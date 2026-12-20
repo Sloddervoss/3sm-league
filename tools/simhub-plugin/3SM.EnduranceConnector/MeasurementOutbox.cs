@@ -709,6 +709,23 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         public void Load()
         {
+            LoadCore();
+        }
+
+        internal void LoadWithDiagnostics(Action<string> warn)
+        {
+            // Only slots from this load, never persisted totals. Log outside the lock and I/O catch.
+            var slots = LoadCore();
+            if (slots.Events == 0 && slots.Laps == 0) return;
+            try
+            {
+                warn(string.Format(CultureInfo.InvariantCulture, "unbound_v1 events={0} laps={1}", slots.Events, slots.Laps));
+            }
+            catch (Exception) { /* Local logging must not interrupt startup. */ }
+        }
+
+        private (int Events, int Laps) LoadCore()
+        {
             lock (_gate)
             {
                 _events.Clear();
@@ -736,9 +753,11 @@ namespace ThreeSM.EnduranceConnector
                             if (file != null && file.Version == 1)
                             {
                                 LastDropReason = LastPersistenceError = "unbound_v1";
-                                DroppedEvents = file.DroppedEvents + (file.Events?.Length ?? 0);
-                                DroppedLaps = file.DroppedLaps + (file.Laps?.Length ?? 0);
-                                return;
+                                var events = file.Events?.Length ?? 0;
+                                var laps = file.Laps?.Length ?? 0;
+                                DroppedEvents = file.DroppedEvents + events;
+                                DroppedLaps = file.DroppedLaps + laps;
+                                return (events, laps);
                             }
                             if (file == null || file.Version != FileVersion || string.IsNullOrEmpty(file.Binding)
                                 || file.Events == null || file.Laps == null || MeasurementJson.Serialize(file) != json)
@@ -751,22 +770,22 @@ namespace ThreeSM.EnduranceConnector
                         }
                     }
                 }
-                catch (FileNotFoundException) { return; }
-                catch (DirectoryNotFoundException) { return; }
+                catch (FileNotFoundException) { return default; }
+                catch (DirectoryNotFoundException) { return default; }
                 catch (Exception error)
                 {
                     _loadBlocked = true;
                     _events.Clear(); _laps.Clear();
                     LastPersistenceError = "load_failed:" + error.GetType().Name;
                     if (_published != null && (error is SerializationException || error is InvalidDataException)) Quarantine();
-                    return;
+                    return default;
                 }
                 DroppedEvents += file.DroppedEvents;
                 DroppedLaps += file.DroppedLaps;
                 RejectedEvents += file.RejectedEvents;
                 RejectedLaps += file.RejectedLaps;
                 if (!string.IsNullOrEmpty(file.LastDropReason)) LastDropReason = file.LastDropReason;
-
+                return default;
             }
         }
 

@@ -122,6 +122,47 @@ internal static class MeasurementOutboxTests
 
         var ids = new MeasurementIdFactory();
 
+        var plugin = File.ReadAllText(Path.Combine(AppContext.BaseDirectory,
+            "../../../../3SM.EnduranceConnector/EnduranceConnectorPlugin.cs"));
+        var init = plugin.Substring(plugin.IndexOf("private void InitMeasurementLayer()", StringComparison.Ordinal));
+        init = init.Substring(0, init.IndexOf("_observationReadiness =", StringComparison.Ordinal));
+        Check("disk-v1-log-wiring", init.Contains("_measurementOutbox.LoadWithDiagnostics(message => SimHub.Logging.Current.Warn(message));")
+            && init.Split("_measurementOutbox.Load").Length == 2, "one local warning sink at startup load");
+
+        var legacyPath = Path.Combine(NewDirectory(), "legacy.json");
+        var legacyBox = LegacyFixture.Open(legacyPath);
+        var warnings = new List<string>();
+        const string history = "{\"version\":1,\"droppedEvents\":5,\"droppedLaps\":6,\"rejectedEvents\":7,\"rejectedLaps\":8,";
+        File.WriteAllText(legacyPath, history + "\"events\":[{\"uid\":\"private\",\"row\":\"secret\"},null],\"laps\":[{}]}");
+        var legacyBytes = File.ReadAllBytes(legacyPath);
+        legacyBox.LoadWithDiagnostics(warnings.Add);
+        Check("disk-v1-log-slots", warnings.SequenceEqual(new[] { "unbound_v1 events=2 laps=1" })
+            && legacyBox.DroppedEvents == 7 && legacyBox.DroppedLaps == 7 && legacyBox.Due(T0, 10, 10).IsEmpty
+            && File.ReadAllBytes(legacyPath).SequenceEqual(legacyBytes)
+            && Directory.GetFileSystemEntries(Path.GetDirectoryName(legacyPath)).Length == 1,
+            "only slot counts, not history or contents; no replay or rewrite");
+        warnings.Clear();
+        legacyBox.LoadWithDiagnostics(message => { warnings.Add(message); throw new IOException(); });
+        Check("disk-v1-log-fault", warnings.SequenceEqual(new[] { "unbound_v1 events=2 laps=1" })
+            && legacyBox.LastPersistenceError == "unbound_v1" && legacyBox.EnqueueLap(Lap(ids, 4), out _),
+            "a failed local warning cannot block the first v2 write");
+        warnings.Clear();
+        legacyBox.LoadWithDiagnostics(warnings.Add);
+        Check("disk-v1-log-v2", warnings.Count == 0 && legacyBox.LastDropReason == "unbound_v1" && legacyBox.LapCount == 1,
+            "a persisted reason is not a new loss");
+        File.WriteAllText(legacyPath, history + "\"events\":[{}]}");
+        legacyBox.LoadWithDiagnostics(warnings.Add);
+        File.WriteAllText(legacyPath, history + "\"laps\":[{},{}]}");
+        legacyBox.LoadWithDiagnostics(warnings.Add);
+        File.WriteAllText(legacyPath, history + "\"events\":[],\"laps\":[]}");
+        legacyBox.LoadWithDiagnostics(warnings.Add);
+        File.Delete(legacyPath);
+        legacyBox.LoadWithDiagnostics(warnings.Add);
+        File.WriteAllText(legacyPath, "{broken");
+        legacyBox.LoadWithDiagnostics(warnings.Add);
+        Check("disk-v1-log-reset", warnings.SequenceEqual(new[] { "unbound_v1 events=1 laps=0", "unbound_v1 events=0 laps=2" })
+            && legacyBox.LastPersistenceError.StartsWith("load_failed:"), "no stale warning on empty, missing or broken file");
+
         var path = Path.Combine(NewDirectory(), "io.json");
         var unbound = new MeasurementOutbox(path);
         var unicode = Event(ids, "wear_value_changed", 92, new string('é', 90));

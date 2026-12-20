@@ -1035,7 +1035,7 @@ namespace ThreeSM.EnduranceConnector
                 _measurementOutbox = new MeasurementOutbox(Path.Combine(dataDirectory, "measurement-outbox.json"));
                 _measurementOutbox.WearLaunch = _wearLaunch;
                 _measurementOutbox.WearSharingEnabled = () => Settings != null && Settings.TyreTelemetryEnabled;
-                _measurementOutbox.Load();                       // herstel na een herstart
+                _measurementOutbox.LoadWithDiagnostics(message => SimHub.Logging.Current.Warn(message));
                 _observationReadiness = new ObservationReadinessCache(() => _readinessClock.ElapsedMilliseconds);
                 _observationReadiness.WearConsent = () => Settings != null && Settings.ObservationOptIn
                     && Settings.TyreTelemetryEnabled && Settings.UseCentralRelay ? _wearLaunch.ConsentEpoch : null;
