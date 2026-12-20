@@ -447,6 +447,9 @@ namespace ThreeSM.EnduranceConnector
                 {
                     if (automatic && !CanAutoRestart())
                     { message = "Automatische update uitgesteld tot na de sessie."; return false; }
+                    // De helper wacht na Ready twee minuten. Reken conservatief
+                    // vanaf vóór Start: ook UAC kan de beschikbare tijd verkorten.
+                    var handoff = automatic ? Stopwatch.StartNew() : null;
                     using (var updaterProcess = Process.Start(new ProcessStartInfo
                     {
                         FileName = updaterExe,
@@ -462,8 +465,17 @@ namespace ThreeSM.EnduranceConnector
                             if (!readyEvent.WaitOne(TimeSpan.FromSeconds(15)))
                             { message = "De externe updater bevestigde zijn proceshandle niet op tijd."; return false; }
 
-                            if (RequestUpdateClose(automatic, closed)) return true;
-                            message = "Update uitgesteld; SimHub bleef open.";
+                            bool HelperAvailable()
+                            {
+                                try
+                                {
+                                    return !updaterProcess.HasExited && !cancel.WaitOne(0)
+                                        && handoff.Elapsed < TimeSpan.FromMinutes(2);
+                                }
+                                catch (Exception) { return false; }
+                            }
+                            if (RequestUpdateClose(automatic, closed, HelperAvailable)) return true;
+                            message = "Update uitgesteld; afsluiten niet bevestigd.";
                             return false;
                         }
                         finally
@@ -481,7 +493,7 @@ namespace ThreeSM.EnduranceConnector
             }
         }
 
-        private bool RequestUpdateClose(bool automatic, EventWaitHandle closed)
+        private bool RequestUpdateClose(bool automatic, EventWaitHandle closed, Func<bool> helperAvailable)
         {
             var application = Application.Current;
             if (application == null || application.Dispatcher == null) return false;
@@ -514,7 +526,7 @@ namespace ThreeSM.EnduranceConnector
                         }
                         claimed = true;
                         // Ook na een snelle ACK blijft een nieuwe game een veto.
-                        if (!AutoRestartIdle()) args.Cancel = true;
+                        if (!AutoRestartIdle() || !helperAvailable()) args.Cancel = true;
                         else authorized = args;
                     };
                     // Alleen een toegestane, niet geannuleerde sluiting telt.
@@ -522,22 +534,21 @@ namespace ThreeSM.EnduranceConnector
                     {
                         if (authorized == null || authorized.Cancel) return;
                         authorized = null;
-                        var now = DateTime.UtcNow;
-                        try
+                        lock (_settingsGate)
                         {
-                            lock (_settingsGate)
-                            {
-                                Settings.LastAutoUpdateRestartUtcTicks = now.Ticks;
-                                this.SaveCommonSettings("ConnectorSettings", Settings);
-                            }
+                            // Closed start alleen de exit-wacht, niet de installatie.
+                            // Signaleer vóór mogelijk trage opslag; Set is geen ontvangstbewijs.
+                            if (!helperAvailable() || !closed.Set()) return;
+                            var now = DateTime.UtcNow;
+                            Settings.LastAutoUpdateRestartUtcTicks = now.Ticks;
+                            this.SaveCommonSettings("ConnectorSettings", Settings);
                         }
-                        finally { closed.Set(); }
                     };
                     window.Closed += commit;
                     try
                     {
                         window.Closing += guard;
-                        window.Close();
+                        if (helperAvailable()) window.Close();
                     }
                     finally
                     {

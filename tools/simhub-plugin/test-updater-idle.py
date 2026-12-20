@@ -39,7 +39,15 @@ class EventWaitHandle : System.Threading.EventWaitHandle {
     public static new EventWaitHandle OpenExisting(string name) => events[name];
     protected override void Dispose(bool disposing) { /* shared handles live until test exit */ }
 }
+class Stopwatch {
+    public static TimeSpan Age;
+    public static Stopwatch StartNew(){Age=TimeSpan.Zero;return new Stopwatch();}
+    public TimeSpan Elapsed=>Age;
+}
 class Process : IDisposable {
+    public static bool Exited,Unreadable;
+    public bool HasExited=>Unreadable?throw new Win32Exception():Exited;
+    public static EventWaitHandle Cancel,Closed;
     public static Process GetCurrentProcess()=>new Process();
     public Process MainModule=>this;
     public string FileName=>"SimHubWPF.exe";
@@ -49,6 +57,10 @@ class Process : IDisposable {
     public static Process Start(ProcessStartInfo info){
         Host.Starts++;
         var name=info.Arguments.Split(new[]{"--ready-event "},StringSplitOptions.None)[1].Trim('"');
+        if(name.Contains(".AutoReady.")){
+            Cancel=EventWaitHandle.OpenExisting(name+".Cancel");
+            Closed=EventWaitHandle.OpenExisting(name+".Closed");
+        }
         Host.Worker=Task.Run(()=>Host.Helper(name));
         return new Process();
     }
@@ -82,7 +94,8 @@ class Application {
     }
 }
 class SimHub { public static SimHub Logging=new SimHub(); public SimHub Current=>this;
-    public void Info(string s){} public void Warn(string s)=>Console.WriteLine(s); public void Error(string s)=>throw new Exception(s); }
+    public bool ClaimedOpen;
+    public void Info(string s){} public void Warn(string s){ClaimedOpen|=s.Contains("bleef open");Console.WriteLine(s);} public void Error(string s)=>throw new Exception(s); }
 class MessageBox { public static int Show(params object[] args)=>1; }
 enum MessageBoxButton {YesNo}
 enum MessageBoxImage {Question}
@@ -103,7 +116,8 @@ class Host {
     string LastKnownRemoteVersion="2.0.0.0",LastKnownRemoteSha256="hash",LastKnownRemoteFileName="stage.dll",LastKnownRemoteSignature="signature",LastKnownRemoteDllUrl="https://localhost/stage.dll";
     long LastKnownRemoteByteLength=1;
     Version LocalVersion=new Version(1,0,0,0);
-    void SaveCommonSettings(string key,Host value){Saves++;}
+    Action DuringSave;
+    void SaveCommonSettings(string key,Host value){Saves++; DuringSave?.Invoke();}
     void SetUpdateStatus(string text){}
     void SetUpdaterState(UpdaterState state){_updaterState=state;}
     string NormalizeSha256(string hash)=>hash;
@@ -205,10 +219,52 @@ class Host {
         Check(ui.Closes==(success || ui.SkipClosing || ui.ForceClosed?1:0) && Installs==(success?1:0) && Waiting==0 && Saves==(success?1:0)
             && LastAutoUpdateRestartUtcTicks==(success?UtcNow.Ticks:0) && _autoApplyBlockedUntilUtcTicks==(success?0:UtcNow.AddMinutes(30).Ticks),mode+" only authorized Closed commits");
     }
+    void Handoff(string fault,string phase){
+        var ui=Application.Current=new Application();
+        SimHub.Logging.ClaimedOpen=false;
+        Process.Exited=Process.Unreadable=false;
+        Starts=Waiting=Installs=0; Acquired.Reset(); Proceed.Set(); TimeoutExit=false;
+        Tick(false,0);
+        Action invalidate=()=>{
+            if(fault=="exit") Process.Exited=true;
+            if(fault=="unreadable") Process.Unreadable=true;
+            if(fault=="cancel") Process.Cancel.Set();
+            if(fault=="deadline") Stopwatch.Age=TimeSpan.FromMinutes(2);
+        };
+        CancelEventHandler earlier=(sender,args)=>invalidate();
+        EventHandler closed=(sender,args)=>invalidate();
+        if(phase=="closing") ui.Closing+=earlier;
+        if(phase=="closed") ui.Closed+=closed;
+        bool acceptedDuringSave=false;
+        if(phase=="save") DuringSave=()=>{
+            // Hold persistence until the real helper handshake has progressed.
+            acceptedDuringSave=Worker.Wait(2000) && Installs==1 && LastAutoUpdateRestartUtcTicks==UtcNow.Ticks;
+            Stopwatch.Age=TimeSpan.FromMinutes(3);
+            if(fault=="throw") throw new IOException();
+        };
+        var call=Task.Run(()=>TryAutoApplyUpdate(false,true));
+        if(!SpinWait.SpinUntil(()=>ui.Queue.Count>0,3000)) throw new Exception("no dispatch");
+        if(phase=="dispatch") invalidate();
+        ui.Drain();
+        if(!call.Wait(3000)||!Worker.Wait(3000)) throw new Exception("worker stuck");
+        ui.Closing-=earlier; ui.Closed-=closed;
+        bool sent=phase=="save";
+        string id=fault+"/"+phase;
+        Check(ui.Calls==(phase=="dispatch"?0:1) && ui.Closes==(sent || phase=="closed"?1:0)
+            && (ui.Closes==0 || !SimHub.Logging.ClaimedOpen),id+" close and report");
+        Check(Process.Closed.WaitOne(0)==sent && Process.Cancel.WaitOne(0)==!sent && Installs==(sent?1:0)
+            && Waiting==0 && acceptedDuringSave==sent,id+" helper before Save");
+        Check(Saves==(sent?1:0) && LastAutoUpdateRestartUtcTicks==(sent?UtcNow.Ticks:0)
+            && _autoApplyBlockedUntilUtcTicks==(sent?0:UtcNow.AddMinutes(30).Ticks)
+            && ui.Detached && _sendBusy==0 && _updateInstallBusy==0,id+" budget and cleanup");
+    }
     static int Main(){
         File.WriteAllText("stage.dll","x");
         foreach(string mode in new[]{"handshake","queued","cancel","normal","waiting","manual"}) new Host().Run(mode);
         foreach(string mode in new[]{"allowed","busy","otherClose","game","disabled","ending","prior","late","throw","missing","ignored","lateIgnored"}) new Host().ClosingRace(mode);
+        foreach(string fault in new[]{"deadline","exit","unreadable","cancel"})
+            foreach(string phase in new[]{"dispatch","closing","closed"}) new Host().Handoff(fault,phase);
+        foreach(string fault in new[]{"slow","throw"}) new Host().Handoff(fault,"save");
         return failures;
     }
 }
