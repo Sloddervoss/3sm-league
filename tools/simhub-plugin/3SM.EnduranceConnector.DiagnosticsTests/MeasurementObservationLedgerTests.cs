@@ -204,6 +204,37 @@ internal static class MeasurementObservationLedgerTests
         }
     }
 
+    internal static void SnapshotCaptureChecks(Action<string, bool, string> check)
+    {
+        var directory = NewDirectory();
+        var options = new ObservationLedgerOptions();
+        var ledger = Store(directory, null, options);
+        var rows = Enumerable.Range(0, 64).Select(i => Candidate(Row(Uid(), "Zoë / \"🏁\""))).ToList();
+        var dtos = rows.Select(r => new ObservationLedgerEntryDto(r.Uid, 1, ObservationLedgerState.Pending,
+            r.RowJson, null, Device, Owner, 7, true, r.EnqueuedAtUtc, 0, null)).ToList();
+        var expected = Utf8.GetBytes(MeasurementJson.Serialize(new ObservationLedgerSnapshotDto(
+            1, T0.AddMinutes(2), new ObservationLedgerCountersDto(0, 0, 0), dtos)));
+        var last = rows[63];
+        for (int i = 0; i < 63; i++)
+            if (!ledger.Capture(rows[i]).Captured) throw new InvalidOperationException("snapshot seed");
+        options.MaxSnapshotBytes = checked((int)(ledger.ReservedBytes + 1 + ObservationLedgerBudget.EntryWorstBytes(
+            last.Uid, 1, last.RowJson, last.Binding, last.EnqueuedAtUtc)));
+
+        // Allow the disk image and per-capture overhead, not another full UTF-16 snapshot.
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var result = ledger.Capture(last);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        check("OL-utf8-allocation", result.Captured && allocated < 2L * expected.Length,
+            $"capture allocated {allocated} B for {expected.Length} B");
+        check("OL-utf8-canonical", result.Captured && result.ReservedBytes == options.MaxSnapshotBytes
+            && result.ActualBytes == expected.Length && EqualsBytes(expected, File.ReadAllBytes(ledger.Path))
+            && Store(directory, null, options).EntryCount == 64, "exact quota, DataContract bytes and reopen");
+        options.MaxSnapshotBytes--;
+        var recovered = Store(directory, null, options);
+        check("OL-utf8-quota", !recovered.IsFailedClosed && recovered.EntryCount == 63
+            && recovered.Find(last.Uid, 1) == null, "one byte below worst-state budget restores predecessor");
+    }
+
     public static int Run(Action<string, bool, string> check)
     {
         var count = 0;
@@ -214,6 +245,7 @@ internal static class MeasurementObservationLedgerTests
         }
 
         TransitionSourceChecks(Check);
+        SnapshotCaptureChecks(Check);
 
         // ------------------------------------------------------ real capture/file
         var dir = NewDirectory();

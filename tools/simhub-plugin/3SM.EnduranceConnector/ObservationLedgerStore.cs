@@ -496,13 +496,13 @@ namespace ThreeSM.EnduranceConnector
                     }
 
                     var savedAt = ClockNow();
-                    string json;
+                    ObservationLedgerSnapshotCodec.Prepared json;
                     long actualBytes;
                     try
                     {
-                        json = ObservationLedgerSnapshotCodec.Serialize(entriesToCommit,
+                        json = new ObservationLedgerSnapshotCodec.Prepared(entriesToCommit,
                             _captureRefused, _quarantineTotal, _deliveredTotal, savedAt);
-                        actualBytes = ObservationLedgerBudget.Utf8(json);
+                        actualBytes = json.ByteCount;
                     }
                     catch (Exception error)
                     {
@@ -522,7 +522,7 @@ namespace ThreeSM.EnduranceConnector
                     string writeError = null;
                     try
                     {
-                        _files.WriteTemporary(_tempPath, StrictUtf8.GetBytes(json));
+                        _files.WriteTemporary(_tempPath, json.Encode());
                         _faults.BeforeSwitch();
                         switched = true;
                         if (SafeExists(_path)) _files.Replace(_tempPath, _path, _backupPath);
@@ -882,13 +882,13 @@ namespace ThreeSM.EnduranceConnector
                     notFound, "quarantine_total_overflow");
             var nextQuarantine = _quarantineTotal + (quarantined ? changed : 0);
 
-            string json;
+            ObservationLedgerSnapshotCodec.Prepared json;
             long actual;
             try
             {
-                json = ObservationLedgerSnapshotCodec.Serialize(entries, _captureRefused,
+                json = new ObservationLedgerSnapshotCodec.Prepared(entries, _captureRefused,
                     nextQuarantine, _deliveredTotal, ClockNow());
-                actual = ObservationLedgerBudget.Utf8(json);
+                actual = json.ByteCount;
             }
             catch (Exception error)
             {
@@ -953,13 +953,13 @@ namespace ThreeSM.EnduranceConnector
             var nextQuarantine = _quarantineTotal == int.MaxValue
                 ? int.MaxValue
                 : _quarantineTotal + (quarantined ? 1 : 0);
-            string json;
+            ObservationLedgerSnapshotCodec.Prepared json;
             long actual;
             try
             {
-                json = ObservationLedgerSnapshotCodec.Serialize(entries, _captureRefused,
+                json = new ObservationLedgerSnapshotCodec.Prepared(entries, _captureRefused,
                     nextQuarantine, _deliveredTotal, ClockNow());
-                actual = ObservationLedgerBudget.Utf8(json);
+                actual = json.ByteCount;
             }
             catch (Exception error)
             {
@@ -1267,13 +1267,13 @@ namespace ThreeSM.EnduranceConnector
             var persisted = false;
             if (!_failedClosed)
             {
-                string json;
+                ObservationLedgerSnapshotCodec.Prepared json;
                 long actual;
                 try
                 {
-                    json = ObservationLedgerSnapshotCodec.Serialize(_entries, _captureRefused,
+                    json = new ObservationLedgerSnapshotCodec.Prepared(_entries, _captureRefused,
                         _quarantineTotal, _deliveredTotal, ClockNow());
-                    actual = ObservationLedgerBudget.Utf8(json);
+                    actual = json.ByteCount;
                 }
                 catch (Exception)
                 {
@@ -1580,13 +1580,13 @@ namespace ThreeSM.EnduranceConnector
             var nextDelivered = _deliveredTotal + deliveredAdded;
             var nextQuarantine = _quarantineTotal + quarantineAdded;
             var savedAt = ClockNow();
-            string json;
+            ObservationLedgerSnapshotCodec.Prepared json;
             long actual;
             try
             {
-                json = ObservationLedgerSnapshotCodec.Serialize(nextEntries, _captureRefused,
+                json = new ObservationLedgerSnapshotCodec.Prepared(nextEntries, _captureRefused,
                     nextQuarantine, nextDelivered, savedAt);
-                actual = ObservationLedgerBudget.Utf8(json);
+                actual = json.ByteCount;
             }
             catch (Exception error)
             {
@@ -1931,9 +1931,9 @@ namespace ThreeSM.EnduranceConnector
             return true;
         }
 
-        private SwitchOutcome TryWriteSnapshot(string json, out string error)
+        private SwitchOutcome TryWriteSnapshot(ObservationLedgerSnapshotCodec.Prepared json, out string error)
         {
-            return TryWriteBytes(StrictUtf8.GetBytes(json), false, out error);
+            return TryWriteBytes(json.Encode(), false, out error);
         }
 
         private bool MatchesBytes(string path, byte[] bytes)
@@ -1944,14 +1944,14 @@ namespace ThreeSM.EnduranceConnector
         // A legacy reader trusts primary first, then .bak. Publish the entire
         // recovery image first, reusing the consumed staging name, never the
         // inode. Capture and refusal accounting retain predecessor rotation.
-        private SwitchOutcome TryWriteTransition(string json, Func<bool> guard, out string error)
+        private SwitchOutcome TryWriteTransition(ObservationLedgerSnapshotCodec.Prepared json, Func<bool> guard, out string error)
         {
             var epoch = BindingFence.Current;
             var outcome = SwitchOutcome.FailedBeforeSwitch;
             string detail = "stale_epoch";
             BindingFence.TryExecuteIfCurrent(epoch, delegate
             {
-                outcome = PublishTransition(StrictUtf8.GetBytes(json), epoch, guard, out detail);
+                outcome = PublishTransition(json.Encode(), epoch, guard, out detail);
             });
             error = detail;
             return outcome;
@@ -2263,14 +2263,14 @@ namespace ThreeSM.EnduranceConnector
             }
 
             // Canonical bytes prove that rowJson was not silently rewritten.
-            string canonical;
+            ObservationLedgerSnapshotCodec.Prepared canonical;
             long worst;
             byte[] canonicalBytes;
             try
             {
-                canonical = ObservationLedgerSnapshotCodec.Serialize(list, captureRefused,
+                canonical = new ObservationLedgerSnapshotCodec.Prepared(list, captureRefused,
                     quarantineTotal, deliveredTotal, savedAt);
-                canonicalBytes = StrictUtf8.GetBytes(canonical);
+                canonicalBytes = canonical.Encode();
                 worst = ObservationLedgerBudget.SnapshotWorstBytes(list);
             }
             catch (Exception exception)

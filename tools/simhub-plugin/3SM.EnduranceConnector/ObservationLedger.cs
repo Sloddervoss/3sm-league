@@ -832,6 +832,37 @@ namespace ThreeSM.EnduranceConnector
         internal static string Serialize(IList<ObservationLedgerEntry> entries, int captureRefused,
             int quarantineTotal, int deliveredTotal, DateTime savedAtUtc)
         {
+            return string.Concat(Parts(entries, captureRefused, quarantineTotal, deliveredTotal, savedAtUtc));
+        }
+
+        internal sealed class Prepared
+        {
+            private static readonly UTF8Encoding Strict = new UTF8Encoding(false, true);
+            private readonly string[] _parts;
+            internal readonly int ByteCount;
+
+            internal Prepared(IList<ObservationLedgerEntry> entries, int captureRefused,
+                int quarantineTotal, int deliveredTotal, DateTime savedAtUtc)
+            {
+                _parts = Parts(entries, captureRefused, quarantineTotal, deliveredTotal, savedAtUtc);
+                // Only complete JSON tokens and ASCII delimiters; no split surrogate pairs.
+                foreach (var part in _parts) ByteCount = checked(ByteCount + Strict.GetByteCount(part));
+            }
+
+            internal byte[] Encode()
+            {
+                var bytes = new byte[ByteCount];
+                int offset = 0;
+                foreach (var part in _parts)
+                    offset += Strict.GetBytes(part, 0, part.Length, bytes, offset);
+                if (offset != ByteCount) throw new SerializationException("Ledger length mismatch");
+                return bytes;
+            }
+        }
+
+        private static string[] Parts(IList<ObservationLedgerEntry> entries, int captureRefused,
+            int quarantineTotal, int deliveredTotal, DateTime savedAtUtc)
+        {
             // Keep the DataContract envelope (including current counters and time).
             // Insert only complete serializer-produced objects, never raw RowJson.
             var snapshot = new ObservationLedgerSnapshotDto(
@@ -839,7 +870,7 @@ namespace ThreeSM.EnduranceConnector
                 new ObservationLedgerCountersDto(captureRefused, quarantineTotal, deliveredTotal),
                 new List<ObservationLedgerEntryDto>());
             var envelope = MeasurementJson.Serialize(snapshot);
-            if (entries.Count == 0) return envelope;
+            if (entries.Count == 0) return new[] { envelope };
             const string tail = "]}";
             if (!envelope.EndsWith("\"entries\":[]}", StringComparison.Ordinal))
                 throw new SerializationException("Unexpected observation ledger envelope");
@@ -851,7 +882,7 @@ namespace ThreeSM.EnduranceConnector
                 parts[index * 2 + 1] = entries[index].SnapshotJson;
                 parts[index * 2 + 2] = index == entries.Count - 1 ? tail : ",";
             }
-            return string.Concat(parts);
+            return parts;
         }
     }
 
