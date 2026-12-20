@@ -134,6 +134,38 @@ def compile_items(tree, diagnostics=False):
     return items
 
 
+def capture_admission(coordinator):
+    # Resolve each overload independently; method() matches argument prefixes.
+    source = ' '.join(coordinator.split())
+
+    def body(signature):
+        matches = list(re.finditer(r'\b' + re.escape(signature + ' {'), source))
+        return (block(source, matches[0]) or '').strip() if len(matches) == 1 else ''
+
+    entry = ('internal bool CaptureFromHost(ObservationProducerHost host, ObservationLedgerCandidate candidate, '
+             'object consent, out ObservationLedgerCaptureResult result')
+    local = ('private bool CaptureLocal(ObservationLedgerCandidate candidate, out ObservationLedgerCaptureResult result, '
+             'Func<bool> eligible, ObservationProducerHost host, object consent, out bool pairingBusy)')
+    # Only pairing can report a temporary denial, both before and after lazy init.
+    admission = ('lock (_admission) { if (IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)) return false; '
+                 'if (_pairing) { pairingBusy = true; return false; } ')
+    return (body(entry + ')') == 'return CaptureFromHost(host, candidate, consent, out result, out _);'
+        and body(entry + ', out bool pairingBusy)') == (
+            'if (host == null) throw new ArgumentNullException(""); '
+            'return CaptureLocal(candidate, out result, null, host, consent, out pairingBusy);')
+        and body(local) == (
+            'result = null; pairingBusy = false; if (!_enabled || candidate == null || Monitor.IsEntered(_admission) '
+            '|| !TryBeginOperation()) return false; var acquired = false; try { '
+            'if (host == null && !(acquired = _lease.Wait(0))) return false; '
+            'if (IsDisposed || !_bindingFence.IsCurrent(candidate.Binding) '
+            '|| (host != null && !host.CaptureAllowed(this, candidate, consent)) '
+            '|| (eligible != null && !eligible())) return false; '
+            + admission + 'if (!EnsureLedgerLocal()) return false; } '
+            'if (host != null && !host.CaptureAllowed(this, candidate, consent)) return false; '
+            + admission + 'result = host == null ? _ledger.Capture(candidate) : _ledger.CaptureChecked(candidate, host, consent); '
+            'return result != null; } } finally { if (acquired) ReleaseLease(); EndOperation(); }'))
+
+
 def capture_route(host, coordinator, store):
     # Host capture no longer passes Eligible as a delegate to public TryCapture.
     # Follow the stamped candidate through both admission checks and the writer.
@@ -146,23 +178,20 @@ def capture_route(host, coordinator, store):
                     'var candidate = ObservationLedgerCandidate.TryCreate(row, aggregate.ObservationPairingBinding, _clock(), out diagnostic);',
                     '_pendingEpoch = epoch; if (_readiness != null) _pendingWire = ObservationWire.Required(candidate.RowJson); '
                     '_pendingConsent = consent; _pending = candidate; ObservationLedgerCaptureResult result; '
-                    'if (!Coordinator.CaptureFromHost(this, candidate, consent, out result)) {',
-                    '} return ApplyCapture(result);')
-        and ordered(method(host, 'RetryPending'), 'if (_pending == null || _captureBlocked) return;',
-                    'if (!Coordinator.CaptureFromHost(this, _pending, _pendingConsent, out result))',
-                    'if (!ApplyCapture(result) && _pending == null)')
-        and method(coordinator, 'CaptureFromHost') == (
-            'if (host == null) throw new ArgumentNullException(""); return CaptureLocal(candidate, out result, null, host, consent);')
-        and ordered(method(coordinator, 'CaptureLocal'),
-                    'if (IsDisposed || !_bindingFence.IsCurrent(candidate.Binding) '
-                    '|| (host != null && !host.CaptureAllowed(this, candidate, consent)) '
-                    '|| (eligible != null && !eligible())) return false; '
-                    'lock (_admission) { if (_pairing || IsDisposed || !_bindingFence.IsCurrent(candidate.Binding) '
-                    '|| !EnsureLedgerLocal()) return false; }',
-                    'if (host != null && !host.CaptureAllowed(this, candidate, consent)) return false; '
-                    'lock (_admission) { if (_pairing || IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)) return false; '
-                    'result = host == null ? _ledger.Capture(candidate) : _ledger.CaptureChecked(candidate, host, consent); '
-                    'return result != null; }')
+                    'if (!Coordinator.CaptureFromHost(this, candidate, consent, out result)) { '
+                    '_pending = null; _captureBlocked = false; LastCaptureDiagnostic = ""; return true; } return ApplyCapture(result);')
+        and method(host, 'ApplyCapture') == (
+            '_retryDecision = result.Status == ObservationLedgerCaptureStatus.NotCommitted ? result : null; '
+            'LastCaptureDiagnostic = result.Status.ToString(); if (result.Captured) { _pending = null; return true; } '
+            'if (result.Status == ObservationLedgerCaptureStatus.RefusedQuota '
+            '|| result.Status == ObservationLedgerCaptureStatus.RefusedBindingChanged) { _pending = null; return false; } '
+            'if (result.Status != ObservationLedgerCaptureStatus.NotCommitted) _captureBlocked = true; return true;')
+        and method(host, 'RetryPending') == (
+            'if (_pending == null || _captureBlocked) return; ObservationLedgerCaptureResult result; '
+            'if (!Coordinator.CaptureFromHost(this, _pending, _pendingConsent, out result, out var pairingBusy)) { '
+            'if (!pairingBusy || _retryDecision == null) _captureBlocked = true; return; } '
+            'if (!ApplyCapture(result) && _pending == null) LastCaptureDiagnostic = "";')
+        and capture_admission(coordinator)
         and method(host, 'CaptureAllowed') == (
             'if (!Monitor.IsEntered(_gate) || !ReferenceEquals(Coordinator, owner) '
             '|| !ReferenceEquals(consent, _consentEpoch) || !ReferenceEquals(_pending, candidate) '

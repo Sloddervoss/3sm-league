@@ -12,6 +12,7 @@ UP = MAIN + '.Updater'
 DIAG = MAIN + '.DiagnosticsTests'
 PLUGIN = MAIN + '/EnduranceConnectorPlugin.cs'
 HOST = MAIN + '/ObservationProducerHost.cs'
+SEND = MAIN + '/ObservationSend.cs'
 FRAME = MAIN + '/MeasurementFrame.cs'
 OUTBOX = MAIN + '/MeasurementOutbox.cs'
 SCRIPT = 'check-measurement-wiring.py'
@@ -72,9 +73,24 @@ class Wiring(unittest.TestCase):
             ('W08-host-callgraph', PLUGIN, '_observationHost.TransitionAsync(async cancel =>', '_observationHost.Bypass(async cancel =>'),
             ('W08-host-callgraph', HOST, 'RetryPending();\n                Pipeline.Observe(sample);', 'Pipeline.Observe(sample); RetryPending();'),
             ('W08-host-callgraph', HOST, 'Coordinator.CaptureFromHost(this, candidate, consent, out result)', 'Coordinator.TryCapture(candidate, out result)'),
-            ('W08-host-callgraph', HOST, 'Coordinator.CaptureFromHost(this, _pending, _pendingConsent, out result)', 'Coordinator.CaptureFromHost(this, _pending, _consentEpoch, out result)'),
+            ('W08-host-callgraph', HOST, 'Coordinator.CaptureFromHost(this, _pending, _pendingConsent, out result, out var pairingBusy)', 'Coordinator.CaptureFromHost(this, _pending, _consentEpoch, out result, out var pairingBusy)'),
+            ('W08-host-callgraph', HOST, 'out result, out var pairingBusy)', 'out result)'),
+            ('W08-host-callgraph', HOST, 'if (!pairingBusy || _retryDecision == null) _captureBlocked = true;', '_captureBlocked = true;'),
+            ('W08-host-callgraph', HOST, 'if (!pairingBusy || _retryDecision == null)', 'if (!pairingBusy)'),
+            ('W08-host-callgraph', HOST, 'if (!pairingBusy || _retryDecision == null)', 'if (_retryDecision == null)'),
+            ('W08-host-callgraph', HOST, 'ObservationLedgerCaptureStatus.NotCommitted ? result : null;', 'ObservationLedgerCaptureStatus.RefusedQuota ? result : null;'),
+            ('W08-host-callgraph', HOST, 'if (result.Status != ObservationLedgerCaptureStatus.NotCommitted)', 'if (false)'),
+            ('W08-host-callgraph', HOST, '_captureBlocked = false;\n                LastCaptureDiagnostic = "capture_not_admitted";', '_captureBlocked = true;'),
             ('W08-host-callgraph', HOST, 'if (Eligible()) return ReferenceEquals(consent, _consentEpoch)', 'if (true) return ReferenceEquals(consent, _consentEpoch)'),
-            ('W08-host-callgraph', MAIN + '/ObservationSend.cs', 'CaptureLocal(candidate, out result, null, host, consent)', 'CaptureLocal(candidate, out result, null, null, null)'),
+            ('W08-host-callgraph', SEND, 'CaptureFromHost(host, candidate, consent, out result, out _)', 'CaptureFromHost(host, candidate, null, out result, out _)'),
+            ('W08-host-callgraph', SEND, 'object consent, out ObservationLedgerCaptureResult result)', 'object consent, out ObservationLedgerCaptureResult result, int unused = 0)'),
+            ('W08-host-callgraph', SEND, 'object consent, out ObservationLedgerCaptureResult result, out bool pairingBusy)', 'object consent, out ObservationLedgerCaptureResult result, ref bool pairingBusy)'),
+            ('W08-host-callgraph', SEND, 'CaptureLocal(candidate, out result, null, host, consent, out pairingBusy)', 'CaptureLocal(candidate, out result, null, null, null, out pairingBusy)'),
+            ('W08-host-callgraph', SEND, 'null, host, consent, out pairingBusy);', 'null, host, consent, out _);'),
+            ('W08-host-callgraph', SEND, 'pairingBusy = false;', 'pairingBusy = true;'),
+            ('W08-host-callgraph', SEND, 'if (_pairing) { pairingBusy = true; return false; }\n                    if (!EnsureLedgerLocal())', 'if (_pairing) return false;\n                    if (!EnsureLedgerLocal())'),
+            ('W08-host-callgraph', SEND, 'if (_pairing) { pairingBusy = true; return false; }\n                    // Store.Capture', 'if (_pairing) return false;\n                    // Store.Capture'),
+            ('W08-host-callgraph', SEND, 'if (!EnsureLedgerLocal()) return false;', 'if (!EnsureLedgerLocal()) { pairingBusy = true; return false; }'),
             ('W08-host-callgraph', MAIN + '/ObservationSend.cs', '|| (host != null && !host.CaptureAllowed(this, candidate, consent))', ''),
             ('W08-host-callgraph', MAIN + '/ObservationSend.cs', 'if (host != null && !host.CaptureAllowed(this, candidate, consent)) return false;', ''),
             ('W08-host-callgraph', MAIN + '/ObservationSend.cs', '_ledger.CaptureChecked(candidate, host, consent)', '_ledger.Capture(candidate)'),
