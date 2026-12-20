@@ -1024,6 +1024,45 @@ internal static class MeasurementObservationAckTests
                 "partial publication is not a commit; primary precedes backup on restart");
         }
 
+        // Prime with an actual ACK, retain a survivor and append an unproven row.
+        foreach (var target in new[] { "unchanged", "prefix", "suffix" })
+        foreach (var pass in new[] { 1, 2 })
+        {
+            var hooks = new Faults();
+            var folder = NewDirectory();
+            var ledger = Store(folder, faults: hooks);
+            var first = Row(Uid(711));
+            var survivor = Row(Uid(712));
+            var appended = Row(Uid(713));
+            ObservationAckResolution DeliverOne(MeasurementLapSummaryRecord row) =>
+                ObservationAckResolver.Resolve(Ack(Series(true, 1, "[" + Id(row.SummaryUid, 1) + "]",
+                    "[]", "[]", "[]", null)), Batch(Obs(row)), Binding());
+            if (!ledger.Capture(Candidate(first)).Captured || !ledger.Capture(Candidate(survivor)).Captured
+                || !ledger.ApplyAck(DeliverOne(first), T0.AddMinutes(3)).Stored
+                || !ledger.Capture(Candidate(appended)).Captured) throw new InvalidOperationException("prime");
+            var text = File.ReadAllText(ledger.Path);
+            var start = text.IndexOf("Test Driver", StringComparison.Ordinal);
+            var end = text.LastIndexOf("Test Driver", StringComparison.Ordinal);
+            if (start < 0 || end <= start) throw new InvalidOperationException("driver fixture");
+            int switches = 0;
+            hooks.OnBeforeSwitch = delegate
+            {
+                if (++switches != pass || target == "unchanged") return;
+                var stamp = File.GetLastWriteTimeUtc(ledger.Path);
+                var pos = target == "prefix" ? start : end;
+                File.WriteAllBytes(ledger.Path, Utf8.GetBytes(text.Remove(pos, 1).Insert(pos, "B")));
+                File.SetLastWriteTimeUtc(ledger.Path, stamp);
+            };
+            var receipt = ledger.ApplyAck(DeliverOne(survivor), T0.AddMinutes(4));
+            var restart = Store(folder);
+            Check("OA prefix ACK " + target + " read=" + pass, target == "unchanged"
+                ? switches == 2 && receipt.Stored && receipt.DeliveredCount == 1 && restart.DeliveredTotal == 2
+                    && restart.EntryCount == 1 && restart.Find(appended.SummaryUid, 1) != null
+                : switches == pass && ledger.IsFailedClosed && receipt.Status == ObservationAckApplyStatus.Uncertain
+                    && !receipt.Stored && receipt.DeliveredCount == 0 && restart.DeliveredTotal == 1
+                    && restart.EntryCount == 2, "receipt=" + receipt.Status);
+        }
+
         // ------------------------------------------------------- quota/counters
         var dirQuota = NewDirectory();
         var quotaStore = Store(dirQuota);

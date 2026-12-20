@@ -179,6 +179,8 @@ namespace ThreeSM.EnduranceConnector
             new Dictionary<string, Reservation>(StringComparer.Ordinal);
 
         private List<ObservationLedgerEntry> _entries = new List<ObservationLedgerEntry>();
+        // Only RowMatches is reusable. No retained snapshot, decoded rows or file buffer.
+        private int _validatedPrefix;
         private int _captureRefused;
         private int _quarantineTotal;
         private int _deliveredTotal;
@@ -289,7 +291,7 @@ namespace ThreeSM.EnduranceConnector
         {
             lock (_gate)
             {
-                _entries = new List<ObservationLedgerEntry>();
+                InstallEntries(new List<ObservationLedgerEntry>());
                 _reservations.Clear();
                 _captureRefused = 0;
                 _quarantineTotal = 0;
@@ -545,7 +547,7 @@ namespace ThreeSM.EnduranceConnector
 
                     if (ok)
                     {
-                        _entries = entriesToCommit;
+                        InstallEntries(entriesToCommit, retainSurvivors: true);
                         _reservations.Remove(key);
                         _actualBytes = actualBytes;
                         _reservedBytes = reservedTotal;
@@ -919,7 +921,7 @@ namespace ThreeSM.EnduranceConnector
                     "uncertain_switch:" + writeError + ";" + reconcile);
             }
 
-            _entries = entries;
+            InstallEntries(entries);
             _quarantineTotal = nextQuarantine;
             _actualBytes = actual;
             _reservedBytes = reserved;
@@ -996,7 +998,7 @@ namespace ThreeSM.EnduranceConnector
                     reasonCode, "uncertain_switch:" + writeError + ";" + reconcile);
             }
 
-            _entries = entries;
+            InstallEntries(entries);
             _quarantineTotal = nextQuarantine;
             _actualBytes = actual;
             _reservedBytes = reserved;
@@ -1040,7 +1042,7 @@ namespace ThreeSM.EnduranceConnector
                         null, "uncertain_switch_identity_conflict", false);
                 }
 
-                _entries = recoveredEntries;
+                InstallEntries(recoveredEntries);
                 _captureRefused = captureRefused;
                 _quarantineTotal = quarantineTotal;
                 _deliveredTotal = deliveredTotal;
@@ -1053,7 +1055,7 @@ namespace ThreeSM.EnduranceConnector
 
             // A fully valid target without this identity proves the switch did not
             // publish it. The reservation and exact candidate stay retryable.
-            _entries = recoveredEntries;
+            InstallEntries(recoveredEntries);
             _captureRefused = captureRefused;
             _quarantineTotal = quarantineTotal;
             _deliveredTotal = deliveredTotal;
@@ -1236,7 +1238,7 @@ namespace ThreeSM.EnduranceConnector
         private void AdoptSnapshot(List<ObservationLedgerEntry> entries, int captureRefused,
             int quarantineTotal, int deliveredTotal, long actual)
         {
-            _entries = entries;
+            InstallEntries(entries);
             _captureRefused = captureRefused;
             _quarantineTotal = quarantineTotal;
             _deliveredTotal = deliveredTotal;
@@ -1637,7 +1639,7 @@ namespace ThreeSM.EnduranceConnector
                 return AckUncertain(resolution, plan, "ack_uncertain_switch_mismatch");
             }
 
-            _entries = nextEntries;
+            InstallEntries(nextEntries, retainSurvivors: true);
             _quarantineTotal = nextQuarantine;
             _deliveredTotal = nextDelivered;
             _actualBytes = actual;
@@ -1921,7 +1923,7 @@ namespace ThreeSM.EnduranceConnector
                 _persistenceError = reason + "_invalid:" + error;
                 return false;
             }
-            _entries = Resume(entries);
+            InstallEntries(Resume(entries));
             _captureRefused = captureRefused;
             _quarantineTotal = quarantineTotal;
             _deliveredTotal = deliveredTotal;
@@ -1957,6 +1959,21 @@ namespace ThreeSM.EnduranceConnector
             return outcome;
         }
 
+        private void InstallEntries(List<ObservationLedgerEntry> entries, bool retainSurvivors = false)
+        {
+            // Compare against the current list even after reentrant file/clock callbacks.
+            // Only immutable objects surviving in order carry proof; stop at any new row.
+            int retained = 0;
+            if (retainSurvivors)
+            {
+                for (int i = 0; i < _validatedPrefix && retained < entries.Count; i++)
+                    if (ReferenceEquals(_entries[i], entries[retained])) retained++;
+            }
+            _validatedPrefix = 0;
+            _entries = entries;
+            _validatedPrefix = retained;
+        }
+
         private SwitchOutcome PublishTransition(byte[] bytes, ObservationPairingBinding epoch,
             Func<bool> guard, out string error)
         {
@@ -1978,14 +1995,29 @@ namespace ThreeSM.EnduranceConnector
                     if (current.Length > maxBytes) return false;
                     // The file system may refill the same array on a later read.
                     current = (byte[])current.Clone();
+                    // ACK first read only. Changed rereads still take the full validator.
+                    int prefix = guard != null && validated == null && ReferenceEquals(source, _entries)
+                        ? _validatedPrefix : 0;
                     if (!TryValidate(current, out rows, out refused, out quarantined, out delivered,
-                            out _, out var reserved, out _) || rows.Count > maxEntries || reserved > maxBytes)
+                            out _, out var reserved, out _, source, prefix) || rows.Count > maxEntries || reserved > maxBytes)
                         return false;
                     validated = current;
                 }
+                if (SnapshotEquals(source, _captureRefused, _quarantineTotal, _deliveredTotal,
+                        rows, refused, quarantined, delivered))
+                {
+                    // Never prime from Resume. SameEntry compares device IDs ignoring case;
+                    // require ordinal equality for every input to the reusable predicate.
+                    if (guard != null && ReferenceEquals(source, _entries))
+                    {
+                        int proven = 0;
+                        while (proven < source.Count && source[proven].CaptureDeviceId == rows[proven].CaptureDeviceId)
+                            proven++;
+                        _validatedPrefix = proven;
+                    }
+                    return true;
+                }
                 return SnapshotEquals(source, _captureRefused, _quarantineTotal, _deliveredTotal,
-                           rows, refused, quarantined, delivered)
-                    || SnapshotEquals(source, _captureRefused, _quarantineTotal, _deliveredTotal,
                            Resume(rows), refused, quarantined, delivered);
             }
 
@@ -2098,7 +2130,7 @@ namespace ThreeSM.EnduranceConnector
                 return false;
             }
 
-            _entries = Resume(entries);
+            InstallEntries(Resume(entries));
             _captureRefused = captureRefused;
             _quarantineTotal = quarantineTotal;
             _deliveredTotal = deliveredTotal;
@@ -2171,7 +2203,8 @@ namespace ThreeSM.EnduranceConnector
 
         private bool TryValidate(byte[] bytes, out List<ObservationLedgerEntry> entries,
             out int captureRefused, out int quarantineTotal, out int deliveredTotal,
-            out long actual, out long reserved, out string error)
+            out long actual, out long reserved, out string error,
+            List<ObservationLedgerEntry> source = null, int validatedPrefix = 0)
         {
             entries = null;
             captureRefused = 0;
@@ -2250,7 +2283,8 @@ namespace ThreeSM.EnduranceConnector
                 var value = entryValues[index] as Dictionary<string, object>;
                 if (value == null) { error = "entry_" + index + "_not_object"; return false; }
                 ObservationLedgerEntry entry;
-                if (!TryEntry(value, index, out entry, out error)) return false;
+                var proven = index < validatedPrefix ? source[index] : null;
+                if (!TryEntry(value, index, proven, out entry, out error)) return false;
                 var key = IdentityKey(entry.Uid, entry.RecordRevision);
                 if (!seen.Add(key)) { error = "entry_" + index + "_duplicate"; return false; }
                 if (entry.State == ObservationLedgerState.Quarantine) quarantineEntries++;
@@ -2301,7 +2335,7 @@ namespace ThreeSM.EnduranceConnector
             return true;
         }
 
-        private bool TryEntry(Dictionary<string, object> value, int index,
+        private bool TryEntry(Dictionary<string, object> value, int index, ObservationLedgerEntry proven,
             out ObservationLedgerEntry entry, out string error)
         {
             entry = null;
@@ -2460,7 +2494,12 @@ namespace ThreeSM.EnduranceConnector
                 error = "entry_" + index + "_binding_incomplete";
                 return false;
             }
-            if (!RowMatches(rowJson, uid, (int)revision, device, out error))
+            // Compare independently parsed fields, never strings taken from the expected
+            // image. RowMatches uses an isolated invariant reader and fixed wire rules.
+            // All outer parsing, limits, canonical bytes and source comparisons still run.
+            bool identical = proven != null && proven.RowJson == rowJson && proven.Uid == uid
+                && proven.RecordRevision == revision && proven.CaptureDeviceId == device;
+            if (!identical && !RowMatches(rowJson, uid, (int)revision, device, out error))
             {
                 error = "entry_" + index + "_" + error;
                 return false;
