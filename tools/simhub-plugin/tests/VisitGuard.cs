@@ -64,9 +64,9 @@ class EnduranceConnectorPlugin
             new EnduranceConnectorPlugin().Revocation(scenario);
         return failures;
     }
-    MeasurementOutbox box;
+    MeasurementOutbox _measurementOutbox;
     ObservationProducerHost Host(HttpClient http, bool mixed, ObservationReadinessCache cache = null) =>
-        _observationHost = new ObservationProducerHost(box = new MeasurementOutbox(Path.Combine(dir, "box")) { WearLaunch = _wearLaunch },
+        _observationHost = new ObservationProducerHost(_measurementOutbox = new MeasurementOutbox(Path.Combine(dir, "box")) { WearLaunch = _wearLaunch },
             new MeasurementIdFactory(), new ObservationProducerIdentity(Token, Settings.ObservationBinding()),
             () => Settings.ObservationOptIn, () => mixed, f => new ObservationLedgerStore(Path.Combine(dir, "ledger"), f),
             new VisitTransport(this, new HttpObservationSendTransport(http, 16384)), () => "{}", new MeasurementLimits(),
@@ -84,7 +84,7 @@ class EnduranceConnectorPlugin
         var frame = PitVisitLearnerTests.Replay("old", _ => throw new Exception("unexpected reservation"),
             visitConsent: _wearLaunch.VisitConsent);
         var ids = new MeasurementIdFactory();
-        if (mixed && !box.Enqueue(new MeasurementEventRecord {
+        if (mixed && !_measurementOutbox.Enqueue(new MeasurementEventRecord {
             EventUid = ids.NewEventUid(), EventId = ids.NextEventLabel(), Kind = "pit_entry",
             SegmentId = "seg-a", ObservedSessionId = "session-a", ObservedAtUtc = now.AddSeconds(-1), RecordRevision = 1,
             Evidence = new TyreEvidence("wear_channels", new[] { "wear_percent" }, "test"), Confidence = 0.4
