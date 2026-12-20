@@ -139,6 +139,18 @@ namespace ThreeSM.EnduranceConnector
             if (!ObservationBindingRules.SamePairing(_binding, current)) _bindingChanged = true;
         }
 
+        // Session and segment are fixed for this lap. Reuse only the exact
+        // StartLap key; missing or changed context still follows Build.
+        private string _lapKey;
+        private string ContextKey(ObservationLapContext current)
+        {
+            if (_context == null || current == null || current.CarId != _context.CarId
+                || current.TrackId != _context.TrackId || current.TrackConfig != _context.TrackConfig
+                || current.SessionUniqueId != _context.SessionUniqueId || current.SessionNumber != _context.SessionNumber)
+                return ObservationContextKey.Build(_context, current, _observedSessionId, _segmentId);
+            return _lapKey ?? (_lapKey = ObservationContextKey.Build(_context, current, _observedSessionId, _segmentId));
+        }
+
         public void AddAccepted(TelemetrySample sample, bool timestampUtcKnown)
         {
             if (_capture == null) return;
@@ -149,8 +161,7 @@ namespace ThreeSM.EnduranceConnector
                 _timestampNotUtc = true;
                 return;
             }
-            var key = ObservationContextKey.Build(_context, sample.ObservationLapContext,
-                _observedSessionId, _segmentId);
+            var key = ContextKey(sample.ObservationLapContext);
             _capture.AddSample(new ObservationSample(sample.ObservedAtUtc, sample.OnPitRoad,
                 sample.FuelLitres, sample.CurrentDriverName, key,
                 sample.CurrentDriverId, sample.ObservationSchemaVersion, sample.ResetOrTow,
