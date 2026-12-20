@@ -221,6 +221,51 @@ internal static class MeasurementObservationLedgerTests
                 $"snapshot bytes allocated {codecAllocated} vs DataContract {baseline}");
         }
 
+        {
+            var files = new ObservationLedgerFileSystem();
+            var temp = Path.Combine(NewDirectory(), "ledger.tmp");
+            var block = new byte[1024 * 1024];
+            new Random(17).NextBytes(block);
+            files.WriteTemporary(temp, block);
+            var wholeBlock = EqualsBytes(block, File.ReadAllBytes(temp));
+            var small = File.ReadAllBytes(ledgerPath);
+            var start = GC.GetAllocatedBytesForCurrentThread();
+            files.WriteTemporary(temp, small);
+            var tempBytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Check("OL-temp-direct", wholeBlock && EqualsBytes(small, File.ReadAllBytes(temp))
+                && tempBytes < 32 * 1024, $"whole snapshot, truncate, no 64 KiB staging: {tempBytes} B");
+        }
+
+        {
+            var folder = NewDirectory();
+            var ledger = Store(folder);
+            var first = Candidate(Row(Uid(), "Één"));
+            var retryRow = Candidate(Row(Uid(), "Twee"));
+            ledger.Capture(first);
+            var original = File.ReadAllBytes(ledger.Path);
+            Directory.CreateDirectory(ledger.Path + ".tmp");
+            var blocked = ledger.Capture(retryRow);
+            var intact = blocked.Status == ObservationLedgerCaptureStatus.NotCommitted
+                && ledger.ReservationCount == 1 && ledger.EntryCount == 1
+                && EqualsBytes(original, File.ReadAllBytes(ledger.Path));
+            Directory.Delete(ledger.Path + ".tmp");
+            var retried = ledger.Capture(retryRow);
+            var expected = Utf8.GetBytes(ObservationLedgerSnapshotCodec.Serialize(ledger.Entries,
+                0, 0, 0, T0.AddMinutes(2)));
+            Check("OL-temp-retry", intact && retried.Captured && ledger.ReservationCount == 0
+                && retried.ReservedBytes == ObservationLedgerBudget.SnapshotWorstBytes(ledger.Entries)
+                && EqualsBytes(original, File.ReadAllBytes(ledger.Path + ".bak"))
+                && EqualsBytes(expected, File.ReadAllBytes(ledger.Path)) && Store(folder).EntryCount == 2,
+                "real tmp failure, exact retry quota, backup and publication");
+            File.WriteAllBytes(ledger.Path, new byte[] { 0xff });
+            var restored = Store(folder);
+            Check("OL-temp-restore", !restored.IsFailedClosed && restored.EntryCount == 1
+                && restored.Find(first.Uid, 1).RowJson == first.RowJson
+                && EqualsBytes(original, File.ReadAllBytes(ledger.Path))
+                && EqualsBytes(new byte[] { 0xff }, File.ReadAllBytes(restored.PreservePath)),
+                "invalid UTF8 preserved; valid backup restored byte for byte");
+        }
+
         var idempotent = store.Capture(candidate);
         Check("OL02", idempotent.Status == ObservationLedgerCaptureStatus.AlreadyCaptured
             && store.EntryCount == 1 && store.ReservationCount == 0

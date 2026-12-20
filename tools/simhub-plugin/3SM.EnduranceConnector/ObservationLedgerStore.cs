@@ -50,8 +50,10 @@ namespace ThreeSM.EnduranceConnector
 
         public void WriteTemporary(string path, byte[] bytes)
         {
+            // The complete snapshot is already buffered. A single Write needs
+            // no second managed buffer; keep both durability barriers.
             using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None,
-                64 * 1024, FileOptions.WriteThrough))
+                1, FileOptions.WriteThrough))
             {
                 stream.Write(bytes, 0, bytes.Length);
                 stream.Flush(true);
@@ -414,14 +416,16 @@ namespace ThreeSM.EnduranceConnector
                     candidate.Binding.PairingGeneration, candidate.Binding.PairingGenerationKnown,
                     candidate.EnqueuedAtUtc, 0, null);
 
-                var entriesToCommit = new List<ObservationLedgerEntry>(_entries);
+                var entriesToCommit = new List<ObservationLedgerEntry>(_entries.Count + 1);
+                entriesToCommit.AddRange(_entries);
                 entriesToCommit.Add(newEntry);
 
                 var reservationExists = _reservations.ContainsKey(key);
+                var budget = EntryBudget(newEntry);
                 if (reservationExists)
                 {
                     var reservation = _reservations[key];
-                    var sameBudget = reservation.Budget == EntryBudget(newEntry);
+                    var sameBudget = reservation.Budget == budget;
                     var sameBinding = ObservationBindingFence.SameBinding(reservation.Binding,
                         candidate.Binding);
                     var samePayload = string.Equals(reservation.RowJson, candidate.RowJson,
@@ -434,7 +438,6 @@ namespace ThreeSM.EnduranceConnector
                 }
                 else
                 {
-                    var budget = EntryBudget(newEntry);
                     _reservations[key] = new Reservation
                     {
                         Budget = budget,
@@ -443,8 +446,13 @@ namespace ThreeSM.EnduranceConnector
                     };
                 }
 
-                int effectiveCount;
-                var reservedTotal = EffectiveWorst(entriesToCommit, out effectiveCount);
+                // A sole reservation is exactly the entry just appended. Count
+                // its measured bytes once, plus the separator if not first.
+                // Never infer other outstanding claims from _reservedBytes.
+                var effectiveCount = entriesToCommit.Count;
+                var reservedTotal = _reservations.Count == 1
+                    ? ObservationLedgerBudget.SnapshotWorstBytes(_entries) + budget + (_entries.Count == 0 ? 0 : 1)
+                    : EffectiveWorst(entriesToCommit, out effectiveCount);
                 if (effectiveCount > EffectiveMaxEntries || reservedTotal > EffectiveMaxBytes)
                 {
                     if (!reservationExists) _reservations.Remove(key);
@@ -460,11 +468,9 @@ namespace ThreeSM.EnduranceConnector
 
                 var fenceRan = BindingFence.TryExecuteIfCurrent(candidate.Binding, delegate
                 {
-                    // Final check against the last committed snapshot, under the same
-                    // fence that a local rebind must acquire.
-                    int finalCount;
-                    var finalReserved = EffectiveWorst(entriesToCommit, out finalCount);
-                    if (finalCount > EffectiveMaxEntries || finalReserved > EffectiveMaxBytes)
+                    // _gate still protects all claims, the entries are immutable
+                    // and no callbacks ran. Recheck mutable limits under the fence.
+                    if (effectiveCount > EffectiveMaxEntries || reservedTotal > EffectiveMaxBytes)
                     {
                         quotaRefusal = true;
                         return;
@@ -486,7 +492,7 @@ namespace ThreeSM.EnduranceConnector
                         return;
                     }
 
-                    if (actualBytes > finalReserved || finalReserved > EffectiveMaxBytes)
+                    if (actualBytes > reservedTotal || reservedTotal > EffectiveMaxBytes)
                     {
                         quotaRefusal = true;
                         return;
@@ -523,7 +529,7 @@ namespace ThreeSM.EnduranceConnector
                         _entries = entriesToCommit;
                         _reservations.Remove(key);
                         _actualBytes = actualBytes;
-                        _reservedBytes = finalReserved;
+                        _reservedBytes = reservedTotal;
                         committed = true;
                         status = ObservationLedgerCaptureStatus.Captured;
                         diagnostic = null;
