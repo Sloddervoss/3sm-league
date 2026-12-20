@@ -40,7 +40,34 @@ namespace ThreeSM.EnduranceConnector
         private const int MaxPayloadBytes = 24000;
         private const long MaxUpdateBytes = 5 * 1024 * 1024;
         private const string ReleasePublicKeyXml = "<RSAKeyValue><Modulus>623ziGDiaH7x+n1WwVv4lp+CswGiM4b/+h410wt1IBXZc+xeIoJbS2GnSU+wCgsUD1Ek4Eup0XKumuyuEvkZYUJ7zzLuIV5qBj9jk1lSnZmp4ibMyanmhJOIxsuSzylpNV9ru2QAuJQLpK9Jahk8vbOjSaNaaO1ZxKP0U0Xxy79N/9vutjdO6dW9r2MzQUP5KNGCTBlgHwm5Kn3KujtyV3EB5jeFbwl0L1G5R2taan6wzrcSLtNKrJACbm/bLvOijAvUAjpVH7+ThUPY/w9womXuxtWCPFT0cp7wq9rBieOEFjWxFLSkr9uZ/Z+gWyuBINrGJ7gLGuONvNq3TbqkwRmnPu91hstTQR5EfLDduohdfsRW6g+BHUNgZFo9cheM/NpJx6vpZ61Rzjw46Bu8QVCInRW7W43u4e/Xb9CjlPEf6ou8jnEeUY9ZgDOKhs7oHbDg3072GIPTc/8HJjATN6YlnTU0tqB43zElN2BrWc/aFqqTdrXce9vEEqPclWVT</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
-        private readonly HttpClient _http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(4) };
+        private readonly HttpClient _http;
+        private long _v3DispatchTicks = -1;
+
+        public EnduranceConnectorPlugin()
+        {
+            _http = new HttpClient(new V3ClockHandler(this)) { Timeout = TimeSpan.FromSeconds(4) };
+        }
+
+        // Legacy and mixed V3 share this final local handoff, after their launch guards.
+        private sealed class V3ClockHandler : DelegatingHandler
+        {
+            private static readonly Uri Ingest = BuildRelayEndpoint(V3IngestFunction);
+            private readonly EnduranceConnectorPlugin _owner;
+
+            internal V3ClockHandler(EnduranceConnectorPlugin owner)
+                : base(new HttpClientHandler { AllowAutoRedirect = false }) { _owner = owner; }
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            {
+                if (request.Method != HttpMethod.Post || request.RequestUri != Ingest)
+                    return base.SendAsync(request, token);
+
+                // Include synchronous launch time (even on throw), not the wait for a reply.
+                try { return base.SendAsync(request, token); }
+                finally { Interlocked.Exchange(ref _owner._v3DispatchTicks, _owner._sendClock.ElapsedTicks); }
+            }
+        }
+
         private readonly CancellationTokenSource _shutdown = new CancellationTokenSource();
         private readonly object _sendGate = new object();
         private readonly object _settingsGate = new object();
@@ -893,6 +920,13 @@ namespace ThreeSM.EnduranceConnector
                     // Check cooldown only after acquisition so a racing 422 cannot slip past.
                     if (Interlocked.CompareExchange(ref _sendBusy, 1, 0) != 0) return;
                     ownsSendSlot = true;
+                    // A delayed launch can compress two otherwise correctly spaced queue ticks.
+                    if (central && V3DispatchGap.Defer(Interlocked.Read(ref _v3DispatchTicks),
+                        _sendClock.ElapsedTicks, Stopwatch.Frequency))
+                    {
+                        Volatile.Write(ref _sendBusy, 0);
+                        return;
+                    }
                     if (central && _rejections.Defer(_sessionId, now))
                     {
                         Volatile.Write(ref _sendBusy, 0);

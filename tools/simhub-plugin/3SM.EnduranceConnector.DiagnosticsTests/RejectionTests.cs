@@ -171,6 +171,17 @@ internal static class RejectionTests
             && plugin.Substring(0, launch).Contains("automatic && !CanAutoRestart()")
             && plugin.Substring(dispatch, close - dispatch).Contains("automatic && !CanAutoRestart()"),
             "automatic launch and dispatched close both recheck the idle gate");
-        return 34;
+        int gap = plugin.IndexOf("central && V3DispatchGap.Defer(", StringComparison.Ordinal);
+        check("DG1", acquire < gap && gap < defer
+            && plugin.Substring(gap, defer - gap).Contains("Volatile.Write(ref _sendBusy, 0)")
+            && plugin.Contains("new V3ClockHandler(this)")
+            && plugin.Contains("Interlocked.Exchange(ref _owner._v3DispatchTicks,"),
+            "shared handoff clock checked after acquisition, before cooldown reservation and capture");
+        check("DG2", !V3DispatchGap.Defer(-1, 0, 10000000), "first handoff has no predecessor");
+        check("DG3", V3DispatchGap.Defer(0, 3999999, 10000000), "one tick short, including timestamp zero");
+        check("DG4", !V3DispatchGap.Defer(16010000, 20010000, 10000000), "exactly 400 ms is due");
+        check("DG5", V3DispatchGap.Defer(601, 1001, 1001) && !V3DispatchGap.Defer(601, 1002, 1001),
+            "round fractional tick threshold up");
+        return 39;
     }
 }

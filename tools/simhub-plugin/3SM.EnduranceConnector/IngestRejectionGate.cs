@@ -1,5 +1,15 @@
 namespace ThreeSM.EnduranceConnector
 {
+    internal static class V3DispatchGap
+    {
+        internal static bool Defer(long lastDispatchTicks, long nowTicks, long frequency)
+        {
+            // Round up: the first tick at or beyond 400 ms is eligible.
+            long minimumTicks = (frequency * 400L + 999L) / 1000L;
+            return lastDispatchTicks >= 0 && nowTicks - lastDispatchTicks < minimumTicks;
+        }
+    }
+
     // Only the capture scheduler opens a transport. A late HTTP completion cannot
     // switch it back. No frame, token, wall clock or retry task is retained.
     internal sealed class IngestRejectionGate
