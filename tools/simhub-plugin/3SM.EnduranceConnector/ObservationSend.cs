@@ -923,14 +923,20 @@ namespace ThreeSM.EnduranceConnector
         public bool TryCapture(ObservationLedgerCandidate candidate,
             out ObservationLedgerCaptureResult result, Func<bool> eligible = null)
         {
-            return CaptureLocal(candidate, out result, eligible, null, null);
+            return CaptureLocal(candidate, out result, eligible, null, null, out _);
         }
 
         internal bool CaptureFromHost(ObservationProducerHost host, ObservationLedgerCandidate candidate,
             object consent, out ObservationLedgerCaptureResult result)
         {
+            return CaptureFromHost(host, candidate, consent, out result, out _);
+        }
+
+        internal bool CaptureFromHost(ObservationProducerHost host, ObservationLedgerCandidate candidate,
+            object consent, out ObservationLedgerCaptureResult result, out bool pairingBusy)
+        {
             if (host == null) throw new ArgumentNullException("host");
-            return CaptureLocal(candidate, out result, null, host, consent);
+            return CaptureLocal(candidate, out result, null, host, consent, out pairingBusy);
         }
 
         internal bool RetireRevokedClaim(ObservationLedgerCandidate candidate, ObservationLedgerCaptureResult decision,
@@ -962,9 +968,11 @@ namespace ThreeSM.EnduranceConnector
         }
 
         private bool CaptureLocal(ObservationLedgerCandidate candidate,
-            out ObservationLedgerCaptureResult result, Func<bool> eligible, ObservationProducerHost host, object consent)
+            out ObservationLedgerCaptureResult result, Func<bool> eligible, ObservationProducerHost host, object consent,
+            out bool pairingBusy)
         {
             result = null;
+            pairingBusy = false;
             if (!_enabled || candidate == null || Monitor.IsEntered(_admission)
                 || !TryBeginOperation()) return false;
             var acquired = false;
@@ -976,15 +984,17 @@ namespace ThreeSM.EnduranceConnector
                     || (eligible != null && !eligible())) return false;
                 lock (_admission)
                 {
-                    if (_pairing || IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)
-                        || !EnsureLedgerLocal()) return false;
+                    if (IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)) return false;
+                    if (_pairing) { pairingBusy = true; return false; }
+                    if (!EnsureLedgerLocal()) return false;
                 }
                 // Recheck local providers after lazy initialization, never under
                 // the writer. Pair may have started while admission was released.
                 if (host != null && !host.CaptureAllowed(this, candidate, consent)) return false;
                 lock (_admission)
                 {
-                    if (_pairing || IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)) return false;
+                    if (IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)) return false;
+                    if (_pairing) { pairingBusy = true; return false; }
                     // Store.Capture serializes with ACK, defer and quarantine on its own
                     // monitor and rechecks the live binding under the publication fence.
                     result = host == null ? _ledger.Capture(candidate)

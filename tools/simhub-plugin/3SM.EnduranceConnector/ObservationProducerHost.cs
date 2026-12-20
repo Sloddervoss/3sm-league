@@ -434,10 +434,11 @@ namespace ThreeSM.EnduranceConnector
         {
             if (_pending == null || _captureBlocked) return;
             ObservationLedgerCaptureResult result;
-            if (!Coordinator.CaptureFromHost(this, _pending, _pendingConsent, out result))
+            if (!Coordinator.CaptureFromHost(this, _pending, _pendingConsent, out result, out var pairingBusy))
             {
-                // Denied admission alone is not proof of revocation or nonpublication.
-                _captureBlocked = true;
+                // Pair may still cancel before revoking intake. Keep only a definite
+                // NotCommitted retry; the next tick must pass every grant check again.
+                if (!pairingBusy || _retryDecision == null) _captureBlocked = true;
                 return;
             }
             // This exact candidate already belongs to the OBS lane. A later refusal
