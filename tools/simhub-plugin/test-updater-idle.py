@@ -58,6 +58,10 @@ class Application {
     public Application Dispatcher=>this;
     public Application MainWindow=>this;
     public event EventHandler Closed;
+    public event CancelEventHandler Closing;
+    public bool Detached=>Closed==null && Closing==null;
+    public bool SkipClosing,ForceClosed;
+    public Action<CancelEventArgs> AfterClosing;
     public bool Cancel;
     public int Calls,Closes;
     public BlockingCollection<Action> Queue=new BlockingCollection<Action>();
@@ -69,7 +73,13 @@ class Application {
     public Task Task=>completion.Task;
     public bool Abort()=>throw new Exception("unexpected timeout");
     public void Drain(){if(!Queue.TryTake(out var action,3000)) throw new Exception("no dispatch"); action();}
-    public void Close(){Calls++; if(!Cancel){Closes++; Closed?.Invoke(this,EventArgs.Empty);}}
+    public void Close(){
+        Calls++;
+        var args=new CancelEventArgs(Cancel);
+        if(!SkipClosing) Closing?.Invoke(this,args);
+        AfterClosing?.Invoke(args);
+        if(!args.Cancel || ForceClosed){Closes++; Closed?.Invoke(this,EventArgs.Empty);}
+    }
 }
 class SimHub { public static SimHub Logging=new SimHub(); public SimHub Current=>this;
     public void Info(string s){} public void Warn(string s)=>Console.WriteLine(s); public void Error(string s)=>throw new Exception(s); }
@@ -88,7 +98,7 @@ class Host {
     long ElapsedMilliseconds=16000,LastAutoUpdateRestartUtcTicks,_autoApplyBlockedUntilUtcTicks;
     DateTime UtcNow=DateTime.UtcNow;
     bool AutoUpdateEnabled=true;
-    int _ending,_updateInstallBusy,Saves;
+    int _ending,_updateInstallBusy,_sendBusy,Saves;
     UpdaterState _updaterState=new UpdaterState();
     string LastKnownRemoteVersion="2.0.0.0",LastKnownRemoteSha256="hash",LastKnownRemoteFileName="stage.dll",LastKnownRemoteSignature="signature",LastKnownRemoteDllUrl="https://localhost/stage.dll";
     long LastKnownRemoteByteLength=1;
@@ -159,9 +169,46 @@ class Host {
             Check(next.Wait(3000) && Worker.Wait(3000) && Starts==2 && Saves==2,"24h boundary reopens");
         }
     }
+    void ClosingRace(string mode){
+        var ui=Application.Current=new Application();
+        Starts=Waiting=Installs=0; Worker=null; Acquired.Reset(); Proceed.Reset();
+        TimeoutExit=false; Tick(false,0);
+        ui.SkipClosing=mode=="missing";
+        ui.ForceClosed=mode=="ignored" || mode=="lateIgnored";
+        int foreignSlot=mode=="busy"?1:mode=="otherClose"?2:0;
+        CancelEventHandler earlier=(sender,args)=>{
+            if(foreignSlot!=0) _sendBusy=foreignSlot;
+            if(mode=="game" || mode=="ignored") _idle.Observe(true,ElapsedMilliseconds);
+            if(mode=="disabled") AutoUpdateEnabled=false;
+            if(mode=="ending") _ending=1;
+            if(mode=="prior") args.Cancel=true;
+        };
+        ui.Closing+=earlier;
+        int slot=-1;
+        bool veto=false;
+        ui.AfterClosing=args=>{
+            slot=Volatile.Read(ref _sendBusy);
+            veto=args.Cancel;
+            if(mode=="late" || mode=="lateIgnored") args.Cancel=true;
+            if(mode=="throw") throw new InvalidOperationException();
+        };
+        var call=Task.Run(()=>TryAutoApplyUpdate(false,true));
+        if(!Acquired.Wait(3000)) throw new Exception("no helper");
+        Check(_sendBusy==0,mode+" no send claim during handshake");
+        Proceed.Set(); ui.Drain();
+        if(!call.Wait(3000)||!Worker.Wait(3000)) throw new Exception("worker stuck");
+        ui.Closing-=earlier;
+        bool success=mode=="allowed";
+        Check(ui.Calls==1 && veto==(foreignSlot!=0 || mode=="game" || mode=="ignored" || mode=="disabled" || mode=="ending" || mode=="prior"),mode+" Closing veto");
+        Check(slot==(mode=="busy"?1:mode=="prior" || mode=="missing"?0:2),mode+" send ownership during close");
+        Check(ui.Detached && _updateInstallBusy==0 && _sendBusy==foreignSlot,mode+" cleanup preserves sender");
+        Check(ui.Closes==(success || ui.SkipClosing || ui.ForceClosed?1:0) && Installs==(success?1:0) && Waiting==0 && Saves==(success?1:0)
+            && LastAutoUpdateRestartUtcTicks==(success?UtcNow.Ticks:0) && _autoApplyBlockedUntilUtcTicks==(success?0:UtcNow.AddMinutes(30).Ticks),mode+" only authorized Closed commits");
+    }
     static int Main(){
         File.WriteAllText("stage.dll","x");
         foreach(string mode in new[]{"handshake","queued","cancel","normal","waiting","manual"}) new Host().Run(mode);
+        foreach(string mode in new[]{"allowed","busy","otherClose","game","disabled","ending","prior","late","throw","missing","ignored","lateIgnored"}) new Host().ClosingRace(mode);
         return failures;
     }
 }

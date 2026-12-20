@@ -499,10 +499,29 @@ namespace ThreeSM.EnduranceConnector
                     }
                     if (!automatic) { window.Close(); return; }
 
-                    // Close() kan worden geannuleerd. Alleen Closed geeft de helper
-                    // toestemming en verbruikt het budget, nog op de UI-thread.
+                    // Pas in Closing het zendslot claimen (1 = zender, 2 = sluiten),
+                    // na eerdere handlers en nooit tijdens UAC of de ready-handshake.
+                    bool claimed = false;
+                    CancelEventArgs authorized = null;
+                    CancelEventHandler guard = (sender, args) =>
+                    {
+                        authorized = null;
+                        if (args.Cancel) return;
+                        if (Interlocked.CompareExchange(ref _sendBusy, 2, 0) != 0)
+                        {
+                            args.Cancel = true;
+                            return;
+                        }
+                        claimed = true;
+                        // Ook na een snelle ACK blijft een nieuwe game een veto.
+                        if (!AutoRestartIdle()) args.Cancel = true;
+                        else authorized = args;
+                    };
+                    // Alleen een toegestane, niet geannuleerde sluiting telt.
                     EventHandler commit = (sender, args) =>
                     {
+                        if (authorized == null || authorized.Cancel) return;
+                        authorized = null;
                         var now = DateTime.UtcNow;
                         try
                         {
@@ -515,8 +534,17 @@ namespace ThreeSM.EnduranceConnector
                         finally { closed.Set(); }
                     };
                     window.Closed += commit;
-                    try { window.Close(); }
-                    finally { window.Closed -= commit; }
+                    try
+                    {
+                        window.Closing += guard;
+                        window.Close();
+                    }
+                    finally
+                    {
+                        if (claimed) Interlocked.CompareExchange(ref _sendBusy, 0, 2);
+                        window.Closing -= guard;
+                        window.Closed -= commit;
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -646,8 +674,12 @@ namespace ThreeSM.EnduranceConnector
 
         private bool CanAutoRestart()
         {
-            return Volatile.Read(ref _ending) == 0 && AutoUpdateOn() && _idle.CanRestart(_sendClock.ElapsedMilliseconds)
-                && Volatile.Read(ref _sendBusy) == 0;
+            return AutoRestartIdle() && Volatile.Read(ref _sendBusy) == 0;
+        }
+
+        private bool AutoRestartIdle()
+        {
+            return Volatile.Read(ref _ending) == 0 && AutoUpdateOn() && _idle.CanRestart(_sendClock.ElapsedMilliseconds);
         }
 
         // Veilig moment: nooit tijdens een game; bij starten pas na het herstart-budget
