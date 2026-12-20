@@ -127,6 +127,7 @@ internal static class MeasurementObservationLedgerTests
     {
         private readonly IObservationLedgerFileSystem _inner;
         public bool ThrowBeforeReplace;
+        public byte[] SubstituteAfterReplace;
         public WrappedFileSystem(IObservationLedgerFileSystem inner) { _inner = inner; }
         public bool Exists(string path) { return _inner.Exists(path); }
         public long Length(string path) { return _inner.Length(path); }
@@ -146,6 +147,7 @@ internal static class MeasurementObservationLedgerTests
         {
             if (ThrowBeforeReplace) throw new IOException("replace before switch");
             _inner.Replace(temp, target, backup);
+            if (SubstituteAfterReplace != null) File.WriteAllBytes(target, SubstituteAfterReplace);
         }
     }
 
@@ -639,6 +641,23 @@ internal static class MeasurementObservationLedgerTests
             && !EqualsBytes(restoredBytes, preserved)
             && Json(bakReload.Path) != null,
             "corrupte target wordt één keer bewaard; een volledig geldige bak wordt atomair hersteld");
+
+        File.Delete(bakReload.Path);
+        var twice = Store(bakDir);
+        Check("OL24-repeat", !twice.IsFailedClosed && EqualsBytes(bakBytes, File.ReadAllBytes(twice.Path))
+            && EqualsBytes(bakBytes, File.ReadAllBytes(twice.Path + ".bak"))
+            && EqualsBytes(preserved, File.ReadAllBytes(twice.PreservePath)),
+            "corrupt primary never rotates over healthy backup; missing primary recovers again");
+
+        var substituteDir = NewDirectory();
+        var substitute = Store(substituteDir);
+        substitute.Capture(Candidate(Row(Uid())));
+        var substituteFiles = new WrappedFileSystem(new ObservationLedgerFileSystem())
+            { SubstituteAfterReplace = File.ReadAllBytes(substitute.Path) };
+        File.WriteAllBytes(substitute.Path + ".bak", bakBytes);
+        File.WriteAllText(substitute.Path, "{");
+        var substituted = Store(substituteDir, null, null, substituteFiles);
+        Check("OL24-substitute", substituted.IsFailedClosed, "different valid target is not the restored backup");
 
         var unknownDir = NewDirectory();
         var unknownPath = Path.Combine(unknownDir, "observation-ledger-v1.json");

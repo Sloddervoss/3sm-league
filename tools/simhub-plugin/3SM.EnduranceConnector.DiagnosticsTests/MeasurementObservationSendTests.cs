@@ -354,7 +354,7 @@ internal static class MeasurementObservationSendTests
     }
 
     /// <summary>Fails the N-th snapshot switch after <see cref="Arm"/>. Captures run
-    /// before arming, so each plan-time bulk quarantine gets its own counted call.</summary>
+    /// before arming; each bulk quarantine switches backup then primary.</summary>
     private sealed class PlanBulkFaults : IObservationLedgerFaults
     {
         private int _failAt;
@@ -2836,7 +2836,7 @@ internal static class MeasurementObservationSendTests
             if (!outbox.EnqueueLap(legacy, out reason))
                 throw new InvalidOperationException(reason);
 
-            faults.Arm(2); // captures already ran; only the two plan bulk writes remain
+            faults.Arm(3); // first bulk: backup + primary; fail before second bulk publishes either
             var handler = new CapturingHandler
             {
                 Respond = delegate { return Task.FromResult(Accepted(legacy.SummaryUid, 1)); }

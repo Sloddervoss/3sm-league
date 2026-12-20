@@ -738,6 +738,46 @@ internal static class MeasurementObservationAckTests
             && tempStore.Entries.All(x => x.State == ObservationLedgerState.Deferred),
             "deferred=" + tempApply.DeferredCount + " tokensOk=" + tempTokensOk);
 
+        foreach (var corrupt in new[] { false, true })
+        {
+            var shieldDir = NewDirectory();
+            var shield = Store(shieldDir);
+            foreach (var row in permanentRows.Concat(tempRows)) shield.Capture(Candidate(row));
+            var terminal = shield.ApplyAck(permanentRes, T0.AddMinutes(3));
+            Check("OA18 terminal fallback corrupt=" + corrupt,
+                File.ReadAllBytes(shield.Path).SequenceEqual(File.ReadAllBytes(shield.Path + ".bak")),
+                "terminal ACK alone protects all rows including pending siblings");
+            var deferred = shield.ApplyAck(tempRes, T0.AddMinutes(4));
+            var expectedBytes = File.ReadAllBytes(shield.Path);
+            if (corrupt) File.WriteAllText(shield.Path, "{");
+            else File.Delete(shield.Path);
+            var recovered = Store(shieldDir);
+            Check("OA19 recovery corrupt=" + corrupt,
+                terminal.Status == ObservationAckApplyStatus.Applied && deferred.Status == ObservationAckApplyStatus.Applied
+                && !recovered.IsFailedClosed && expectedBytes.SequenceEqual(File.ReadAllBytes(recovered.Path))
+                && (!corrupt || File.ReadAllText(recovered.PreservePath) == "{")
+                && recovered.QuarantineTotal == permanentRows.Count
+                && permanentRows.All(r => recovered.Find(r.SummaryUid, 1)?.State == ObservationLedgerState.Quarantine)
+                && tempRows.All(r => recovered.Find(r.SummaryUid, 1)?.Attempts == 1
+                    && recovered.Find(r.SummaryUid, 1).NextAttemptUtc == shield.Find(r.SummaryUid, 1).NextAttemptUtc),
+                "complete ACK, counters, siblings and deadlines survive primary loss");
+        }
+
+        foreach (var bulk in new[] { false, true })
+        {
+            var localDir = NewDirectory();
+            var local = Store(localDir);
+            var row = permanentRows[0];
+            local.Capture(Candidate(row));
+            var status = bulk ? local.QuarantineMany(local.Entries.ToArray(), ObservationLedgerReasons.ObservationInvalidTimestamp).Status
+                : local.Quarantine(row.SummaryUid, 1, ObservationLedgerReasons.ObservationInvalidTimestamp).Status;
+            File.Delete(local.Path);
+            var recovered = Store(localDir);
+            Check("OA19 local bulk=" + bulk, status == ObservationLedgerTransitionStatus.Committed
+                && recovered.QuarantineTotal == 1 && recovered.Find(row.SummaryUid, 1)?.State == ObservationLedgerState.Quarantine,
+                "local quarantine survives primary loss");
+        }
+
         var unknownRows = new List<MeasurementLapSummaryRecord>();
         var unknownOffered = new List<ObservationOfferedRow>();
         var unknownReasons = new[] { "observation_invalid_bogus", "weird_new_code" };
@@ -939,6 +979,50 @@ internal static class MeasurementObservationAckTests
             && raceStore.EntryCount == 1 && raceStore.DeliveredTotal == 0
             && Counter(raceStore, "deliveredTotal") == 0,
             "race=" + raceApply.Status + " entries=" + raceStore.EntryCount);
+
+        foreach (var mode in new[] { "throw", "rebind", "backup_loss" })
+        {
+            var interruptDir = NewDirectory();
+            var interruptFence = new ObservationBindingFence(Binding());
+            var hooks = new Faults();
+            var interrupted = Store(interruptDir, interruptFence, null, null, hooks);
+            interrupted.Capture(Candidate(rowY));
+            var before = File.ReadAllBytes(interrupted.Path);
+            int switches = 0;
+            hooks.OnBeforeSwitch = delegate
+            {
+                if (++switches != 2) return;
+                if (mode == "throw") throw new IOException("second switch");
+                if (mode == "backup_loss") File.Delete(interrupted.Path + ".bak");
+                else interruptFence.Rebind(Binding(generation: 9));
+            };
+            var result = interrupted.ApplyAck(raceRes, T0.AddMinutes(3));
+            var restarted = Store(interruptDir);
+            Check("OA28 interrupted " + mode, switches == 2 && result.Status == ObservationAckApplyStatus.Uncertain
+                && !result.Stored && result.DeliveredCount == 0 && interrupted.IsFailedClosed
+                && before.SequenceEqual(File.ReadAllBytes(interrupted.Path)) && restarted.EntryCount == 1
+                && restarted.DeliveredTotal == 0, "status=" + result.Status);
+        }
+
+        foreach (var bulk in new[] { false, true })
+        {
+            var hooks = new Faults();
+            var localDir = NewDirectory();
+            var local = Store(localDir, null, null, null, hooks);
+            local.Capture(Candidate(rowY));
+            int switches = 0;
+            hooks.OnBeforeSwitch = delegate { if (++switches == 2) throw new IOException("second switch"); };
+            var status = bulk ? local.QuarantineMany(local.Entries.ToArray(), ObservationLedgerReasons.ObservationInvalidTimestamp).Status
+                : local.Quarantine(rowY.SummaryUid, 1, ObservationLedgerReasons.ObservationInvalidTimestamp).Status;
+            var reopened = Store(localDir);
+            File.Delete(local.Path);
+            var fallback = Store(localDir);
+            Check("OA28 interrupted local bulk=" + bulk, switches == 2
+                && status == ObservationLedgerTransitionStatus.RefusedStoreFailedClosed && local.IsFailedClosed
+                && reopened.Find(rowY.SummaryUid, 1)?.State == ObservationLedgerState.Pending
+                && fallback.Find(rowY.SummaryUid, 1)?.State == ObservationLedgerState.Quarantine,
+                "partial publication is not a commit; primary precedes backup on restart");
+        }
 
         // ------------------------------------------------------- quota/counters
         var dirQuota = NewDirectory();

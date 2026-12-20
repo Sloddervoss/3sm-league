@@ -900,18 +900,22 @@ namespace ThreeSM.EnduranceConnector
                     "transition_budget_exceeded");
 
             string writeError;
-            var outcome = TryWriteSnapshot(json, out writeError);
+            var outcome = TryWriteTransition(json, null, out writeError);
             if (outcome == SwitchOutcome.FailedBeforeSwitch)
                 return BulkResult(ObservationLedgerTransitionStatus.NotCommitted, 0, notFound,
                     "precommit_io:" + writeError);
             if (outcome == SwitchOutcome.Uncertain)
             {
+                if (_failedClosed)
+                    return BulkResult(ObservationLedgerTransitionStatus.RefusedStoreFailedClosed, 0, notFound, _persistenceError);
                 string reconcile;
                 if (ReconcileFullSnapshot(entries, _captureRefused, nextQuarantine,
                         _deliveredTotal, out reconcile))
                     return BulkResult(ObservationLedgerTransitionStatus.Committed, changed,
                         notFound, reasonCode);
-                return BulkResult(ObservationLedgerTransitionStatus.NotCommitted, 0, notFound,
+                _failedClosed = true;
+                _persistenceError = "transition_uncertain";
+                return BulkResult(ObservationLedgerTransitionStatus.RefusedStoreFailedClosed, 0, notFound,
                     "uncertain_switch:" + writeError + ";" + reconcile);
             }
 
@@ -969,7 +973,7 @@ namespace ThreeSM.EnduranceConnector
             }
 
             string writeError;
-            var outcome = TryWriteSnapshot(json, out writeError);
+            var outcome = TryWriteTransition(json, null, out writeError);
             if (outcome == SwitchOutcome.FailedBeforeSwitch)
             {
                 return Transition(ObservationLedgerTransitionStatus.NotCommitted,
@@ -977,6 +981,8 @@ namespace ThreeSM.EnduranceConnector
             }
             if (outcome == SwitchOutcome.Uncertain)
             {
+                if (_failedClosed)
+                    return Transition(ObservationLedgerTransitionStatus.RefusedStoreFailedClosed, reasonCode, _persistenceError);
                 string reconcile;
                 if (ReconcileFullSnapshot(entries, _captureRefused, nextQuarantine,
                         _deliveredTotal, out reconcile))
@@ -984,7 +990,9 @@ namespace ThreeSM.EnduranceConnector
                     return Transition(ObservationLedgerTransitionStatus.Committed,
                         reasonCode, null);
                 }
-                return Transition(ObservationLedgerTransitionStatus.NotCommitted,
+                _failedClosed = true;
+                _persistenceError = "transition_uncertain";
+                return Transition(ObservationLedgerTransitionStatus.RefusedStoreFailedClosed,
                     reasonCode, "uncertain_switch:" + writeError + ";" + reconcile);
             }
 
@@ -1600,7 +1608,7 @@ namespace ThreeSM.EnduranceConnector
             });
 
             string writeError;
-            var outcome = TryWriteSnapshot(json, guard, out writeError);
+            var outcome = TryWriteTransition(json, guard, out writeError);
             if (outcome == SwitchOutcome.FailedBeforeSwitch)
             {
                 if (!BindingFence.IsCurrent(expected))
@@ -1613,6 +1621,7 @@ namespace ThreeSM.EnduranceConnector
             }
             if (outcome == SwitchOutcome.Uncertain)
             {
+                if (_failedClosed) return AckUncertain(resolution, plan, _persistenceError);
                 string reconcile;
                 if (ReconcileFullSnapshot(nextEntries, _captureRefused, nextQuarantine,
                         nextDelivered, out reconcile))
@@ -1889,7 +1898,7 @@ namespace ThreeSM.EnduranceConnector
         private bool Restore(byte[] bytes, string reason)
         {
             string writeError;
-            var outcome = TryWriteBytes(bytes, null, out writeError);
+            var outcome = TryWriteBytes(bytes, true, out writeError);
             if (outcome == SwitchOutcome.FailedBeforeSwitch)
             {
                 _persistenceError = reason + "_failed:" + writeError;
@@ -1907,7 +1916,7 @@ namespace ThreeSM.EnduranceConnector
             long reserved;
             string error;
             if (!TryReadSnapshot(_path, false, out entries, out captureRefused, out quarantineTotal,
-                    out deliveredTotal, out actual, out reserved, out error))
+                    out deliveredTotal, out actual, out reserved, out error, bytes))
             {
                 _persistenceError = reason + "_invalid:" + error;
                 return false;
@@ -1924,32 +1933,106 @@ namespace ThreeSM.EnduranceConnector
 
         private SwitchOutcome TryWriteSnapshot(string json, out string error)
         {
-            return TryWriteBytes(StrictUtf8.GetBytes(json), null, out error);
+            return TryWriteBytes(StrictUtf8.GetBytes(json), false, out error);
         }
 
-        private SwitchOutcome TryWriteSnapshot(string json, Func<bool> guard, out string error)
+        private bool MatchesBytes(string path, byte[] bytes)
         {
-            return TryWriteBytes(StrictUtf8.GetBytes(json), guard, out error);
+            return _files.Length(path) == bytes.Length && BytesEqual(_files.ReadAllBytes(path), bytes);
         }
 
-        private SwitchOutcome TryWriteBytes(byte[] bytes, Func<bool> guard, out string error)
+        // A legacy reader trusts primary first, then .bak. Publish the entire
+        // recovery image first, reusing the consumed staging name, never the
+        // inode. Capture and refusal accounting retain predecessor rotation.
+        private SwitchOutcome TryWriteTransition(string json, Func<bool> guard, out string error)
+        {
+            var epoch = BindingFence.Current;
+            var outcome = SwitchOutcome.FailedBeforeSwitch;
+            string detail = "stale_epoch";
+            BindingFence.TryExecuteIfCurrent(epoch, delegate
+            {
+                outcome = PublishTransition(StrictUtf8.GetBytes(json), epoch, guard, out detail);
+            });
+            error = detail;
+            return outcome;
+        }
+
+        private SwitchOutcome PublishTransition(byte[] bytes, ObservationPairingBinding epoch,
+            Func<bool> guard, out string error)
+        {
+            var source = _entries;
+            var publishing = false;
+            var primaryAttempted = false;
+            error = null;
+            try
+            {
+                for (var pass = 0; pass < 2; pass++)
+                {
+                    var primary = pass == 1;
+                    // Never truncate a staging name left by an interrupted move.
+                    if (Present(_tempPath)) _files.Delete(_tempPath);
+                    _files.WriteTemporary(_tempPath, bytes);
+                    _faults.BeforeSwitch();
+                    var replace = primary || Present(_backupPath);
+                    if (!MatchesBytes(_tempPath, bytes) || (primary && !MatchesBytes(_backupPath, bytes)))
+                        throw new IOException("transition_image_changed");
+                    if (!TryReadSnapshot(_path, false, out var rows, out var refused, out var quarantined,
+                            out var delivered, out _, out _, out _)
+                        || (!SnapshotEquals(source, _captureRefused, _quarantineTotal, _deliveredTotal,
+                                rows, refused, quarantined, delivered)
+                            && !SnapshotEquals(source, _captureRefused, _quarantineTotal, _deliveredTotal,
+                                Resume(rows), refused, quarantined, delivered)))
+                    {
+                        _failedClosed = true;
+                        _persistenceError = "transition_source_changed";
+                        throw new IOException(_persistenceError);
+                    }
+                    if (_failedClosed || !ReferenceEquals(source, _entries) || !BindingFence.IsCurrent(epoch)
+                        || (guard != null && !guard())) throw new IOException("guard_rejected_before_switch");
+                    publishing = true;
+                    primaryAttempted = primary;
+                    if (replace) _files.Replace(_tempPath, primary ? _path : _backupPath, null);
+                    else _files.Move(_tempPath, _backupPath);
+                }
+                _faults.AfterSwitch();
+                if (MatchesBytes(_backupPath, bytes) && MatchesBytes(_path, bytes)) return SwitchOutcome.Committed;
+                error = "transition_image_mismatch";
+            }
+            catch (Exception exception)
+            {
+                error = exception.GetType().Name;
+                if (!publishing && !_failedClosed)
+                {
+                    error += ":" + exception.Message;
+                    return SwitchOutcome.FailedBeforeSwitch;
+                }
+                // Only a proven pair may proceed to normal full reconciliation.
+                try
+                {
+                    if (primaryAttempted && MatchesBytes(_backupPath, bytes) && MatchesBytes(_path, bytes))
+                        return SwitchOutcome.Uncertain;
+                }
+                catch (Exception) { /* no proof */ }
+            }
+            _failedClosed = true;
+            _persistenceError = "transition_uncertain:" + error;
+            return SwitchOutcome.Uncertain;
+        }
+
+        private SwitchOutcome TryWriteBytes(byte[] bytes, bool restoring, out string error)
         {
             error = null;
             var switched = false;
             try
             {
+                if (restoring && Present(_tempPath)) _files.Delete(_tempPath);
                 _files.WriteTemporary(_tempPath, bytes);
                 _faults.BeforeSwitch();
-                // De laatste identiteits-/epochcontrole gebeurt onder dezelfde
-                // fence en vlak vóór de publicerende switch. Een geweigerde
-                // guard laat target en geheugen ongemoeid.
-                if (guard != null && !guard())
-                {
-                    error = "guard_rejected_before_switch";
-                    return SwitchOutcome.FailedBeforeSwitch;
-                }
+                if (restoring && (!MatchesBytes(_backupPath, bytes) || !MatchesBytes(_tempPath, bytes)))
+                    throw new IOException("restore_image_changed");
                 switched = true;
-                if (SafeExists(_path)) _files.Replace(_tempPath, _path, _backupPath);
+                // A corrupt predecessor is evidence (.preserved), not a recovery image.
+                if (SafeExists(_path)) _files.Replace(_tempPath, _path, restoring ? null : _backupPath);
                 else _files.Move(_tempPath, _path);
                 _faults.AfterSwitch();
                 return SwitchOutcome.Committed;
@@ -2006,7 +2089,7 @@ namespace ThreeSM.EnduranceConnector
 
         private bool TryReadSnapshot(string path, bool resume, out List<ObservationLedgerEntry> entries,
             out int captureRefused, out int quarantineTotal, out int deliveredTotal,
-            out long actual, out long reserved, out string error)
+            out long actual, out long reserved, out string error, byte[] expected = null)
         {
             entries = null;
             captureRefused = 0;
@@ -2027,6 +2110,11 @@ namespace ThreeSM.EnduranceConnector
             catch (Exception exception)
             {
                 error = "read_failed:" + exception.GetType().Name;
+                return false;
+            }
+            if (expected != null && !BytesEqual(bytes, expected))
+            {
+                error = "restore_image_mismatch";
                 return false;
             }
             if (!TryValidate(bytes, out entries, out captureRefused, out quarantineTotal,
