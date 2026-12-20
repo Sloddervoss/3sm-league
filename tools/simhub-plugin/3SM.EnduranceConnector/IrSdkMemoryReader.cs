@@ -92,6 +92,39 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         public static IrSdkImage Parse(byte[] image, int length)
         {
+            return Parse(image, length, null);
+        }
+
+        // Owned by one reader under its lock. Only the descriptor dictionary is
+        // shared; never cache the rotating slot, data bytes or scalar results.
+        internal sealed class VariableLayout
+        {
+            private byte[] _headers;
+            private Dictionary<string, IrSdkVariable> _variables;
+
+            internal Dictionary<string, IrSdkVariable> Resolve(byte[] image, int offset, int count)
+            {
+                int size = count * VariableHeaderSize;
+                if (_headers != null && _headers.Length == size)
+                {
+                    // Each 144-byte header is an exact multiple of eight. Include
+                    // every byte, including units; tick and table size alone prove nothing.
+                    int i = 0;
+                    while (i < size && BitConverter.ToInt64(image, offset + i) == BitConverter.ToInt64(_headers, i))
+                        i += sizeof(long);
+                    if (i == size) return _variables;
+                }
+
+                var headers = new byte[size];
+                if (size != 0) Buffer.BlockCopy(image, offset, headers, 0, size);
+                _variables = ReadVariables(headers, size, 0, count);
+                _headers = headers;
+                return _variables;
+            }
+        }
+
+        internal static IrSdkImage Parse(byte[] image, int length, VariableLayout layout)
+        {
             if (image == null) return null;
             if (length <= 0 || length > image.Length) return null;
             if (length < MinimumHeaderBytes) return null;
@@ -130,6 +163,13 @@ namespace ThreeSM.EnduranceConnector
             }
             if (bufOffset < 0 || (long)bufOffset + bufLen > length) return null;
 
+            var variables = layout == null ? ReadVariables(image, length, varHeaderOffset, numVars)
+                : layout.Resolve(image, varHeaderOffset, numVars);
+            return new IrSdkImage(image, length, headerVersion, status, tickRate, tickCount, bufOffset, bufLen, variables);
+        }
+
+        private static Dictionary<string, IrSdkVariable> ReadVariables(byte[] image, int length, int varHeaderOffset, int numVars)
+        {
             var variables = new Dictionary<string, IrSdkVariable>(numVars, StringComparer.Ordinal);
             for (var index = 0; index < numVars; index++)
             {
@@ -149,7 +189,7 @@ namespace ThreeSM.EnduranceConnector
                 variables[name] = variable; // laatste wint: een dubbele naam is geen crash
             }
 
-            return new IrSdkImage(image, length, headerVersion, status, tickRate, tickCount, bufOffset, bufLen, variables);
+            return variables;
         }
 
         public bool HasVariable(string name)
@@ -405,6 +445,7 @@ namespace ThreeSM.EnduranceConnector
         private MemoryMappedFile _map;
         private MemoryMappedViewAccessor _view;
         private byte[] _buffer;
+        private IrSdkImage.VariableLayout _layout;
         private long _nextOpenAttemptTicks;
         private string _lastError;
         private bool _disposed;
@@ -424,9 +465,10 @@ namespace ThreeSM.EnduranceConnector
             {
                 if (_disposed) return null;
                 if (_view == null && !TryOpenLocked()) return null;
+                int capacity;
                 try
                 {
-                    var capacity = (int)_view.Capacity;
+                    capacity = (int)_view.Capacity;
                     if (capacity < IrSdkImage.MinimumHeaderBytes || capacity > MaxMapBytes)
                     {
                         CloseLocked("onverwachte kaartgrootte: " + capacity.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -441,7 +483,8 @@ namespace ThreeSM.EnduranceConnector
                     return null;
                 }
 
-                var image = IrSdkImage.Parse(_buffer, _buffer == null ? 0 : _buffer.Length);
+                if (_layout == null) _layout = new IrSdkImage.VariableLayout();
+                var image = IrSdkImage.Parse(_buffer, capacity, _layout);
                 if (image == null)
                 {
                     // Eén transparante lezing tijdens een bufferrotatie mag geen 2 s blind
@@ -504,6 +547,7 @@ namespace ThreeSM.EnduranceConnector
             try { if (_map != null) _map.Dispose(); } catch { }
             _view = null;
             _map = null;
+            _layout = null;
             _lastError = reason;
             _nextOpenAttemptTicks = DateTime.UtcNow.Ticks + ReopenBackoffMilliseconds * TimeSpan.TicksPerMillisecond;
         }
