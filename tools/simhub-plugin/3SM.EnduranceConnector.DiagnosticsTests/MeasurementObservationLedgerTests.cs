@@ -131,7 +131,12 @@ internal static class MeasurementObservationLedgerTests
         public WrappedFileSystem(IObservationLedgerFileSystem inner) { _inner = inner; }
         public bool Exists(string path) { return _inner.Exists(path); }
         public long Length(string path) { return _inner.Length(path); }
-        public byte[] ReadAllBytes(string path) { return _inner.ReadAllBytes(path); }
+        public Func<string, byte[], byte[]> OnRead;
+        public byte[] ReadAllBytes(string path)
+        {
+            var bytes = _inner.ReadAllBytes(path);
+            return OnRead == null ? bytes : OnRead(path, bytes);
+        }
         public void WriteTemporary(string path, byte[] bytes) { _inner.WriteTemporary(path, bytes); }
         public void Delete(string path) { _inner.Delete(path); }
         public void Preserve(string source, string destination)
@@ -161,6 +166,44 @@ internal static class MeasurementObservationLedgerTests
         return Guid.NewGuid().ToString("D");
     }
 
+    internal static void TransitionSourceChecks(Action<string, bool, string> check)
+    {
+        foreach (var mode in new[] { "same", "timestamp", "counter", "entries", "budget" })
+        {
+            var files = new WrappedFileSystem(new ObservationLedgerFileSystem());
+            var options = new ObservationLedgerOptions();
+            var store = Store(NewDirectory(), null, options, files);
+            var uid = Uid();
+            store.Capture(Candidate(Row(uid)));
+            store.Capture(Candidate(Row(Uid())));
+            var original = File.ReadAllBytes(store.Path);
+            var shared = (byte[])original.Clone();
+            var reads = 0;
+            files.OnRead = (path, bytes) =>
+            {
+                if (path != store.Path || ++reads > 2) return bytes;
+                if (reads == 2)
+                {
+                    // Reuse the first buffer, including for a different but valid source.
+                    var text = Utf8.GetString(bytes);
+                    if (mode == "timestamp") text = text.Replace("\"savedAtUtc\":\"2026-", "\"savedAtUtc\":\"2025-");
+                    if (mode == "counter") text = text.Replace("\"deliveredTotal\":0", "\"deliveredTotal\":1");
+                    Utf8.GetBytes(text).CopyTo(shared, 0);
+                    if (mode == "entries") options.MaxEntries = 1;
+                    if (mode == "budget") options.MaxSnapshotBytes = (int)store.ReservedBytes - 1;
+                }
+                return shared;
+            };
+            var status = store.Quarantine(uid, 1, ObservationLedgerReasons.ObservationInvalidTimestamp).Status;
+            var success = mode == "same" || mode == "timestamp";
+            check("OL-source-" + mode, success
+                ? reads == 3 && status == ObservationLedgerTransitionStatus.Committed && !store.IsFailedClosed
+                : reads == 2 && status == ObservationLedgerTransitionStatus.RefusedStoreFailedClosed
+                    && store.IsFailedClosed && EqualsBytes(original, File.ReadAllBytes(store.Path)),
+                "reads=" + reads + " status=" + status);
+        }
+    }
+
     public static int Run(Action<string, bool, string> check)
     {
         var count = 0;
@@ -169,6 +212,8 @@ internal static class MeasurementObservationLedgerTests
             check(id, ok, evidence);
             count++;
         }
+
+        TransitionSourceChecks(Check);
 
         // ------------------------------------------------------ real capture/file
         var dir = NewDirectory();

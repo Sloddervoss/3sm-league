@@ -1963,6 +1963,32 @@ namespace ThreeSM.EnduranceConnector
             var source = _entries;
             var publishing = false;
             var primaryAttempted = false;
+            byte[] validated = null;
+            List<ObservationLedgerEntry> rows = null;
+            int refused = 0, quarantined = 0, delivered = 0, maxBytes = 0, maxEntries = 0;
+
+            bool SourceMatches()
+            {
+                if (!TryReadBounded(_path, out var current, out _) || current == null) return false;
+                if (validated == null || maxBytes != EffectiveMaxBytes || maxEntries != EffectiveMaxEntries
+                    || !BytesEqual(validated, current))
+                {
+                    maxBytes = EffectiveMaxBytes;
+                    maxEntries = EffectiveMaxEntries;
+                    if (current.Length > maxBytes) return false;
+                    // The file system may refill the same array on a later read.
+                    current = (byte[])current.Clone();
+                    if (!TryValidate(current, out rows, out refused, out quarantined, out delivered,
+                            out _, out var reserved, out _) || rows.Count > maxEntries || reserved > maxBytes)
+                        return false;
+                    validated = current;
+                }
+                return SnapshotEquals(source, _captureRefused, _quarantineTotal, _deliveredTotal,
+                           rows, refused, quarantined, delivered)
+                    || SnapshotEquals(source, _captureRefused, _quarantineTotal, _deliveredTotal,
+                           Resume(rows), refused, quarantined, delivered);
+            }
+
             error = null;
             try
             {
@@ -1976,12 +2002,7 @@ namespace ThreeSM.EnduranceConnector
                     var replace = primary || Present(_backupPath);
                     if (!MatchesBytes(_tempPath, bytes) || (primary && !MatchesBytes(_backupPath, bytes)))
                         throw new IOException("transition_image_changed");
-                    if (!TryReadSnapshot(_path, false, out var rows, out var refused, out var quarantined,
-                            out var delivered, out _, out _, out _)
-                        || (!SnapshotEquals(source, _captureRefused, _quarantineTotal, _deliveredTotal,
-                                rows, refused, quarantined, delivered)
-                            && !SnapshotEquals(source, _captureRefused, _quarantineTotal, _deliveredTotal,
-                                Resume(rows), refused, quarantined, delivered)))
+                    if (!SourceMatches())
                     {
                         _failedClosed = true;
                         _persistenceError = "transition_source_changed";
@@ -2097,21 +2118,7 @@ namespace ThreeSM.EnduranceConnector
             deliveredTotal = 0;
             actual = 0;
             reserved = 0;
-            byte[] bytes;
-            try
-            {
-                if (_files.Length(path) > EffectiveMaxBytes)
-                {
-                    error = "file_too_large";
-                    return false;
-                }
-                bytes = _files.ReadAllBytes(path);
-            }
-            catch (Exception exception)
-            {
-                error = "read_failed:" + exception.GetType().Name;
-                return false;
-            }
+            if (!TryReadBounded(path, out var bytes, out error)) return false;
             if (expected != null && !BytesEqual(bytes, expected))
             {
                 error = "restore_image_mismatch";
@@ -2122,6 +2129,27 @@ namespace ThreeSM.EnduranceConnector
                 return false;
             if (resume) entries = Resume(entries);
             return true;
+        }
+
+        private bool TryReadBounded(string path, out byte[] bytes, out string error)
+        {
+            bytes = null;
+            error = null;
+            try
+            {
+                if (_files.Length(path) > EffectiveMaxBytes)
+                {
+                    error = "file_too_large";
+                    return false;
+                }
+                bytes = _files.ReadAllBytes(path);
+                return true;
+            }
+            catch (Exception exception)
+            {
+                error = "read_failed:" + exception.GetType().Name;
+                return false;
+            }
         }
 
         private static List<ObservationLedgerEntry> Resume(List<ObservationLedgerEntry> entries)
