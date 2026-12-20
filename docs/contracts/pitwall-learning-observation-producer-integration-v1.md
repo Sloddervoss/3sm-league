@@ -755,18 +755,31 @@ snapshot ziet er conceptueel zo uit:
   een server die na een crash vóór de commit opnieuw ziet, dedupliceert op
   dezelfde UID/revisie. Zo blijft de commit idempotent zonder een tweede
   levenscyclusbestand.
-- **Commitprotocol:** serialiseer de complete snapshot naar UTF-8, schrijf
+- **Opname en registratie van een weigering wegens ruimtegebrek:** serialiseer de complete snapshot naar UTF-8, schrijf
   `<file>.tmp` in dezelfde map, `Flush(true)` (duurzame flush), sluit de
   stream, en vervang het doel met `File.Replace(tmp, target, bak)`. Bestaat
   het doel nog niet, dan volgt een atomaire `File.Move(tmp, target)` op
   dezelfde volume. Er is **geen** niet-atomaire `File.Copy`-overwrite en geen
   "twee bestanden atomair"-claim.
-- **Faalsemantiek:** faalt serialisatie of een IO-stap aantoonbaar vóór de
+- **ACK, quarantaine en uitstel:** bij een wijziging publiceert de writer
+  eerst de nieuwe snapshot als onafhankelijke `.bak` en daarna als `target`.
+  Elke publicatie schrijft en flusht een eigen tijdelijk bestand. De tweede
+  vervanging roteert de oude primary niet terug naar `.bak`. Vóór beide
+  switches controleert de writer de tijdelijke bytes, de opnieuw gelezen bron,
+  actuele tellers, binding en waar van toepassing het ACK-plan. Alleen bij
+  exact dezelfde bronbytes en effectieve limieten mag de tweede controle
+  binnen deze operatie het eerste parseresultaat gebruiken. Succes vereist
+  dat beide bestanden exact de verwachte bytes bevatten. Bij onzekerheid
+  zonder sluitend bewijs stopt de store; er volgt geen succesmelding.
+  Dit is geen atomaire transactie over twee bestanden: bij onderbreking
+  tussen de switches heeft een geldige oude primary bij herstart voorrang.
+  Eerdere backups kunnen nog de toestand vóór een ACK bevatten.
+- **Faalsemantiek bij capture:** faalt serialisatie of een IO-stap aantoonbaar vóór de
   atomaire switch, dan blijft de vorige gecommitte snapshot onaangeroerd.
   Bij een onzekere switch wordt de gecommitte staat eerst hersteld/uitgelezen
   volgens §5.1; de fout alleen bewijst niet welke snapshot duurzaam staat.
-  Zonder die vaststelling wordt `NotCommitted` / `NotDelivered`
-  gerapporteerd en geen captured succes geclaimd. De
+  Bij blijvende onzekerheid volgt geen succes of blinde retry. Alleen bij
+  bewezen afwezigheid van de commit geldt `NotCommitted`. De
   candidate blijft in memory als niet-gecommitte `NotCommitted`-staat en
   wordt niet als `pending`/captured gepubliceerd; de volgende commitpoging
   hergebruikt dezelfde UID/revisie/`RowJson`. Is de commit onzeker
@@ -776,13 +789,15 @@ snapshot ziet er conceptueel zo uit:
   mogelijk is, gaat **fail closed**: observationcapture stopt zichtbaar;
   legacy loopt door.
 - **Herstel:** bij startup is alleen een volledig gevalideerde `target`
-  gezaghebbend. Een achtergebleven `*.tmp` is nooit gezaghebbend en wordt
-  deterministisch genegeerd/opgeruimd. Ontbreekt of faalt `target`, dan wordt
-  `*.bak` alleen gebruikt als die volledig valideert; daarna wordt de
-  gebruikelijke commit uitgevoerd. Zo is herstel na elke crash eenduidig.
+  gezaghebbend. Een achtergebleven `*.tmp` is nooit gezaghebbend. Zonder
+  `target` én `.bak` blokkeert een achtergebleven `.tmp` een lege start.
+  Ontbreekt of faalt `target`, dan mag alleen een volledig gevalideerde
+  `.bak` het doel herstellen. De backup blijft intact; het teruggelezen
+  doel moet bytegelijk zijn aan de herstelbron en opnieuw valideren.
 - **Onbekende versie of corrupt bestand:** niet nullen, niet stil vervangen.
   Het hele bestand wordt één keer bewaard in een begrensde preserve-slot
-  (`observation-ledger-v1.preserved`) en observation gaat fail closed; de
+  (`<file>.preserved`). Bij mislukte bewaring of zonder geslaagd herstel
+  gaat observation fail closed; de
   gewone queue blijft laden en doorlopen. Een tweede preserve overschrijft de
   eerste niet; er ontstaan geen onbegrensde `.corrupt-*`-kopieën.
 - **Budget en reservering.** Het budget wordt gemeten op de exacte
@@ -1019,7 +1034,7 @@ observation-builder quantiseert **altijd** eerst naar de `.fff`-wire-instanten
 | Bestand | Methode/plek | Kleinste wijziging | Waarom |
 |---|---|---|---|
 | `MeasurementOutbox.cs` | bestaande `OutboxEntry`/`OutboxFileDto`/`Load`/`SaveLocked` | **Ongewijzigd** laten: `Version=1`, 32 laps/512 KiB, bestaande legacy-drop | Oude lezer en rollback blijven byte-stabiel; geen observationveld in dit bestand |
-| nieuw `3SM.EnduranceConnector/ObservationLedger.cs` | snapshot-DTO + `TryReserve(candidateBytes)`, `Commit`, `Load`, `Recover`, `MoveToQuarantine`, `RemoveDelivered` | Eigen `version`; 64 unieke entries/1 MiB UTF-8; reservering op de geserialiseerde candidate vóór duurzame commit; één temp+`Flush(true)`+`File.Replace`/atomic rename; per-entry `rowJson`, `PairingBinding`, state, lokale reason, attempts; fail-closed preserve | Alle observation-lifecycle in één atomic snapshot, los van de gewone queue |
+| nieuw `3SM.EnduranceConnector/ObservationLedger.cs` | snapshot-DTO + `TryReserve(candidateBytes)`, `Commit`, `Load`, `Recover`, `MoveToQuarantine`, `RemoveDelivered` | Eigen `version`; 64 unieke entries/1 MiB UTF-8; reservering op de geserialiseerde candidate vóór duurzame commit; per publicatie temp+`Flush(true)`+`File.Replace`/atomic rename (§5.2); per-entry `rowJson`, `PairingBinding`, state, lokale reason, attempts; fail-closed preserve | Alle observation-lifecycle in één atomic snapshot, los van de gewone queue |
 | nieuw `3SM.EnduranceConnector/ObservationSendCoordinator.cs` | async lease + `SendEnvelope` | Eén `SemaphoreSlim(1,1)` over `Pair`-HTTP/settingscommit, `Unpair`, DPAPI-clear en de bounded OBS-send/ACK; capture-/plan-/send-fence; stale-epochcheck | Geen check-then-POST-TOCTOU en geen GUI-block |
 | `MeasurementFrame.cs` | `MeasurementFramePlanner.Plan` (`:74-122`) | Sidecar-`pending`/`deferred` toevoegen naast de gewone `Due`; nooit dezelfde UID in beide lanes; UTF-8-budgetten | Observation-rijen mengen met het frame zonder de 32-lapqueue te gebruiken |
 | `MeasurementFrame.cs` | `MeasurementSender.SendAsync` (`:253-359`) | Zelfde per-rij-terminalregel en sidecar-commit als de productiecaller; nadrukkelijk **testroute** | Regressie/transporttests gebruiken dezelfde regel |
