@@ -30,6 +30,7 @@ class BusyGuard
     int _ending, _sendBusy, _updateInstallBusy, attempts;
     long _autoApplyBlockedUntilUtcTicks, _lastAutoApplyCheckUnixMs = DateTime.UtcNow.Ticks / 10000;
     Task worker = Task.CompletedTask;
+    DateTime attemptUtc = DateTime.UtcNow;
     bool closeAllowed;
     static int failures;
 
@@ -93,6 +94,18 @@ class BusyGuard
         int previous = attempts;
         Poll();
         Check(route + " next poll after release", attempts == previous + 1 && _autoApplyBlockedUntilUtcTicks > 0);
+        var deadline = attemptUtc.AddMinutes(30);
+        Check(route + " exact cooldown", _autoApplyBlockedUntilUtcTicks == deadline.Ticks);
+        attemptUtc = deadline.AddTicks(-1);
+        _sendClock.ElapsedMilliseconds += 1799999;
+        Tick(new Data());
+        Timer();
+        Check(route + " blocked before deadline", attempts == previous + 1);
+        attemptUtc = deadline;
+        _sendClock.ElapsedMilliseconds++;
+        Tick(new Data());
+        Timer();
+        Check(route + " allowed at deadline", attempts == previous + 2);
     }
     void DeferredLap()
     {

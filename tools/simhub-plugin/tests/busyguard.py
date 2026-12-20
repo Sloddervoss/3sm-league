@@ -24,7 +24,8 @@ def line(key):
 parts = [
     line('private readonly AutoUpdateIdleGate'),
     section('private bool AutoUpdateOn()', 'private static string StagedDllFor('),
-    section('private bool CanAutoRestart()', 'private async Task CheckForUpdateAsync('),
+    section('private bool CanAutoRestart()', 'private async Task CheckForUpdateAsync(')
+    .replace('DateTime.UtcNow', 'attemptUtc'),  # deterministic cooldown boundary
     'void Timer() {', line('TryAutoApplyUpdate(!CanAutoRestart(), true)'), '}',
     'void Tick(Data data) {', line('_idle.Observe('),
     section('var nowUnixMs = DateTime.UtcNow.Ticks', '// Houd de versie fris')
