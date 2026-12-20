@@ -290,7 +290,33 @@ namespace ThreeSM.EnduranceConnector
         private long _sequence;
         private long _latestRequest;
         private ObservationReadinessState _published;
-        private object _captureEpoch = new object();
+        // The host takes this snapshot before it knows the frozen row's wire level.
+        // Carry only uninterrupted grants forward; never retain a chain of snapshots.
+        private sealed class CaptureGrants
+        {
+            private readonly object _v1, _v2, _line;
+
+            internal CaptureGrants(CaptureGrants previous, ObservationReadinessState state)
+            {
+                _v1 = previous?._v1 ?? new object();
+                if (state.SchemaV2) _v2 = previous?._v2 ?? new object();
+                if (state.LineV1) _line = previous?._line ?? new object();
+            }
+
+            internal bool Continues(CaptureGrants captured, ObservationWireLevel required)
+            {
+                if (captured == null) return false;
+                switch (required)
+                {
+                    case ObservationWireLevel.V1: return _v1 == captured._v1;
+                    case ObservationWireLevel.V2: return _v2 != null && _v2 == captured._v2;
+                    case ObservationWireLevel.Line: return _line != null && _line == captured._line;
+                    default: return false;
+                }
+            }
+        }
+
+        private CaptureGrants _captureEpoch;
         internal object CaptureEpoch { get { lock (_gate) return _captureEpoch; } }
 
         internal bool AllowsCapture(object epoch, ObservationPairingBinding binding, ObservationWireLevel required)
@@ -298,7 +324,7 @@ namespace ThreeSM.EnduranceConnector
             lock (_gate)
             {
                 long now;
-                if (!TryNow(out now) || !ReferenceEquals(epoch, _captureEpoch)) return false;
+                if (!TryNow(out now) || _captureEpoch == null || !_captureEpoch.Continues(epoch as CaptureGrants, required)) return false;
                 var state = _published;
                 return state.Ready && _currentAuthorized && SameRequestBinding(state.Binding, binding)
                     && now >= state.AcquiredAtMilliseconds && now - state.AcquiredAtMilliseconds < TtlMilliseconds
@@ -312,12 +338,11 @@ namespace ThreeSM.EnduranceConnector
         private void SetPublication(ObservationReadinessState next)
         {
             var old = _published;
-            if (old == null || !next.Ready || !old.Ready
-                || !SameRequestBinding(old.Binding, next.Binding)
-                || (old.SchemaV2 && !next.SchemaV2) || (old.LineV1 && !next.LineV1)
-                || next.AcquiredAtMilliseconds < old.AcquiredAtMilliseconds
-                || next.AcquiredAtMilliseconds - old.AcquiredAtMilliseconds >= TtlMilliseconds)
-                _captureEpoch = new object();
+            var continuous = old != null && old.Ready && next.Ready
+                && SameRequestBinding(old.Binding, next.Binding)
+                && next.AcquiredAtMilliseconds >= old.AcquiredAtMilliseconds
+                && next.AcquiredAtMilliseconds - old.AcquiredAtMilliseconds < TtlMilliseconds;
+            _captureEpoch = next.Ready ? new CaptureGrants(continuous ? _captureEpoch : null, next) : null;
             _published = next;
         }
         private ObservationPairingBinding _current;
