@@ -290,6 +290,36 @@ namespace ThreeSM.EnduranceConnector
         private long _sequence;
         private long _latestRequest;
         private ObservationReadinessState _published;
+        private object _captureEpoch = new object();
+        internal object CaptureEpoch { get { lock (_gate) return _captureEpoch; } }
+
+        internal bool AllowsCapture(object epoch, ObservationPairingBinding binding, ObservationWireLevel required)
+        {
+            lock (_gate)
+            {
+                long now;
+                if (!TryNow(out now) || !ReferenceEquals(epoch, _captureEpoch)) return false;
+                var state = _published;
+                return state.Ready && _currentAuthorized && SameRequestBinding(state.Binding, binding)
+                    && now >= state.AcquiredAtMilliseconds && now - state.AcquiredAtMilliseconds < TtlMilliseconds
+                    && (required < ObservationWireLevel.V2 || state.SchemaV2)
+                    && (required < ObservationWireLevel.Line || state.LineV1);
+            }
+        }
+
+        // Under cache lock (or constructor). An intervening denial or downgrade
+        // cannot be hidden behind a later grant while a local writer is busy.
+        private void SetPublication(ObservationReadinessState next)
+        {
+            var old = _published;
+            if (old == null || !next.Ready || !old.Ready
+                || !SameRequestBinding(old.Binding, next.Binding)
+                || (old.SchemaV2 && !next.SchemaV2) || (old.LineV1 && !next.LineV1)
+                || next.AcquiredAtMilliseconds < old.AcquiredAtMilliseconds
+                || next.AcquiredAtMilliseconds - old.AcquiredAtMilliseconds >= TtlMilliseconds)
+                _captureEpoch = new object();
+            _published = next;
+        }
         private ObservationPairingBinding _current;
         private bool _currentAuthorized;
         // Optional, local-only consent generation. Never read a settings/host lock here.
@@ -319,7 +349,7 @@ namespace ThreeSM.EnduranceConnector
         {
             if (clock == null) throw new ArgumentNullException("clock");
             _clock = clock;
-            _published = Denied(ObservationReadinessReasons.NotObserved, 0, null);
+            SetPublication(Denied(ObservationReadinessReasons.NotObserved, 0, null));
         }
 
         /// <summary>De host levert zijn actuele identiteit; elke wijziging vervalt de oude toestand.</summary>
@@ -332,7 +362,7 @@ namespace ThreeSM.EnduranceConnector
                 _latestRequest = _sequence;
                 _current = binding;
                 _currentAuthorized = authorized;
-                _published = Denied(reasonCode ?? ObservationReadinessReasons.IdentityChanged, 0, binding);
+                SetPublication(Denied(reasonCode ?? ObservationReadinessReasons.IdentityChanged, 0, binding));
             }
         }
 
@@ -346,7 +376,7 @@ namespace ThreeSM.EnduranceConnector
                 _latestRequest = _sequence;
                 _current = null;
                 _currentAuthorized = false;
-                _published = Denied(reasonCode ?? ObservationReadinessReasons.HostStopped, 0, null);
+                SetPublication(Denied(reasonCode ?? ObservationReadinessReasons.HostStopped, 0, null));
             }
         }
 
@@ -378,7 +408,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 _latestRequest = ++_sequence;
                 var replay = new ObservationReadinessRequest(_epoch, _latestRequest, upgraded.Binding, upgraded.HasAuthorization);
-                _published = Evaluate(replay, status, body);
+                SetPublication(Evaluate(replay, status, body));
             }
         }
 
@@ -389,7 +419,7 @@ namespace ThreeSM.EnduranceConnector
             lock (_gate)
             {
                 if (!IsCurrent(request)) return;
-                _published = Evaluate(request, httpStatus, body);
+                SetPublication(Evaluate(request, httpStatus, body));
             }
         }
 
@@ -400,7 +430,7 @@ namespace ThreeSM.EnduranceConnector
             lock (_gate)
             {
                 if (!IsCurrent(request)) return;
-                _published = Denied(reasonCode ?? ObservationReadinessReasons.TransportFailure, 0, request.Binding);
+                SetPublication(Denied(reasonCode ?? ObservationReadinessReasons.TransportFailure, 0, request.Binding));
             }
         }
 

@@ -48,6 +48,13 @@ namespace ThreeSM.EnduranceConnector
         private readonly ObservationBindingFence _fence;
         private readonly Func<ObservationProducerIdentity, bool> _central;
         private ObservationLedgerCandidate _pending;
+        private object _pendingEpoch;
+        private ObservationWireLevel _pendingWire;
+        private object _consentEpoch = new object();
+        private object _pendingConsent;
+        // Launch -> host -> admission -> store -> fence. Never await inside a monitor.
+        // Only synchronous invocation and registration, never transport completion.
+        private readonly object _launch = new object();
         private bool _captureBlocked;
         private readonly WearLaunchGate _wearLaunch;
         private bool _intakeStopped;
@@ -104,17 +111,30 @@ namespace ThreeSM.EnduranceConnector
 
         private void RevokeIntake()
         {
+            RevokeCapture();
             _legacy.Bind(null);
             Pipeline.DiscardSegment();
         }
 
+        private void RevokeCapture()
+        {
+            _consentEpoch = new object();
+            if (_pending != null) _captureBlocked = true;
+        }
+
         internal void ChangeSettings(Action change)
         {
+            lock (_launch)
             lock (_gate)
             {
                 var previous = _legacy.ActiveBinding;
                 try { change(); }
-                finally { if (previous != _legacy.ActiveBinding) Pipeline.DiscardSegment(); }
+                finally
+                {
+                    var changed = previous != _legacy.ActiveBinding;
+                    if (changed) Pipeline.DiscardSegment();
+                    if (changed || !_optIn() || ActiveBinding() == null) RevokeCapture();
+                }
             }
         }
         // Only the exact identity used for an authenticated successful HTTP ingest may
@@ -142,6 +162,7 @@ namespace ThreeSM.EnduranceConnector
                 {
                     await Coordinator.TransitionAsync(token =>
                     {
+                        lock (_launch)
                         lock (_gate)
                         {
                             if (!CanSend(expected) || token.IsCancellationRequested
@@ -240,11 +261,19 @@ namespace ThreeSM.EnduranceConnector
             return state.LineV1 ? ObservationWireLevel.Line : ObservationWireLevel.V2;
         }
 
+        private bool CanObserve()
+        {
+            if (_intakeStopped || _ended || _transitioning) return false;
+            if (ActiveBinding() != null) return true;
+            if (_pending != null) RevokeCapture();
+            return false;
+        }
+
         public void Observe(Func<TelemetrySample> freshSample)
         {
             lock (_gate)
             {
-                if (_intakeStopped || _ended || _transitioning || ActiveBinding() == null) return;
+                if (!CanObserve()) return;
                 var previous = _lineAtFactoryStart;
                 try
                 {
@@ -259,7 +288,7 @@ namespace ThreeSM.EnduranceConnector
         {
             lock (_gate)
             {
-                if (_intakeStopped || _ended || _transitioning || ActiveBinding() == null) return;
+                if (!CanObserve()) return;
                 _samplerOptions.ObservationCaptureEnabled = Eligible();
                 if (sample != null && sample.LineV1Enabled && (!_samplerOptions.ObservationCaptureEnabled
                     || WireLevel() != ObservationWireLevel.Line)) sample.LineV1Enabled = false;
@@ -282,6 +311,9 @@ namespace ThreeSM.EnduranceConnector
         // create a FRESH legacy summary from its source aggregate/normal ID factory.
         private bool CaptureSummary(LapAggregate aggregate)
         {
+            if (!Monitor.IsEntered(_gate)) return true;
+            var consent = _consentEpoch;
+            var epoch = _readiness?.CaptureEpoch;
             var hasLine = aggregate.ObservationResult?.Observation?.LineV1 != null;
             if (!Eligible()) return false;
             if (aggregate.ObservationResult == null || !aggregate.ObservationResult.HasObservation) return false;
@@ -300,11 +332,18 @@ namespace ThreeSM.EnduranceConnector
                 LastCaptureDiagnostic = diagnostic;
                 return hasLine; // never convert rejected line evidence to a legacy learning source
             }
+            _pendingEpoch = epoch;
+            if (_readiness != null) _pendingWire = ObservationWire.Required(candidate.RowJson);
+            _pendingConsent = consent;
             _pending = candidate;
             ObservationLedgerCaptureResult result;
-            if (!Coordinator.TryCapture(candidate, out result, Eligible))
+            if (!Coordinator.CaptureFromHost(this, candidate, consent, out result))
             {
-                LastCaptureDiagnostic = "capture_waiting_for_lease_or_store";
+                // No store decision, hence no claim. Never retry under a later grant,
+                // consume the source without converting it or blocking a fresh lap.
+                _pending = null;
+                _captureBlocked = false;
+                LastCaptureDiagnostic = "capture_not_admitted";
                 return true;
             }
             return ApplyCapture(result); // only definitive nonpublication can release the source aggregate
@@ -331,17 +370,40 @@ namespace ThreeSM.EnduranceConnector
             return true;
         }
 
+        internal bool CaptureAllowed(ObservationSendCoordinator owner, ObservationLedgerCandidate candidate, object consent)
+        {
+            // Even the sample factory runs under this monitor. Only the host and
+            // its sealed coordinator see the private consent stamp, never callbacks.
+            if (!Monitor.IsEntered(_gate) || !ReferenceEquals(Coordinator, owner)
+                || !ReferenceEquals(consent, _consentEpoch) || !ReferenceEquals(_pending, candidate)
+                || _captureBlocked) return false;
+            // Run settings providers outside admission and store. Failure here
+            // precedes the store decision, so an unclaimed candidate cannot linger.
+            try { return Eligible() && ReferenceEquals(consent, _consentEpoch) && !_ended; }
+            catch (Exception) { return false; }
+        }
+
+        internal bool CaptureStillReady()
+        {
+            // Leaf check under the writer: readiness can change without the host.
+            return _readiness == null || _readiness.AllowsCapture(_pendingEpoch, _pending.Binding, _pendingWire);
+        }
+
         private void RetryPending()
         {
-            if (_pending == null || !Eligible() || _captureBlocked) return;
+            if (_pending == null || _captureBlocked) return;
             ObservationLedgerCaptureResult result;
-            if (Coordinator.TryCapture(_pending, out result, Eligible))
+            if (!Coordinator.CaptureFromHost(this, _pending, _pendingConsent, out result))
             {
-                // This exact candidate already belongs to the OBS lane. A later refusal
-                // has no retained source aggregate and cannot generate a legacy row.
-                if (!ApplyCapture(result) && _pending == null)
-                    LastCaptureDiagnostic = "pending_definitively_refused_no_legacy_copy";
+                // Unlike a new candidate this exact row already has a claim. A
+                // revoked grant must not release that claim or permit a later retry.
+                _captureBlocked = true;
+                return;
             }
+            // This exact candidate already belongs to the OBS lane. A later refusal
+            // has no retained source aggregate and cannot generate a legacy row.
+            if (!ApplyCapture(result) && _pending == null)
+                LastCaptureDiagnostic = "pending_definitively_refused_no_legacy_copy";
         }
 
         public async Task<ObservationPairTransitionResult> TransitionAsync(
@@ -355,18 +417,20 @@ namespace ThreeSM.EnduranceConnector
                 {
                     return await Coordinator.TransitionAsync(token =>
                     {
+                        lock (_launch)
                         lock (_gate)
                         {
+                            if (_ended || token.IsCancellationRequested) return Task.FromResult(ObservationPairCommit.Failed("stopped"));
                             _transitioning = true;
                             // Unknown remote outcome/local rollback never restores old auth.
                             RevokeIntake();
                             _identity = new ObservationProducerIdentity(null, null);
                             // Pair/Unpair invalidates readiness before any next HTTP.
                             PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
+                            var callback = Task.Run(() => CommitIdentityAsync(commit, token));
+                            Own(callback);
+                            return callback;
                         }
-                        var callback = Task.Run(() => CommitIdentityAsync(commit, token));
-                        Own(callback);
-                        return callback;
                     }, linked.Token).ConfigureAwait(false);
                 }
             }
@@ -417,19 +481,28 @@ namespace ThreeSM.EnduranceConnector
                     {
                         var permit = _wearLaunch?.Snapshot(wearValid);
                         ObservationWireLevel level;
-                        lock (_gate) level = WireLevel();
-                        result = await Coordinator.SendOnceAsync(buildCore(), endpoint, nowUtc, cancel,
-                            () => { lock (_gate) return CanSend(expected) && Eligible(); }, finalizeBody, permit, level).ConfigureAwait(false);
+                        lock (_gate)
+                        {
+                            if (!CanSend(expected) || cancel.IsCancellationRequested) return result;
+                            level = WireLevel();
+                        }
+                        var core = buildCore();
+                        try
+                        {
+                            result = await Coordinator.SendOnceAsync(core, endpoint, nowUtc, cancel,
+                                () => { lock (_gate) return CanSend(expected) && Eligible(); }, finalizeBody, permit, level).ConfigureAwait(false);
+                        }
+                        catch (ObjectDisposedException) when (_shutdown.IsCancellationRequested) { return result; }
                         if (result.Status != ObservationSendStatus.PermissionChanged) break;
                     }
                     if (!result.SafeToBypass && result.Status != ObservationSendStatus.LeaseTimeout) return result;
                 }
                 Task send;
-                lock (_gate)
+                lock (_launch)
                 {
-                    if (!CanSend(expected) || cancel.IsCancellationRequested) return result;
+                    lock (_gate) if (!CanSend(expected) || cancel.IsCancellationRequested) return result;
                     // No await under this Monitor. Pair's first callback must take this same
-                    // short gate before any HTTP/DPAPI/save/clear. An old frame can launch
+                    // launch gate before any HTTP/DPAPI/save/clear. An old frame can launch
                     // before that boundary, never under a newer token/account afterwards.
                     send = legacySend();
                     Own(send);
@@ -459,6 +532,7 @@ namespace ThreeSM.EnduranceConnector
 
         public void Stop()
         {
+            lock (_launch)
             lock (_gate)
             {
                 if (_ended) return;
@@ -496,16 +570,19 @@ namespace ThreeSM.EnduranceConnector
             { _host = host; _inner = inner ?? throw new ArgumentNullException("transport"); }
             public Task<ObservationTransportResponse> SendAsync(SendEnvelope envelope, Func<bool> guard, CancellationToken cancel)
             {
-                lock (_host._gate)
+                lock (_host._launch)
                 {
-                    if (!ObservationBindingFence.SameBinding(envelope.Binding, _host._identity.Binding)
-                        || envelope.Token != _host._identity.Token)
-                        return Task.FromResult(ObservationTransportResponse.BindingChanged());
-                    if (!_host.Eligible()) return Task.FromResult(ObservationTransportResponse.PermissionChanged());
-                    var level = _host.WireLevel();
-                    foreach (var row in envelope.Rows)
-                        if (row.Lane == ObservationAckLane.Observation && ObservationWire.Required(row.RowJson) > level)
-                            return Task.FromResult(ObservationTransportResponse.PermissionChanged());
+                    lock (_host._gate)
+                    {
+                        if (!ObservationBindingFence.SameBinding(envelope.Binding, _host._identity.Binding)
+                            || envelope.Token != _host._identity.Token)
+                            return Task.FromResult(ObservationTransportResponse.BindingChanged());
+                        if (!_host.Eligible()) return Task.FromResult(ObservationTransportResponse.PermissionChanged());
+                        var level = _host.WireLevel();
+                        foreach (var row in envelope.Rows)
+                            if (row.Lane == ObservationAckLane.Observation && ObservationWire.Required(row.RowJson) > level)
+                                return Task.FromResult(ObservationTransportResponse.PermissionChanged());
+                    }
                     var task = _inner.SendAsync(envelope, guard, cancel);
                     _host.Own(task);
                     return task;

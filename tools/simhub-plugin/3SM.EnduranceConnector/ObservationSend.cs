@@ -871,9 +871,20 @@ namespace ThreeSM.EnduranceConnector
             _limits = ObservationSendPlanner.ClampLimits(limits);
         }
 
-        // Called only under this coordinator's lease. A bad provider is terminal for
-        // this instance: never invoke a second constructor/Load after ambiguous IO.
-        private bool EnsureLedgerUnderLease()
+        // Host capture does not take the async send lease. This short gate protects
+        // lazy publication, first snapshot and exclusion of pairing callbacks.
+        // Never acquire host/launch/outbox under admission; provider is local IO only.
+        private readonly object _admission = new object();
+        private bool _pairing;
+
+        private void FinishPair()
+        {
+            lock (_admission) _pairing = false;
+            ReleaseLease();
+        }
+
+        // Under admission. Never invoke a second constructor/Load after ambiguous IO.
+        private bool EnsureLedgerLocal()
         {
             if (_ledger != null) return true;
             if (_initializationAttempted) return false;
@@ -900,17 +911,46 @@ namespace ThreeSM.EnduranceConnector
         public bool TryCapture(ObservationLedgerCandidate candidate,
             out ObservationLedgerCaptureResult result, Func<bool> eligible = null)
         {
+            return CaptureLocal(candidate, out result, eligible, null, null);
+        }
+
+        internal bool CaptureFromHost(ObservationProducerHost host, ObservationLedgerCandidate candidate,
+            object consent, out ObservationLedgerCaptureResult result)
+        {
+            if (host == null) throw new ArgumentNullException("host");
+            return CaptureLocal(candidate, out result, null, host, consent);
+        }
+
+        private bool CaptureLocal(ObservationLedgerCandidate candidate,
+            out ObservationLedgerCaptureResult result, Func<bool> eligible, ObservationProducerHost host, object consent)
+        {
             result = null;
-            if (!_enabled || candidate == null || !_bindingFence.IsCurrent(candidate.Binding)) return false;
-            if (!TryBeginOperation()) return false;
+            if (!_enabled || candidate == null || Monitor.IsEntered(_admission)
+                || !TryBeginOperation()) return false;
             var acquired = false;
             try
             {
-                acquired = _lease.Wait(0);
-                if (!acquired || IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)
-                    || (eligible != null && !eligible()) || !EnsureLedgerUnderLease()) return false;
-                result = _ledger.Capture(candidate);
-                return true;
+                if (host == null && !(acquired = _lease.Wait(0))) return false;
+                if (IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)
+                    || (host != null && !host.CaptureAllowed(this, candidate, consent))
+                    || (eligible != null && !eligible())) return false;
+                lock (_admission)
+                {
+                    if (_pairing || IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)
+                        || !EnsureLedgerLocal()) return false;
+                }
+                // Recheck local providers after lazy initialization, never under
+                // the writer. Pair may have started while admission was released.
+                if (host != null && !host.CaptureAllowed(this, candidate, consent)) return false;
+                lock (_admission)
+                {
+                    if (_pairing || IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)) return false;
+                    // Store.Capture serializes with ACK, defer and quarantine on its own
+                    // monitor and rechecks the live binding under the publication fence.
+                    result = host == null ? _ledger.Capture(candidate)
+                        : _ledger.CaptureChecked(candidate, host.CaptureStillReady);
+                    return result != null;
+                }
             }
             finally
             {
@@ -1026,6 +1066,12 @@ namespace ThreeSM.EnduranceConnector
                     Task<ObservationPairCommit> task;
                     try
                     {
+                        lock (_admission) _pairing = true;
+                        if (linked.IsCancellationRequested || IsDisposed)
+                            return new ObservationPairTransitionResult(cancellationToken.IsCancellationRequested
+                                ? ObservationPairTransitionStatus.Canceled : IsDisposed
+                                    ? ObservationPairTransitionStatus.Refused : ObservationPairTransitionStatus.TimedOut,
+                                false, null, "pair_not_started");
                         task = commit(linked.Token);
                     }
                     catch (OperationCanceledException)
@@ -1113,7 +1159,7 @@ namespace ThreeSM.EnduranceConnector
                     if (!ownershipHandedOff)
                     {
                         linked.Dispose();
-                        ReleaseLease();
+                        FinishPair();
                     }
                 }
             }
@@ -1158,7 +1204,7 @@ namespace ThreeSM.EnduranceConnector
                 {
                     try { linked.Dispose(); }
                     catch (ObjectDisposedException) { }
-                    ReleaseLease();
+                    FinishPair();
                     EndOperation();
                 }
             }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
@@ -1299,12 +1345,16 @@ namespace ThreeSM.EnduranceConnector
             var current = _bindingFence.Current;
             if (current == null || !current.IsComplete)
                 return new ObservationSendAttemptResult(ObservationSendStatus.Refused, attemptId, "binding_incomplete");
-            if (!EnsureLedgerUnderLease())
-                return new ObservationSendAttemptResult(ObservationSendStatus.Refused, attemptId, _initializationFailure);
-            if (_ledgerProvider != null && _ledger.IsFailedClosed)
-                return new ObservationSendAttemptResult(ObservationSendStatus.Refused, attemptId, "ledger_failed_closed");
+            List<ObservationLedgerEntry> observationDue;
+            lock (_admission)
+            {
+                if (!EnsureLedgerLocal())
+                    return new ObservationSendAttemptResult(ObservationSendStatus.Refused, attemptId, _initializationFailure);
+                if (_ledgerProvider != null && _ledger.IsFailedClosed)
+                    return new ObservationSendAttemptResult(ObservationSendStatus.Refused, attemptId, "ledger_failed_closed");
+                observationDue = DueObservation(nowUtc);
+            }
             var legacyDue = _legacy.Due(nowUtc, int.MaxValue, int.MaxValue);
-            var observationDue = DueObservation(nowUtc);
             // Hold unsupported rows unchanged, without blocking compatible rows behind them.
             // Foreign generations still take the planner's regular quarantine path.
             observationDue.RemoveAll(entry => ObservationBindingFence.SameBinding(entry.Binding, current)

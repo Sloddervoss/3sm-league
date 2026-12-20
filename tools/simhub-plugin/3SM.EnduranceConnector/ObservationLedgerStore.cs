@@ -376,9 +376,16 @@ namespace ThreeSM.EnduranceConnector
 
         public ObservationLedgerCaptureResult Capture(ObservationLedgerCandidate candidate)
         {
+            return CaptureChecked(candidate, null);
+        }
+
+        // Only a leaf readiness read; never call back into host locks from the store.
+        internal ObservationLedgerCaptureResult CaptureChecked(ObservationLedgerCandidate candidate, Func<bool> cacheGuard)
+        {
             if (candidate == null) throw new ArgumentNullException("candidate");
             lock (_gate)
             {
+                if (cacheGuard != null && !cacheGuard()) return null;
                 if (_failedClosed)
                 {
                     return CaptureResult(ObservationLedgerCaptureStatus.RefusedStoreFailedClosed,
