@@ -243,6 +243,32 @@ namespace ThreeSM.EnduranceConnector
             }
         }
 
+        // A state transition creates a new entry. Keep the escaped object only
+        // for this immutable instance; failed encodes must remain retryable.
+        private volatile string _snapshotJson;
+        internal string SnapshotJson
+        {
+            get
+            {
+                var cached = _snapshotJson;
+                if (cached != null) return cached;
+                var dto = new ObservationLedgerEntryDto(Uid, RecordRevision, State, RowJson,
+                    ReasonCode, CaptureDeviceId, CaptureOwnerUserId, PairingGeneration,
+                    PairingGenerationKnown, EnqueuedAtUtc, Attempts, NextAttemptUtc);
+                var length = RowJson == null ? 0 : RowJson.Length;
+                using (var stream = new MemoryStream((int)Math.Min(512L + length + length / 4, 64 * 1024)))
+                {
+                    new DataContractJsonSerializer(typeof(ObservationLedgerEntryDto)).WriteObject(stream, dto);
+                    var json = Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
+                    // Non-UTC formatting can depend on the current system time zone.
+                    if (EnqueuedAtUtc.Kind == DateTimeKind.Utc
+                        && (!NextAttemptUtc.HasValue || NextAttemptUtc.Value.Kind == DateTimeKind.Utc))
+                        _snapshotJson = json;
+                    return json;
+                }
+            }
+        }
+
         internal ObservationLedgerEntry WithState(ObservationLedgerState state, ObservationLedgerReason? reason,
             int attempts, DateTime? nextAttemptUtc)
         {
@@ -806,28 +832,26 @@ namespace ThreeSM.EnduranceConnector
         internal static string Serialize(IList<ObservationLedgerEntry> entries, int captureRefused,
             int quarantineTotal, int deliveredTotal, DateTime savedAtUtc)
         {
-            // Capacity hint only: frozen row text, escaping and entry metadata.
-            // Bound eager allocation; the store still checks the exact UTF8 length.
-            long capacity = 192;
-            var dtos = new List<ObservationLedgerEntryDto>(entries.Count);
-            for (var index = 0; index < entries.Count; index++)
-            {
-                var entry = entries[index];
-                var length = entry.RowJson == null ? 0 : entry.RowJson.Length;
-                capacity += 512L + length + length / 4;
-                dtos.Add(new ObservationLedgerEntryDto(entry.Uid, entry.RecordRevision, entry.State,
-                    entry.RowJson, entry.ReasonCode, entry.CaptureDeviceId, entry.CaptureOwnerUserId,
-                    entry.PairingGeneration, entry.PairingGenerationKnown, entry.EnqueuedAtUtc,
-                    entry.Attempts, entry.NextAttemptUtc));
-            }
+            // Keep the DataContract envelope (including current counters and time).
+            // Insert only complete serializer-produced objects, never raw RowJson.
             var snapshot = new ObservationLedgerSnapshotDto(
                 ObservationLedgerSnapshotDto.CurrentVersion, savedAtUtc,
-                new ObservationLedgerCountersDto(captureRefused, quarantineTotal, deliveredTotal), dtos);
-            using (var stream = new MemoryStream((int)Math.Min(capacity, 64 * 1024)))
+                new ObservationLedgerCountersDto(captureRefused, quarantineTotal, deliveredTotal),
+                new List<ObservationLedgerEntryDto>());
+            var envelope = MeasurementJson.Serialize(snapshot);
+            if (entries.Count == 0) return envelope;
+            const string tail = "]}";
+            if (!envelope.EndsWith("\"entries\":[]}", StringComparison.Ordinal))
+                throw new SerializationException("Unexpected observation ledger envelope");
+
+            var parts = new string[checked(entries.Count * 2 + 1)];
+            parts[0] = envelope.Substring(0, envelope.Length - tail.Length);
+            for (var index = 0; index < entries.Count; index++)
             {
-                new DataContractJsonSerializer(typeof(ObservationLedgerSnapshotDto)).WriteObject(stream, snapshot);
-                return Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
+                parts[index * 2 + 1] = entries[index].SnapshotJson;
+                parts[index * 2 + 2] = index == entries.Count - 1 ? tail : ",";
             }
+            return string.Concat(parts);
         }
     }
 

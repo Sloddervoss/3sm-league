@@ -217,6 +217,8 @@ internal static class MeasurementObservationLedgerTests
             before = GC.GetAllocatedBytesForCurrentThread();
             var encoded = Snapshot();
             var codecAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Check("OL-snapshot-reuse", codecAllocated < encoded.Length * 2L + 8192,
+                $"warm snapshot allocates final string plus envelope, not row buffers: {codecAllocated} B");
             Check("OL-snapshot-allocation", reference == encoded && codecAllocated < baseline,
                 $"snapshot bytes allocated {codecAllocated} vs DataContract {baseline}");
         }
@@ -239,7 +241,7 @@ internal static class MeasurementObservationLedgerTests
         {
             var folder = NewDirectory();
             var ledger = Store(folder);
-            var first = Candidate(Row(Uid(), "Één"));
+            var first = Candidate(Row(Uid(), "Één \"\\/\u2028🏁"));
             var retryRow = Candidate(Row(Uid(), "Twee"));
             ledger.Capture(first);
             var original = File.ReadAllBytes(ledger.Path);
@@ -250,8 +252,12 @@ internal static class MeasurementObservationLedgerTests
                 && EqualsBytes(original, File.ReadAllBytes(ledger.Path));
             Directory.Delete(ledger.Path + ".tmp");
             var retried = ledger.Capture(retryRow);
-            var expected = Utf8.GetBytes(ObservationLedgerSnapshotCodec.Serialize(ledger.Entries,
-                0, 0, 0, T0.AddMinutes(2)));
+            var oracle = ledger.Entries.Select(e => new ObservationLedgerEntryDto(e.Uid,
+                e.RecordRevision, e.State, e.RowJson, e.ReasonCode, e.CaptureDeviceId,
+                e.CaptureOwnerUserId, e.PairingGeneration, e.PairingGenerationKnown,
+                e.EnqueuedAtUtc, e.Attempts, e.NextAttemptUtc)).ToList();
+            var expected = Utf8.GetBytes(MeasurementJson.Serialize(new ObservationLedgerSnapshotDto(
+                1, T0.AddMinutes(2), new ObservationLedgerCountersDto(0, 0, 0), oracle)));
             Check("OL-temp-retry", intact && retried.Captured && ledger.ReservationCount == 0
                 && retried.ReservedBytes == ObservationLedgerBudget.SnapshotWorstBytes(ledger.Entries)
                 && EqualsBytes(original, File.ReadAllBytes(ledger.Path + ".bak"))
