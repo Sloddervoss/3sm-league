@@ -45,7 +45,7 @@ function transition(prev,f,old,next) {
     }
     if (clock < old.times[k] || !fresh(clock) || Math.abs(delta)<=0.050000001 ||
         clock > f.measured || f.measured <= prev.at || f.at-f.measured > 5000) return 'stale_wear';
-    if (delta > 0) return 'wear_increase';
+    if (delta > 0) return {error:'wear_increase',riseAt:clock};
     if (time !== null && time !== clock) return 'stale_wear';
     time = clock;
   }
@@ -68,7 +68,7 @@ function mean(rows, key) {
 }
 
 /** One pre-scoped session, in receipt order. Rejections count wheel events. */
-export function extract(frames, laps, {includeOpen = false} = {}) {
+export function extract(frames, laps, {includeOpen = false, diagnose = false} = {}) {
   const samples = [], rejected = {}, endLabels = [], candidates = [];
   const evidence = Array.from({length:4},()=>({candidates:0,before:0,same:0,after:0,endLabels:0}));
   const shortAnchorPairs = {zeroLaps:0, oneLap:0, twoLaps:0};
@@ -149,12 +149,21 @@ export function extract(frames, laps, {includeOpen = false} = {}) {
   }
 
   let prev, visits, epoch;
+  // Private replay only: offsets from observed entry, not proof of a mount.
+  const visitDiagnostics = includeOpen === true && diagnose === true ? [] : null;
+  let ordinal = 0, entryAt;
+  function finishDiagnostics(status) {
+    if (!visitDiagnostics || !visits) return;
+    visits.forEach(({changes},wheel) => visitDiagnostics.push({visit:ordinal,wheel,status,changes}));
+  }
+
   for (const f of frames) {
     const invalid = !validFrame(f) || (f.answer != null && (!prev?.pit || f.pit));
     const missing = !invalid && !validEvidence(f);
     if (invalid || missing || (prev && (f.seq <= prev.seq || f.at <= prev.at || f.lap < prev.lap ||
         f.measured < prev.measured))) {
       for (let w = 0; w < 4; w++) reject(w, invalid ? 'invalid_frame' : missing ? 'missing_data' : 'discontinuity');
+      finishDiagnostics('interrupted');
       prev = visits = undefined;
       continue;
     }
@@ -162,24 +171,33 @@ export function extract(frames, laps, {includeOpen = false} = {}) {
     // skipped by losing a frame and returning in the same epoch.
     if (epoch !== f.evidence.epoch) {
       if (prev) for (let w=0;w<4;w++) reject(w,'discontinuity');
+      finishDiagnostics('interrupted');
       epoch = f.evidence.epoch;
       prev = visits = undefined;
       blocked.fill(false);
     }
     const entry = f.pit && prev?.pit === false;
     const totalChanged = prev && ['setsUsed','setsAvailable'].some(k=>prev[k] !== f[k]);
-    if (entry) visits = Array.from({length:4},()=>({}));
+    if (entry) {
+      ordinal++;
+      entryAt = f.at;
+      visits = Array.from({length:4},()=>visitDiagnostics ? {changes:[]} : {});
+    }
     for (let w=0;w<4;w++) {
       const next = wheel(f,w), old = frozen[w];
       if (!prev) { frozen[w] = next; continue; }
       const event = transition(prev,f,old,next);
-      const error = typeof event === 'string' ? event : null;
+      const error = typeof event === 'string' ? event : event.error;
       if (error || event.time || event.step || event.nonMinimum) frozen[w] = next;
       const refresh = event.time && {seq:f.seq,at:event.time,lap:f.lap,fuel:f.fuel,remaining:next.remaining,
         received:f.received,known:f.known,confirmedAt:f.confirmedAt};
       if (f.pit || prev.pit) {
         const visit = visits?.[w];
         if (!visit) { if (!f.pit) reject(w,'missing_entry'); continue; }
+        if (visitDiagnostics && !entry && (refresh || event.riseAt)) {
+          const at = refresh?.at ?? event.riseAt;
+          visit.changes.push({direction:refresh ? 'minimum_down' : 'zone_up',offsetMs:at-entryAt});
+        }
         visit.error ||= error;
         if (event.nonMinimum) {
           if (visit.refresh) visit.error ||= 'stale_wear';
@@ -202,10 +220,15 @@ export function extract(frames, laps, {includeOpen = false} = {}) {
       else if (f.fuel > prev.fuel) reject(w,'fuel_increase');
       else if (refresh && !blocked[w]) observe(w,refresh);
     }
-    if (!f.pit) visits = undefined;
+    if (!f.pit) {
+      finishDiagnostics('closed');
+      visits = undefined;
+    }
     prev = f;
   }
   if (prev?.pit) for (let w = 0; w < 4; w++) reject(w, 'missing_exit');
-  if (includeOpen) return { samples, rejected, anchors, shortAnchorPairs, evidence, endLabels, candidates };
+  finishDiagnostics('open');
+  if (includeOpen) return { samples, rejected, anchors, shortAnchorPairs, evidence, endLabels, candidates,
+    ...(visitDiagnostics ? {visitDiagnostics} : {}) };
   return { samples, rejected };
 }
