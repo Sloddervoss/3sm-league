@@ -197,6 +197,44 @@ namespace ThreeSM.EnduranceConnector
         private const int FileVersion = 2;
         // One binding per atomic snapshot. Never infer it from the login at Load.
         private string _storedBinding;
+        // Display only. Never consult the host/fence or wait on store I/O from Status.
+        private volatile string _statusBinding;
+        private volatile string _publishedLapBinding;
+        private volatile string _startupNotice = string.Empty;
+        internal Action RequestStatusRefresh { private get; set; }
+
+        internal string StatusSuffix
+        {
+            get
+            {
+                var binding = _statusBinding;
+                return binding != null && binding == _publishedLapBinding
+                    ? _startupNotice + " · Rondegegevens lokaal in wachtrij" : _startupNotice;
+            }
+        }
+
+        internal void ResetStatusBinding(string binding, bool samePairing = false)
+        {
+            if (!samePairing) _startupNotice = string.Empty;
+            _statusBinding = binding;
+            RefreshStatus();
+        }
+
+        private void RefreshStatus()
+        {
+            // Only post an invalidation, never call UI observers under the store lock.
+            try { RequestStatusRefresh?.Invoke(); }
+            catch (Exception) { /* A closed dispatcher must not change a successful commit. */ }
+        }
+
+        private void PublishLapStatus()
+        {
+            var binding = _laps.Count == 0 ? null : _storedBinding;
+            if (_publishedLapBinding == binding) return;
+            _publishedLapBinding = binding;
+            RefreshStatus();
+        }
+
         private SplitSchedule _schedule;
         private Func<string> _authority;
         private bool _loadBlocked;
@@ -717,6 +755,9 @@ namespace ThreeSM.EnduranceConnector
             // Only slots from this load, never persisted totals. Log outside the lock and I/O catch.
             var slots = LoadCore();
             if (slots.Events == 0 && slots.Laps == 0) return;
+            _startupNotice = string.Format(CultureInfo.InvariantCulture,
+                " · Bij deze start niet meegenomen: oude meetgegevens zonder koppeling (gebeurtenisregels: {0}, ronderegels: {1})",
+                slots.Events, slots.Laps);
             try
             {
                 warn(string.Format(CultureInfo.InvariantCulture, "unbound_v1 events={0} laps={1}", slots.Events, slots.Laps));
@@ -735,6 +776,8 @@ namespace ThreeSM.EnduranceConnector
                 RejectedEvents = 0;
                 RejectedLaps = 0;
                 _storedBinding = null;
+                _startupNotice = string.Empty;
+                _publishedLapBinding = null;
                 _schedule = null;
                 _published = null;
                 _loadBlocked = false;
@@ -780,6 +823,7 @@ namespace ThreeSM.EnduranceConnector
                     if (_published != null && (error is SerializationException || error is InvalidDataException)) Quarantine();
                     return default;
                 }
+                PublishLapStatus();
                 DroppedEvents += file.DroppedEvents;
                 DroppedLaps += file.DroppedLaps;
                 RejectedEvents += file.RejectedEvents;
@@ -886,6 +930,7 @@ namespace ThreeSM.EnduranceConnector
                 if (_published != null) File.Replace(temporary, _path, null);
                 else File.Move(temporary, _path);
                 _published = bytes;
+                PublishLapStatus();
             }
             finally { try { File.Delete(temporary); } catch (Exception) { } }
         }

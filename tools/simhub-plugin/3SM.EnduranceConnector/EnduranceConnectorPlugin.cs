@@ -183,7 +183,11 @@ namespace ThreeSM.EnduranceConnector
         public string InstalledVersion { get { return LocalVersion.ToString(); } }
         // De geladen assemblyversie: het ijkpunt voor de updatevergelijking.
         private Version LocalVersion { get { return GetType().Assembly.GetName().Version; } }
-        public string Status { get { return UpdateRequired ? "Update verplicht · telemetrie gepauzeerd" : _status; } private set { SetStatus(value); } }
+        public string Status
+        {
+            get { return (UpdateRequired ? "Update verplicht · telemetrie gepauzeerd" : _status) + _measurementOutbox?.StatusSuffix; }
+            private set { SetStatus(value); }
+        }
         public string LastTelemetrySummary { get { return _lastTelemetrySummary; } }
         public bool UpdateRequired { get { return _rejections.UpdateRequired; } }
         public string UpdateStatus { get { return UpdateRequired && _updateStatus != null && _updateStatus.StartsWith("Actueel", StringComparison.Ordinal)
@@ -1069,7 +1073,10 @@ namespace ThreeSM.EnduranceConnector
                 _measurementOutbox = new MeasurementOutbox(Path.Combine(dataDirectory, "measurement-outbox.json"));
                 _measurementOutbox.WearLaunch = _wearLaunch;
                 _measurementOutbox.WearSharingEnabled = () => Settings != null && Settings.TyreTelemetryEnabled;
+                _measurementOutbox.ResetStatusBinding(MeasurementOutbox.BindingKey(Settings.ObservationBinding()));
                 _measurementOutbox.LoadWithDiagnostics(message => SimHub.Logging.Current.Warn(message));
+                _measurementOutbox.RequestStatusRefresh = () =>
+                    Application.Current?.Dispatcher.BeginInvoke(new Action(() => OnPropertyChanged("Status")));
                 _observationReadiness = new ObservationReadinessCache(() => _readinessClock.ElapsedMilliseconds);
                 _observationReadiness.WearConsent = () => Settings != null && Settings.ObservationOptIn
                     && Settings.TyreTelemetryEnabled && Settings.UseCentralRelay ? _wearLaunch.ConsentEpoch : null;
@@ -1537,6 +1544,7 @@ namespace ThreeSM.EnduranceConnector
         {
             lock (_settingsGate)
             {
+                _measurementOutbox?.ResetStatusBinding(null);
                 _deviceToken = string.Empty;
                 Settings.DeviceTokenProtected = string.Empty;
                 Settings.DeviceId = string.Empty;
@@ -1549,6 +1557,8 @@ namespace ThreeSM.EnduranceConnector
 
         private async Task<bool> PairCoreAsync(string code, CancellationToken cancellationToken)
         {
+            // The host has withdrawn the old identity. Do not retain its notices during exchange.
+            _measurementOutbox?.ResetStatusBinding(null);
             try
             {
                 var normalized = (code ?? string.Empty).ToUpperInvariant().Replace("-", string.Empty).Replace(" ", string.Empty);
@@ -1594,6 +1604,7 @@ namespace ThreeSM.EnduranceConnector
                                 result.DeviceToken, _deviceToken, ProtectToken,
                                 () => this.SaveCommonSettings("ConnectorSettings", Settings),
                                 rollbackError => SimHub.Logging.Current.Warn("3SM Endurance pairingrollback kon niet worden opgeslagen: " + rollbackError));
+                            _measurementOutbox?.ResetStatusBinding(MeasurementOutbox.BindingKey(Settings.ObservationBinding()));
                         }
                     }
                 }
@@ -1638,6 +1649,7 @@ namespace ThreeSM.EnduranceConnector
                     {
                         try
                         {
+                            _measurementOutbox?.ResetStatusBinding(null);
                             cancel.ThrowIfCancellationRequested();
                             if (!UnpairCore()) return Task.FromResult<ObservationProducerIdentity>(null);
                             lock (_settingsGate) return Task.FromResult(new ObservationProducerIdentity(_deviceToken, Settings.ObservationBinding()));
@@ -3064,6 +3076,7 @@ namespace ThreeSM.EnduranceConnector
                 var pristine = ConnectorSettings.PristineObservationLedger(path);
                 if (pristine && !Settings.ObservationPairingGeneration.HasValue && !PrepareFreshVisitGeneration()) return null;
                 Settings.CommitProspectiveObservation(() => this.SaveCommonSettings("ConnectorSettings", Settings), pristine);
+                _measurementOutbox.ResetStatusBinding(MeasurementOutbox.BindingKey(Settings.ObservationBinding()), samePairing: true);
                 return new ObservationProducerIdentity(_deviceToken, Settings.ObservationBinding());
             }
         }

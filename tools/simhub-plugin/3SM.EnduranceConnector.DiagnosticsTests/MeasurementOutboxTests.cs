@@ -129,8 +129,16 @@ internal static class MeasurementOutboxTests
         Check("disk-v1-log-wiring", init.Contains("_measurementOutbox.LoadWithDiagnostics(message => SimHub.Logging.Current.Warn(message));")
             && init.Split("_measurementOutbox.Load").Length == 2, "one local warning sink at startup load");
 
+        Check("disk-status-wiring", plugin.Contains("_measurementOutbox?.StatusSuffix")
+            && init.Contains("_measurementOutbox.ResetStatusBinding(MeasurementOutbox.BindingKey(Settings.ObservationBinding()))")
+            && init.Contains("_measurementOutbox.RequestStatusRefresh =") && init.Contains("OnPropertyChanged(\"Status\")")
+            && File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "../../../../3SM.EnduranceConnector/SettingsControl.cs"))
+                .Contains("new System.Windows.Data.Binding(\"Status\") { Source = _plugin }"), "outbox → plugin Status → wrapping status field");
         var legacyPath = Path.Combine(NewDirectory(), "legacy.json");
         var legacyBox = LegacyFixture.Open(legacyPath);
+        legacyBox.ResetStatusBinding(legacyBox.ActiveBinding);
+        const string skipped = " · Bij deze start niet meegenomen: oude meetgegevens zonder koppeling (gebeurtenisregels: 2, ronderegels: 1)";
+        const string pendingNotice = " · Rondegegevens lokaal in wachtrij";
         var warnings = new List<string>();
         const string history = "{\"version\":1,\"droppedEvents\":5,\"droppedLaps\":6,\"rejectedEvents\":7,\"rejectedLaps\":8,";
         File.WriteAllText(legacyPath, history + "\"events\":[{\"uid\":\"private\",\"row\":\"secret\"},null],\"laps\":[{}]}");
@@ -143,13 +151,42 @@ internal static class MeasurementOutboxTests
             "only slot counts, not history or contents; no replay or rewrite");
         warnings.Clear();
         legacyBox.LoadWithDiagnostics(message => { warnings.Add(message); throw new IOException(); });
+        Check("disk-status-v1", legacyBox.StatusSuffix == skipped, "only current slots despite logging failure");
+        int notices = 0;
+        legacyBox.RequestStatusRefresh = () => { notices++; throw new InvalidOperationException(); };
         Check("disk-v1-log-fault", warnings.SequenceEqual(new[] { "unbound_v1 events=2 laps=1" })
             && legacyBox.LastPersistenceError == "unbound_v1" && legacyBox.EnqueueLap(Lap(ids, 4), out _),
             "a failed local warning cannot block the first v2 write");
+        legacyBox.Save();
+        Check("disk-status-both", legacyBox.StatusSuffix == skipped + pendingNotice && notices == 1,
+            "both notices once despite failed UI dispatch and repeated save");
+        legacyBox.ResetStatusBinding(legacyBox.ActiveBinding, samePairing: true);
+        Check("disk-status-same", legacyBox.StatusSuffix == skipped + pendingNotice, "prospective upgrade preserves startup notice");
+        legacyBox.ResetStatusBinding(null);
+        Check("disk-status-forget", legacyBox.StatusSuffix == "", "unpair hides both notices");
+        legacyBox.ResetStatusBinding(legacyBox.ActiveBinding + "0");
+        Check("disk-status-rebind", legacyBox.StatusSuffix == "", "old snapshot is not the next identity's queue");
+        legacyBox.ResetStatusBinding(legacyBox.ActiveBinding);
         warnings.Clear();
         legacyBox.LoadWithDiagnostics(warnings.Add);
         Check("disk-v1-log-v2", warnings.Count == 0 && legacyBox.LastDropReason == "unbound_v1" && legacyBox.LapCount == 1,
             "a persisted reason is not a new loss");
+        var restarted = LegacyFixture.Open(legacyPath);
+        restarted.ResetStatusBinding(restarted.ActiveBinding);
+        restarted.LoadWithDiagnostics(warnings.Add);
+        var sentLaps = restarted.Due(T0.AddDays(1), 0, 1);
+        var sentLap = sentLaps.Laps.Single();
+        restarted.ApplyAck(MeasurementAckParser.Parse("{}", sentLaps), T0);
+        Check("disk-status-restart", restarted.StatusSuffix == pendingNotice, "missing ACK is not clearance");
+        int refreshes = 0;
+        restarted.RequestStatusRefresh = () => refreshes++;
+        var lapAck = MeasurementAckParser.Parse(Ack(EmptySeries(), Series(true, accepted: Id(sentLap.Uid, sentLap.RecordRevision))), sentLaps);
+        Directory.CreateDirectory(legacyPath + ".tmp");
+        Check("disk-status-failed-ack", !restarted.ApplyAck(lapAck, T0).Stored && restarted.StatusSuffix == pendingNotice && refreshes == 0,
+            "failed replacement keeps the last published status");
+        Directory.Delete(legacyPath + ".tmp");
+        Check("disk-status-ack", restarted.ApplyAck(lapAck, T0).ConfirmedLaps == 1 && restarted.StatusSuffix == "" && refreshes == 1,
+            "committed ACK clears the notice");
         File.WriteAllText(legacyPath, history + "\"events\":[{}]}");
         legacyBox.LoadWithDiagnostics(warnings.Add);
         File.WriteAllText(legacyPath, history + "\"laps\":[{},{}]}");
@@ -162,12 +199,14 @@ internal static class MeasurementOutboxTests
         legacyBox.LoadWithDiagnostics(warnings.Add);
         Check("disk-v1-log-reset", warnings.SequenceEqual(new[] { "unbound_v1 events=1 laps=0", "unbound_v1 events=0 laps=2" })
             && legacyBox.LastPersistenceError.StartsWith("load_failed:"), "no stale warning on empty, missing or broken file");
+        Check("disk-status-reset", legacyBox.StatusSuffix == "", "broken file has neither notice");
 
         var path = Path.Combine(NewDirectory(), "io.json");
         var unbound = new MeasurementOutbox(path);
         var unicode = Event(ids, "wear_value_changed", 92, new string('é', 90));
         Check("disk-unbound", !unbound.Enqueue(unicode, out _) && !File.Exists(path), "construction grants no authority");
         var io = LegacyFixture.Open(path);
+        io.ResetStatusBinding(io.ActiveBinding);
         Check("disk-write", io.Enqueue(unicode, out _), "committed before success");
         var original = File.ReadAllText(path);
         var diskDto = MeasurementJson.Deserialize<OutboxFileDto>(original);
@@ -191,6 +230,7 @@ internal static class MeasurementOutboxTests
         Directory.CreateDirectory(path + ".tmp");
         Check("disk-enqueue-fault", !io.EnqueueLap(Lap(ids, 4), out var ioError) && ioError.StartsWith("save_failed:")
             && io.LapCount == 0, "failed publication is not admission");
+        Check("disk-status-enqueue-fault", io.StatusSuffix == "", "no notice for unpublished lap");
         var failed = io.ApplyAck(receipt, T0);
         io.MarkAttempt(offered.Events, T0, true);
         Check("disk-ack-fault", !failed.Stored && failed.Removed == 0 && !io.LastConfirmedUtc.HasValue

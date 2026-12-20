@@ -2456,7 +2456,10 @@ internal static class MeasurementObservationHostTests
             {
                 Tick(host, 0, 1); Tick(host, 1, 1);
                 check("QSTOP-input-" + enabled, providers == 0 && legacy.LapCount == 0, "open aggregate, no completed lap/provider before Stop");
+                legacy.ResetStatusBinding(Identity().BindingKey);
                 host.Stop(); await Bounded(host.Settlement); host.Stop();
+                check("QSTOP-status-" + enabled, legacy.StatusSuffix == (enabled ? "" : " · Rondegegevens lokaal in wachtrij"),
+                    "only the legacy publication at Stop is visible");
                 var disk = enabled && File.Exists(path) ? new ObservationLedgerStore(path, new ObservationBindingFence(Identity().Binding)) : null;
                 check("QSTOP-flush-" + enabled, enabled
                     ? disk != null && disk.EntryCount == 1 && disk.Entries[0].RowJson.Contains("plugin_stop") && legacy.LapCount == 0 && providers == 1
