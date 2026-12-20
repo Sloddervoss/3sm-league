@@ -303,7 +303,9 @@ namespace ThreeSM.EnduranceConnector
             lock (_gate)
             {
                 if (_ended) return;
-                RetryPending();
+                // A queued transition can time out before RevokeIntake. Close the
+                // session, but don't mistake this temporary pause for lost consent.
+                if (!_transitioning) RetryPending();
                 SettleRevokedClaim();
                 Pipeline.End(reason);
             }

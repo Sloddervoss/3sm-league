@@ -69,6 +69,7 @@ internal static class MeasurementObservationHostTests
         FinalBudgetAndKillRestart(counted).GetAwaiter().GetResult();
         StorageFaults(counted);
         RetryDuringPair(counted).GetAwaiter().GetResult();
+        SessionEndBeforeDispatch(counted).GetAwaiter().GetResult();
         StopDuringPair(counted).GetAwaiter().GetResult();
         GoldenOff(counted);
         Epochs(counted);
@@ -1212,6 +1213,60 @@ internal static class MeasurementObservationHostTests
                     : disk.Entries.All(e => e.Uid != old.Uid)) && box.LapCount == 0 && handler.Calls == 0,
                 "only uninterrupted consent retries exact row; no stale binding or legacy copy");
         }
+    }
+
+    private static async Task SessionEndBeforeDispatch(Action<string, bool, string> check)
+    {
+        const string key = "OH-end-before-dispatch";
+        var dir = DirectoryFor(key);
+        var path = Path.Combine(dir, "obs.json");
+        var faults = new Faults { Before = true };
+        var box = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+        var id = Identity();
+        var cache = new ObservationReadinessCache(() => 1000);
+        ObservationLedgerStore ledger = null;
+        using var http = new HttpClient(new Handler());
+        using var host = new ObservationProducerHost(box, new MeasurementIdFactory(), id, () => true, () => false,
+            fence => ledger = new ObservationLedgerStore(path, fence, new ObservationLedgerOptions(), new Files(faults), faults),
+            new HttpObservationSendTransport(http, 16384), () => "{}", null, () => T0,
+            new ObservationSendOptions { PairTransitionTimeoutMilliseconds = 1000 }, cache);
+        cache.Publish(cache.BeginRequest(id), 202, "{\"accepted\":true,\"observation\":{\"enabled\":true,\"mode\":\"on\",\"available\":true,"
+            + "\"policy\":{\"captureAllowed\":true,\"policyVersion\":2},\"observationSchemas\":[1,2]}}");
+        var epoch = cache.CaptureEpoch;
+        Tick(host, 0, 1); Tick(host, 1, 1); Tick(host, 2, 2);
+        var old = host.PendingCandidate;
+        check(key + "-lap", old != null && host.LastCaptureDiagnostic == "NotCommitted", "lap one awaits retry");
+        faults.Before = false;
+
+        // Hold the Task.Run worker at context entry, after lease acquisition but before RevokeIntake.
+        var entered = Barrier(); var release = Barrier();
+        var queued = new AsyncLocal<bool>(change =>
+        {
+            if (change.ThreadContextChanged && change.CurrentValue && entered.TrySetResult(true))
+                release.Task.Wait(10000);
+        });
+        int calls = 0;
+        queued.Value = true;
+        var pair = host.TransitionAsync(_ => { calls++; return Task.FromResult(Identity(8)); }, CancellationToken.None);
+        queued.Value = false;
+        try
+        {
+            await Bounded(entered.Task);
+            host.EndSession("session_end");
+            check(key + "-end", host.Coordinator.LeaseHeld && ReferenceEquals(old, host.PendingCandidate)
+                && ledger.ReservationCount == 1 && !File.Exists(path) && box.LapCount == 1,
+                "close lap two normally without publishing lap one");
+            await Bounded(pair);
+        }
+        finally { release.TrySetResult(true); }
+        if (!SpinWait.SpinUntil(() => !host.Coordinator.LeaseHeld, 5000)) throw new TimeoutException();
+        check(key + "-timeout", pair.Result.Status == ObservationPairTransitionStatus.TimedOut
+            && !pair.Result.CallbackInvoked && calls == 0 && ReferenceEquals(id, host.Snapshot())
+            && ReferenceEquals(epoch, cache.CaptureEpoch) && cache.Snapshot().Ready, "no dispatch or consent change");
+        Tick(host, 3, 3);
+        check(key + "-resume", ledger.Find(old.Uid, old.RecordRevision)?.RowJson == old.RowJson
+            && ledger.ReservationCount == 0 && box.LapCount == 1, "exact retry on first eligible tick");
+        host.Stop(); await Bounded(host.Settlement);
     }
 
     private static async Task StopDuringPair(Action<string, bool, string> check)
