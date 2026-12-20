@@ -150,11 +150,11 @@ namespace ThreeSM.EnduranceConnector
                 if (!CanSend(expected) || _readiness == null || request == null
                     || !object.ReferenceEquals(request.Binding, expected.Binding) || !request.Authorized
                     || !_readiness.IsLatest(request)) return;
+                // Direct ingress publishes here. On the plugin path the pre-ACK
+                // observer already consumed this stamp, even on denial.
                 _readiness.Publish(request, status, body);
 
-                if (!_optIn() || !_readiness.IsReadyFor(expected.Binding, true)
-                    || expected.Binding.IsComplete
-                    || !ObservationReadinessReader.AllowsProspectiveUpgrade(body, expected.Binding)) return;
+                if (expected.Binding.IsComplete || !_optIn() || !_readiness.CanUpgrade(request, status, body)) return;
                 _operations++;
             }
             try
@@ -167,8 +167,7 @@ namespace ThreeSM.EnduranceConnector
                         lock (_gate)
                         {
                             if (!CanSend(expected) || token.IsCancellationRequested
-                                || !_readiness.IsLatest(request)
-                                || !_optIn() || !_readiness.IsReadyFor(expected.Binding, true))
+                                || !_optIn() || !_readiness.CanUpgrade(request, status, body))
                                 return Task.FromResult(ObservationPairCommit.Failed("upgrade_stale"));
                             _transitioning = true;
                             try
@@ -180,8 +179,9 @@ namespace ThreeSM.EnduranceConnector
                                 RevokeIntake();
                                 _identity = upgraded;
                                 _legacy.Bind(ActiveBinding);
-                                PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
-                                _readiness.RepublishAfterUpgrade(upgraded, status, body);
+                                if (!string.Equals(expected.Token, upgraded.Token, StringComparison.Ordinal)
+                                    || !_readiness.TryCarryAfterUpgrade(request, upgraded))
+                                    PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
                                 return Task.FromResult(ObservationPairCommit.CommittedWith(upgraded.Binding));
                             }
                             finally { _transitioning = false; }

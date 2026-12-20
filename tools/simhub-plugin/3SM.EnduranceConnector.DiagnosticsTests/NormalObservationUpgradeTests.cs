@@ -185,6 +185,7 @@ internal static class NormalObservationUpgradeTests
         }
         CaptureCases(ok, root);
         await LeaseAndLifetime(ok, root);
+        await LegacyAck(ok, root, Response);
         var export = Environment.GetEnvironmentVariable("NORMAL_OBSERVATION_FIXTURES");
         if (!string.IsNullOrEmpty(export))
         {
@@ -192,6 +193,65 @@ internal static class NormalObservationUpgradeTests
             foreach (var file in Directory.GetFiles(root, "*.json")) File.Copy(file, Path.Combine(export, Path.GetFileName(file)), true);
         }
         return count;
+    }
+
+    private static async Task LegacyAck(Action<string, bool> ok, string root, string body)
+    {
+        long now = 1000;
+        var clockFault = false;
+        var cache = new ObservationReadinessCache(() => clockFault ? throw new Exception() : now);
+        var settings = Settings();
+        var path = Path.Combine(root, "ack.json");
+        using (var http = new HttpClient(new Handler()))
+        using (var host = Host(settings, path, cache, http))
+        {
+            var id = host.Snapshot();
+            var calls = 0;
+            foreach (var mode in new[] { "deny", "clock", "fail", "expired", "swapped-owner", "swapped-schema", "swapped-status" })
+            {
+                calls = 0;
+                var stamp = cache.BeginRequest(id);
+                var first = mode == "deny" ? "{}" : mode == "swapped-owner" ? body.Replace(Owner, Device)
+                    : mode == "swapped-schema" ? body.Replace("[1,2]", "[1]") : body;
+                clockFault = mode == "clock";
+                if (mode == "fail") cache.Fail(stamp, "transport_failure");
+                else cache.Publish(stamp, 202, first);
+                clockFault = false;
+                if (mode == "expired") now += 60000;
+                var before = cache.Snapshot();
+                await host.ObserveIngestAsync(id, stamp, mode == "swapped-status" ? 200 : 202, body,
+                    _ => { calls++; return null; }, CancellationToken.None);
+                var after = cache.Snapshot();
+                ok("ack-" + mode, calls == 0 && before.ReasonCode == after.ReasonCode
+                    && before.SchemaV2 == after.SchemaV2 && before.AcquiredAtMilliseconds == after.AcquiredAtMilliseconds);
+            }
+            var valid = cache.BeginRequest(id);
+            var received = now;
+            cache.Publish(valid, 202, body);
+            now += 59999;
+            await host.ObserveIngestAsync(id, valid, 202, body, _ => Upgrade(settings, path, () => { }), CancellationToken.None);
+            id = host.Snapshot();
+            ok("ack-fresh-upgrade", id.Binding.IsComplete && cache.IsReadyFor(id.Binding, true)
+                && cache.Snapshot().SchemaV2 && cache.Snapshot().AcquiredAtMilliseconds == received);
+            now++;
+            ok("ack-upgrade-original-deadline", !cache.IsReadyFor(id.Binding, true));
+            var next = cache.BeginRequest(id);
+            cache.Publish(next, 202, body);
+            var state = cache.Snapshot();
+            var claim = cache.CaptureEpoch;
+            now += 59999;
+            cache.Publish(next, 202, "{}");
+            await host.ObserveIngestAsync(id, next, 202, body, _ => throw new Exception(), CancellationToken.None);
+            ok("ack-complete-once", state.Ready && ReferenceEquals(state, cache.Snapshot()));
+            cache.Publish(cache.BeginRequest(id), 202, body);
+            ok("ack-fresh-continuous", cache.Snapshot().AcquiredAtMilliseconds == now
+                && cache.AllowsCapture(claim, id.Binding, ObservationWireLevel.V2));
+            var late = cache.BeginRequest(id);
+            cache.Publish(late, 202, body);
+            now += 60000;
+            await host.ObserveIngestAsync(id, late, 202, body, _ => throw new Exception(), CancellationToken.None);
+            ok("ack-complete-expired", !cache.IsReadyFor(id.Binding, true));
+        }
     }
 
     private static async Task LeaseAndLifetime(Action<string, bool> ok, string root)

@@ -273,6 +273,17 @@ internal static class MeasurementObservationReadinessTests
         check("R10-ttl-boundary", fresh && lastValid && !exact.Ready && exact.ReasonCode == ObservationReadinessReasons.Expired
             && !late, "age 59999 ready, exactly 60000 and beyond denied by the local draft TTL");
 
+        var stamp = cache.BeginRequest(Identity());
+        cache.Publish(stamp, 202, Accepted202(FuturePolicy));
+        var received = cache.Snapshot();
+        clock.Value += ObservationReadinessCache.TtlMilliseconds - 1;
+        cache.Publish(stamp, 202, Accepted202(FuturePolicy));
+        var same = ReferenceEquals(received, cache.Snapshot());
+        clock.Value++;
+        cache.Publish(stamp, 202, Accepted202(FuturePolicy));
+        check("R10-one-publication", received.Ready && same && !cache.IsReadyFor(Identity().Binding, true),
+            "duplicate callbacks cannot slide the deadline or revive the expired response");
+
         var backwards = new Clock(5000);
         var backCache = Armed(backwards);
         AssertPublish(backCache, Accepted202(FuturePolicy));

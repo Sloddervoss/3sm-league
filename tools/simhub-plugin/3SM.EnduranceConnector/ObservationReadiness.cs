@@ -234,6 +234,12 @@ namespace ThreeSM.EnduranceConnector
         internal bool Authorized { get; private set; }
         internal object WearConsent;
         internal long WearStarted;
+        // Under the issuing cache's lock. Only a matching incomplete binding
+        // needs the bounded original reply for the post-ACK comparison.
+        internal bool Answered;
+        internal int UpgradeStatus;
+        internal string UpgradeBody;
+        internal bool UpgradeLine;
 
         internal bool Trusted
         {
@@ -288,7 +294,7 @@ namespace ThreeSM.EnduranceConnector
         private readonly Func<long> _clock;
         private long _epoch;
         private long _sequence;
-        private long _latestRequest;
+        private ObservationReadinessRequest _latestRequest;
         private ObservationReadinessState _published;
         // The host takes this snapshot before it knows the frozen row's wire level.
         // Carry only uninterrupted grants forward; never retain a chain of snapshots.
@@ -384,7 +390,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 _epoch++;
                 _sequence++;
-                _latestRequest = _sequence;
+                _latestRequest = null;
                 _current = binding;
                 _currentAuthorized = authorized;
                 SetPublication(Denied(reasonCode ?? ObservationReadinessReasons.IdentityChanged, 0, binding));
@@ -398,7 +404,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 _epoch++;
                 _sequence++;
-                _latestRequest = _sequence;
+                _latestRequest = null;
                 _current = null;
                 _currentAuthorized = false;
                 SetPublication(Denied(reasonCode ?? ObservationReadinessReasons.HostStopped, 0, null));
@@ -417,23 +423,41 @@ namespace ThreeSM.EnduranceConnector
             lock (_gate)
             {
                 var sequence = ++_sequence;
-                _latestRequest = sequence;
                 var request = new ObservationReadinessRequest(_epoch, sequence, binding, authorized);
+                _latestRequest = request;
                 var consent = CurrentWearConsent();
                 if (consent != null && TryNow(out request.WearStarted)) request.WearConsent = consent;
                 return request;
             }
         }
 
-        // Carry OBS readiness forward, but never mint a wear consent stamp or
-        // a new HTTP start time for a reply received under the old binding.
-        internal void RepublishAfterUpgrade(ObservationProducerIdentity upgraded, int status, string body)
+        internal bool CanUpgrade(ObservationReadinessRequest request, int status, string body)
         {
             lock (_gate)
             {
-                _latestRequest = ++_sequence;
-                var replay = new ObservationReadinessRequest(_epoch, _latestRequest, upgraded.Binding, upgraded.HasAuthorization);
-                SetPublication(Evaluate(replay, status, body));
+                return IsCurrent(request) && request.UpgradeBody != null && request.UpgradeStatus == status
+                    && string.Equals(request.UpgradeBody, body, StringComparison.Ordinal)
+                    && IsReadyFor(request.Binding, true);
+            }
+        }
+
+        // A durable save can outlast the grant. Carry only the original facts,
+        // never a new timestamp, capture epoch continuity or wear consent.
+        internal bool TryCarryAfterUpgrade(ObservationReadinessRequest request, ObservationProducerIdentity upgraded)
+        {
+            lock (_gate)
+            {
+                var previous = _published;
+                var binding = upgraded.Binding;
+                if (!IsCurrent(request) || request.UpgradeBody == null || !upgraded.HasAuthorization
+                    || !binding.IsComplete || !IsReadyFor(request.Binding, true)
+                    || !string.Equals(binding.CaptureDeviceId, request.Binding.CaptureDeviceId, StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(binding.CaptureOwnerUserId, request.Binding.CaptureOwnerUserId, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                SetCurrentIdentity(binding, true, ObservationReadinessReasons.IdentityChanged);
+                SetPublication(new ObservationReadinessState(true, ObservationReadinessReasons.Ready,
+                    previous.AcquiredAtMilliseconds, binding, previous.SchemaV2, request.UpgradeLine));
+                return true;
             }
         }
 
@@ -443,7 +467,8 @@ namespace ThreeSM.EnduranceConnector
             if (request == null) return;
             lock (_gate)
             {
-                if (!IsCurrent(request)) return;
+                if (!IsCurrent(request) || request.Answered) return;
+                request.Answered = true;
                 SetPublication(Evaluate(request, httpStatus, body));
             }
         }
@@ -455,6 +480,8 @@ namespace ThreeSM.EnduranceConnector
             lock (_gate)
             {
                 if (!IsCurrent(request)) return;
+                request.Answered = true;
+                request.UpgradeBody = null;
                 SetPublication(Denied(reasonCode ?? ObservationReadinessReasons.TransportFailure, 0, request.Binding));
             }
         }
@@ -501,7 +528,7 @@ namespace ThreeSM.EnduranceConnector
 
         private bool IsCurrent(ObservationReadinessRequest request)
         {
-            return request.Epoch == _epoch && request.Sequence == _latestRequest;
+            return request != null && request == _latestRequest && request.Epoch == _epoch && request.Sequence == _sequence;
         }
 
         internal bool IsLatest(ObservationReadinessRequest request)
@@ -534,12 +561,18 @@ namespace ThreeSM.EnduranceConnector
                 return Denied(reasonCode, now, request.Binding);
             var schemaV2 = ObservationReadinessReader.HasSchemaTwo(root);
             object grant;
-            var lineV1 = schemaV2 && httpStatus == 202 && request.Binding.IsComplete
+            var lineV1 = schemaV2 && httpStatus == 202
                 && root.TryGetValue("lineV1", out grant)
                 && grant is bool && (bool)grant
                 && ObservationReadinessReader.Matches(root, request.Binding);
             var state = new ObservationReadinessState(true, ObservationReadinessReasons.Ready, now, request.Binding,
-                schemaV2, lineV1);
+                schemaV2, request.Binding.IsComplete && lineV1);
+            if (!request.Binding.IsComplete && ObservationReadinessReader.Matches(root, request.Binding))
+            {
+                request.UpgradeStatus = httpStatus;
+                request.UpgradeBody = body;
+                request.UpgradeLine = lineV1;
+            }
             if (httpStatus == 202 && request.Binding.IsComplete && request.WearConsent != null
                 && request.WearConsent == CurrentWearConsent() && now >= request.WearStarted
                 && now - request.WearStarted < TtlMilliseconds && root.TryGetValue("wearEvidenceV1", out grant)
