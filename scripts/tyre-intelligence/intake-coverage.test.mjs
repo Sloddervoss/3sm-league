@@ -89,6 +89,38 @@ test('no pit: regular training intervals survive; source kinds stay separate',()
   }
   assert.equal(Object.keys(report.byKind).length,2);
 });
+test('between exits: any zone clock rollback breaks continuity, not stale wear alone',()=>{
+  const control=summary(trip());
+  for(let zone=0;zone<12;zone++) {
+    const row=trip();
+    row.frames[4].evidence.zoneMs[zone]=1000;
+    const s=summary(row);
+    assert.deepEqual(s.betweenVisits,{invalid_frame_or_clocks:1});
+    assert.deepEqual(s.gaps,control.gaps);
+    assert.equal(s.trainingIntervals,control.trainingIntervals);
+    s.wheels.forEach((slot,w)=>{
+      if (w===Math.floor(zone/3)) assert.equal(slot.frames.stale_wear,1);
+      else assert.deepEqual(slot,control.wheels[w]);
+    });
+  }
+  const stale=trip();
+  stale.frames[5].evidence.zoneMs[0]=stale.frames[4].evidence.zoneMs[0];
+  assert.ok(summary(stale).wheels[0].frames.stale_wear);
+  assert.deepEqual(summary(stale).betweenVisits,{continuous:1});
+});
+test('between exits: preserve the first gap and do not carry a rollback into the next pair',()=>{
+  for(const [hole,rollback,reason] of [[4,5,'sequence'],[4,4,'sequence'],[5,4,'invalid_frame_or_clocks']]) {
+    const row=trip();
+    row.frames.slice(hole).forEach(f=>f.seq++);
+    row.frames[rollback].evidence.zoneMs[0]=1000;
+    assert.deepEqual(summary(row).betweenVisits,{[reason]:1});
+  }
+  const row=trip();
+  row.frames[3].evidence.zoneMs[0]=1000;
+  assert.deepEqual(summary(row).betweenVisits,{continuous:1});
+  row.frames[6].evidence.zoneMs[0]=1000;
+  assert.deepEqual(summary(row).betweenVisits,{invalid_frame_or_clocks:1});
+});
 test('overlaps fail closed; inter-visit gaps counted separately from in-pit refreshes',()=>{
   const row=trip();
   assert.throws(()=>coverage([row,{...row,frames:row.frames.slice(3)}]));

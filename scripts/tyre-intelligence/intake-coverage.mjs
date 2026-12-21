@@ -91,9 +91,12 @@ function observe(row,cycles,s) {
     });
     if (status.every(x=>x==='fresh')) s.freshAllWheels++;
     const invalidClock=status.some(reason=>reason==='invalid_frame' || reason==='missing_clocks');
-    if (sinceExit) {
-      sinceExit.gap ||= edge;
-      if (invalidClock) sinceExit.gap ||= 'invalid_frame_or_clocks';
+    if (sinceExit && !sinceExit.gap) {
+      // A rollback invalidates this edge, not the next pair starting at this exit.
+      if (edge) sinceExit.gap=edge;
+      else if (invalidClock || f.evidence.zoneMs.some((time,i)=>time<prev.evidence.zoneMs[i])) {
+        sinceExit.gap='invalid_frame_or_clocks';
+      }
     }
     if (f.pit===true && prev?.pit!==true) {
       visit={entry:prev?.pit===false,errors:Array(4).fill(null),refreshes:[0,0,0,0]};
