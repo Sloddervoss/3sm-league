@@ -37,6 +37,15 @@ Bij de diagnose gelden ook deze controles:
 - Toets binnenronden aan de frametijden én de actuele ronde van elk tussenliggend frame (`started ≤ tijd < ended` voor dezelfde ronde). Inrit en uitrit hoeven niet in dezelfde ronde te vallen.
 - Een bevestigde globale bandenwissel (`tyres` of `both`) en vier verklaringen van behoud spreken elkaar tegen. Blokkeer dan de uitgaande koppelingen, niet de bewezen inkomende metingen. De tegenspraak is pas bekend na de laatste verklaring en bevestiging. Een bewezen deelwissel blijft mogelijk.
 
+### Eerste gemeten eindprofiel (alleen offline)
+
+Lees `collect(rows,{diagnoseCycles:true}).tyreCycles.flat().map(r => r.firstEndpoint).filter(Boolean)` op één volledige synthetische snapshot. Dit is een afzonderlijk evaluatiedoel, geen leerinterval. Alleen na bewezen `replaced` én `brandNew:true` op A telt de verse inkomende meting op het direct volgende bezoek B. B mag daarna zelf vervangen of een onbekend vertrek hebben: dat verandert de bewezen aankomst niet. Geen herstel via C bij een onzekere aankomst op B, geen cumulatieve tweede uitkomst bij behoud. Een nieuwe montage op B kan wél een eigen doel krijgen op C.
+
+- Binnen één snapshot en `kind/group/session/epoch/wheel` telt dezelfde montage (`mountExit`, uitritsequentie A) één keer (`duplicate_endpoint`). Controleer elk afgesloten bezoek, ook in een los voor- of achterstuk. Inrit, uitrit, waargenomen `incoming` en `measuredAt` en bewezen `serviceAt` identificeren elk het bezoek; `from` is geen zelfstandige sleutel.
+- Tegenstrijdige bezoekgegevens op A of B, afwijkend vertrek op A of afwijkende uitkomsten voor dezelfde montage schrappen het doel (`conflicting_endpoint`), ongeacht blokvolgorde. Alleen een afwijkende vertrekbeslissing op B raakt een eventuele B→C, niet A→B. Fragmenten leveren uitsluitend een veto: nooit bewijs of een paar samenstellen uit meerdere blokken. Geen garantie van identiteit over snapshots.
+- Context A: `serviceAt`, `exitAt`, `startFuel` bij uitrit, `startAvailableAt` inclusief bewijs. Dat bewijs moet strikt vóór de meettijd van B beschikbaar zijn, anders `endpointReason: late_mount`. Bij ontbrekende of ongeldige binnenronde blijft `reason: lap_coverage` gelden.
+- B: `incoming` (sequentie), `measuredAt`, de drie gemeten `zones` in bronvolgorde en hun minimum `remaining` in procent. Een minimum van 100 blijft uitsluitend in de bezoekmeting (`full_scale`). Geen ingevulde startwaarde, `estimate` of `rate` in dit doel. `availableAt` wacht ook op ontvangst, bevestigingen en binnenronden. `lineCrossings` telt de gepasseerde lijnen van uitrit A tot meting B, ook nul; geen gereden afstand, geen vooraf bekend plan. Pitdelen en een gevalideerde praktijkbron ontbreken. Geen score, advies of wijziging aan reguliere uitvoer.
+
 ## Poorten
 
 - PASS lokaal op `d6c2eace`: 64 Node-tests, inclusief de grens tussen meettijd en ontvangst bij late stopbevestiging. 9 Deno-tests op `950eb824`, Supabase-bestanden bytegelijk. Geen bewijs voor nauwkeurigheid.

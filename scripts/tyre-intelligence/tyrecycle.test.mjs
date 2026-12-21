@@ -38,6 +38,176 @@ function diagnose(row,w=0) {
   return tyreCycles[0].filter(x=>x.wheel===w);
 }
 
+function endpoints(...rows) {
+  const {tyreCycles,...normal}=collect(rows,{diagnoseCycles:true});
+  assert.deepEqual(normal,collect(rows));
+  return tyreCycles.flat().flatMap(r=>r.firstEndpoint ? [r.firstEndpoint] : []);
+}
+
+test('only the first measured profile per new mount; B service takes effect afterwards',()=>{
+  const row=example();
+  row.frames[3].fuel=25;
+  Object.assign(row.wheelVisits[4],{action:'replaced',brandNew:true});
+  const targets=endpoints(row);
+  assert.deepEqual(targets.map(t=>[t.wheel,t.mountExit,t.incoming]),[[0,3,5],[1,3,5],[2,3,5],[3,3,5],[0,6,8]]);
+  assert.deepEqual(targets[0],{kind:'race',group:1,session:'example',epoch:'ab'.repeat(16),wheel:0,
+    mountExit:3,serviceAt:242000,exitAt:243000,startFuel:25,startAvailableAt:243110,
+    incoming:5,measuredAt:361000,zones:[98,97,97.5],remaining:97,lineCrossings:2,availableAt:365000});
+  assert.deepEqual(endpoints({...row,frames:row.frames.slice(0,7)}),targets.slice(0,4));
+  row.wheelVisits[4].action='unknown';
+  assert.deepEqual(endpoints(row),targets.slice(0,4));
+});
+
+test('partial, used, unknown and delayed new proof; label waits for all evidence',()=>{
+  const row=example(true);
+  row.wheelVisits[0].knownAt=360999;
+  row.wheelVisits[4].knownAt=450000;
+  const [target]=endpoints(row);
+  assert.deepEqual(endpoints(row).map(t=>t.wheel),[0]);
+  assert.equal(target.startAvailableAt,360999);
+  assert.equal(target.availableAt,450000);
+  for(const time of [361000,510000]) {
+    row.wheelVisits[0].knownAt=time;
+    assert.deepEqual(endpoints(row),[]);
+    assert.equal(diagnose(row)[1].endpointReason,'late_mount');
+  }
+  row.wheelVisits[0].knownAt=243110;
+  for(const brandNew of [false,null,undefined]) {
+    row.wheelVisits[0].brandNew=brandNew;
+    assert.deepEqual(endpoints(row),[]);
+  }
+});
+
+test('exit to refresh line crossings can be zero or one; never require an estimate',()=>{
+  for(const crossings of [0,1]) {
+    const row=example();
+    row.frames[3].lap=6-crossings;
+    row.laps=[];
+    assert.deepEqual(endpoints(row).map(t=>t.lineCrossings),Array(4).fill(crossings));
+  }
+});
+
+test('no full-scale label or fallback to C; retain actual incoming zones',()=>{
+  const row=example();
+  for(const f of row.frames.slice(5,8)) {
+    f.zones[0].fill(100);
+    f.wear[0]=100;
+  }
+  evidence(row.frames);
+  assert.deepEqual(diagnose(row)[1].incoming.zones,[100,100,100]);
+  assert.deepEqual(endpoints(row).map(t=>t.wheel),[1,2,3]);
+});
+
+test('counter timing does not select a label; clocks include delayed confirmations',()=>{
+  const expected=endpoints(example());
+  for(const index of [1,2,3]) {
+    const row=example();
+    for(const f of row.frames.slice(index)) f.sets.fill(2);
+    evidence(row.frames);
+    assert.deepEqual(endpoints(row),expected);
+  }
+  const row=example();
+  row.frames[4].confirmation={answer:'tyres',time:370000};
+  row.wheelVisits[7].knownAt=555000;
+  assert.deepEqual(endpoints(row).map(t=>t.availableAt),Array(4).fill(555000));
+  row.frames[1].confirmation={answer:'tyres',time:361000};
+  assert.deepEqual(endpoints(row),[]);
+});
+
+test('invalid B cannot move first endpoint to C',()=>{
+  for(const change of [r=>r.wheelVisits.splice(4,1),r=>r.wheelVisits.push({...r.wheelVisits[4]}),
+    r=>r.frames[5].evidence.zoneMs[0]--,r=>r.wheelVisits[4].source='request']) {
+    const row=example(); change(row);
+    assert.deepEqual(endpoints(row).map(t=>t.wheel),[1,2,3]);
+  }
+  const row=example(); row.laps.shift();
+  assert.deepEqual(endpoints(row),[]);
+  assert.equal(diagnose(row)[1].reason,'lap_coverage');
+});
+
+test('snapshot deduplicates identical mounts and rejects conflicting readings per wheel',()=>{
+  const a=example(), b=example();
+  assert.deepEqual(endpoints(a,b),endpoints(a));
+  for(const f of b.frames.slice(5,8)) f.zones[1][0]=98.25;
+  for(const pair of [[a,b],[b,a]]) assert.deepEqual(endpoints(...pair).map(t=>t.wheel),[0,2,3]);
+  b.session='other';
+  for(const p of b.wheelVisits) p.session=b.session;
+  assert.equal(endpoints(a,b).length,8);
+});
+
+function orders(rows) {
+  return rows.length ? rows.flatMap((row,i)=>orders(rows.filter((_,j)=>j!==i)).map(rest=>[row,...rest])) : [[]];
+}
+
+function fragment(row,first,last) {
+  return {...row,frames:row.frames.slice(first,last+1),laps:[],
+    wheelVisits:row.wheelVisits.filter(p=>p.entry>first && p.exit<=last)};
+}
+
+test('revising the exit of A cannot count the same B twice',()=>{
+  const early=example();
+  early.frames.splice(4,0,{...early.frames[3],at:244000,received:244010});
+  early.frames.forEach((f,i)=>f.seq=i);
+  for(const p of early.wheelVisits) {
+    if(p.entry===1) p.knownAt=245000;
+    else for(const key of ['entry','incoming','exit','from']) if(p[key]>3) p[key]++;
+  }
+  const late=structuredClone(early);
+  late.frames[3].pit=true;
+  for(const p of late.wheelVisits) {
+    if(p.entry===1) p.exit=4;
+    if(p.from===3) p.from=4;
+  }
+  for(const block of [early,late]) assert.equal(endpoints(block).length,4);
+  for(const pair of orders([early,late])) assert.deepEqual(endpoints(...pair),[]);
+  const revised=fragment(late,0,4);
+  revised.wheelVisits=[]; // Even without proof the overlapping entry is observable.
+  for(const pair of orders([early,revised])) assert.deepEqual(endpoints(...pair),[]);
+});
+
+test('closed A and B fragments can only veto; all orders including duplicates',()=>{
+  const base=example(), prefix=fragment(example(),0,3), suffix=fragment(example(),3,6);
+  const expected=endpoints(base);
+  assert.deepEqual(endpoints(prefix,suffix),[]);
+  assert.deepEqual(endpoints(prefix,base,suffix),expected);
+  prefix.wheelVisits[0].brandNew=false;
+  for(const f of suffix.frames.slice(2)) f.zones[1][2]+=0.25;
+  for(const blocks of orders([base,prefix,suffix,structuredClone(base)])) {
+    assert.deepEqual(endpoints(...blocks),expected.slice(2));
+  }
+});
+
+test('conflict chains through distinct aliases survive permutations without crossing context',()=>{
+  const base=example(), bridge=example(), last=example();
+  // The bridge shares sequence IDs with base, but only clocks with last.
+  for(const row of [bridge,last]) {
+    for(const f of row.frames) for(const key of ['at','measured','received']) f[key]+=100;
+    evidence(row.frames);
+    for(const p of row.wheelVisits) for(const key of ['measuredAt','serviceAt','knownAt']) p[key]+=100;
+  }
+  for(const f of last.frames) f.seq+=20;
+  for(const p of last.wheelVisits) for(const key of ['from','entry','incoming','exit']) p[key]+=20;
+  const other=example();
+  other.group=2;
+  for(const p of other.wheelVisits) p.group=2;
+  for(const row of [base,bridge,last]) assert.equal(endpoints(row).length,4);
+  for(const blocks of orders([base,bridge,last])) assert.deepEqual(endpoints(...blocks,other),endpoints(other));
+});
+
+test('a new epoch following an identical prefix cannot veto the old epoch',()=>{
+  const base=example(), restart=example(), epoch='cd'.repeat(16);
+  for(const f of restart.frames.slice(4)) f.evidence.epoch=epoch;
+  for(const p of restart.wheelVisits.slice(4)) p.epoch=epoch;
+  for(const pair of orders([base,restart])) assert.deepEqual(endpoints(...pair),endpoints(base));
+});
+
+test('a revised B departure vetoes B to C only, not the incoming B profile',()=>{
+  const row=example(), suffix=fragment(example(),3,6);
+  Object.assign(row.wheelVisits[4],{action:'replaced',brandNew:true});
+  assert.equal(endpoints(row).length,5);
+  for(const blocks of orders([row,suffix])) assert.deepEqual(endpoints(...blocks),endpoints(example()));
+});
+
 test('incoming A closes old rubber; B and C measure the new generation, not a change at B',()=>{
   const row = example();
   const {wheelVisits,...plain} = row;
