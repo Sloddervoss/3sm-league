@@ -88,7 +88,7 @@ namespace ThreeSM.EnduranceConnector
             Coordinator = ObservationSendCoordinator.CreateLazy(fence, () => storeProvider(fence),
                 legacy, new OwnedTransport(this, transport), () => CurrentToken(), capabilities, options, limits);
             Pipeline = new MeasurementPipeline(legacy, ids, _samplerOptions, CaptureSummary);
-            _legacy.Bind(ActiveBinding);
+            _legacy.Bind(ActiveBinding, SampleBinding);
             // Constructor-time identity is the first trusted binding; it arms nothing.
             PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
         }
@@ -107,6 +107,13 @@ namespace ThreeSM.EnduranceConnector
         {
             var id = _identity;
             return id.HasAuthorization && _central(id) && _fence.IsCurrent(id.Binding)
+                ? id.BindingKey : null;
+        }
+
+        private string SampleBinding()
+        {
+            var id = _identity;
+            return id.HasAuthorization && _central(id) && _fence.SampleCurrent(id.Binding)
                 ? id.BindingKey : null;
         }
 
@@ -178,7 +185,7 @@ namespace ThreeSM.EnduranceConnector
                                 if (upgraded == null) return Task.FromResult(ObservationPairCommit.Failed("upgrade_refused"));
                                 RevokeIntake();
                                 _identity = upgraded;
-                                _legacy.Bind(ActiveBinding);
+                                _legacy.Bind(ActiveBinding, SampleBinding);
                                 if (!string.Equals(expected.Token, upgraded.Token, StringComparison.Ordinal)
                                     || !_readiness.TryCarryAfterUpgrade(request, upgraded))
                                     PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
@@ -196,6 +203,12 @@ namespace ThreeSM.EnduranceConnector
         private bool Eligible()
         {
             return !_ended && !_transitioning && ActiveBinding() != null
+                && _identity.Binding.IsComplete && _optIn() && ReceiverReady();
+        }
+
+        private bool SampleEligible()
+        {
+            return !_ended && !_transitioning && SampleBinding() != null
                 && _identity.Binding.IsComplete && _optIn() && ReceiverReady();
         }
 
@@ -245,7 +258,7 @@ namespace ThreeSM.EnduranceConnector
             if (sample == null) return;
             lock (_gate)
             {
-                sample.ObservationPairingBinding = Eligible() ? _identity.Binding : null;
+                sample.ObservationPairingBinding = SampleEligible() ? _identity.Binding : null;
                 sample.ObservationLapContext = sameTickContext;
                 // Called inside the factory, before PopulateLineEvidence reads SDK channels.
                 var level = sample.ObservationPairingBinding != null ? WireLevel() : ObservationWireLevel.V1;
@@ -265,7 +278,7 @@ namespace ThreeSM.EnduranceConnector
         private bool CanObserve()
         {
             if (_intakeStopped || _ended || _transitioning) return false;
-            if (ActiveBinding() != null) return true;
+            if (SampleBinding() != null) return true;
             if (_pending != null) RevokeCapture();
             return false;
         }
@@ -278,7 +291,7 @@ namespace ThreeSM.EnduranceConnector
                 var previous = _lineAtFactoryStart;
                 try
                 {
-                    _lineAtFactoryStart = _readiness != null && Eligible() && WireLevel() == ObservationWireLevel.Line;
+                    _lineAtFactoryStart = _readiness != null && SampleEligible() && WireLevel() == ObservationWireLevel.Line;
                     Observe(freshSample()); // same tick construction/binding/offer under one short gate
                 }
                 finally { _lineAtFactoryStart = previous; }
@@ -290,7 +303,7 @@ namespace ThreeSM.EnduranceConnector
             lock (_gate)
             {
                 if (!CanObserve()) return;
-                _samplerOptions.ObservationCaptureEnabled = Eligible();
+                _samplerOptions.ObservationCaptureEnabled = SampleEligible();
                 if (sample != null && sample.LineV1Enabled && (!_samplerOptions.ObservationCaptureEnabled
                     || WireLevel() != ObservationWireLevel.Line)) sample.LineV1Enabled = false;
                 RetryPending();
@@ -514,7 +527,7 @@ namespace ThreeSM.EnduranceConnector
                         if (!_ended)
                         {
                             _identity = previous;
-                            _legacy.Bind(ActiveBinding);
+                            _legacy.Bind(ActiveBinding, SampleBinding);
                             PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
                         }
                         return ObservationPairCommit.Failed("stopped");
@@ -525,7 +538,7 @@ namespace ThreeSM.EnduranceConnector
                 lock (_gate)
                 {
                     _identity = identity;
-                    if (!_ended) _legacy.Bind(ActiveBinding);
+                    if (!_ended) _legacy.Bind(ActiveBinding, SampleBinding);
                     PublishReadinessIdentity(ObservationReadinessReasons.IdentityChanged);
                 }
                 return ObservationPairCommit.CommittedWith(identity.Binding);

@@ -155,7 +155,7 @@ namespace ThreeSM.EnduranceConnector
             if (sample == null) return;
             sample.SegmentId = null; // Only an admitted tick can authorize visit capture.
             if (sample.ObservedAtUtc == default(DateTime)) return;
-            var binding = _outbox.ActiveBinding;
+            var binding = _outbox.SampleBinding;
             if ((_segmentId != null || _interruptedSession != null) && _captureBinding != binding) DiscardSegment();
             if (binding == null) return;
             var previousUtc = _utc;

@@ -607,7 +607,13 @@ namespace ThreeSM.EnduranceConnector
     public sealed class ObservationBindingFence
     {
         private readonly object _gate = new object();
+        private readonly object _publication = new object();
         private ObservationPairingBinding _current;
+
+        internal bool SampleCurrent(ObservationPairingBinding expected)
+        {
+            lock (_publication) { return SameBinding(_current, expected); }
+        }
 
         public ObservationBindingFence(ObservationPairingBinding initial)
         {
@@ -621,7 +627,7 @@ namespace ThreeSM.EnduranceConnector
 
         public void Rebind(ObservationPairingBinding next)
         {
-            lock (_gate) { _current = next; }
+            lock (_gate) { lock (_publication) { _current = next; } }
         }
 
         internal bool TryExecuteIfCurrent(ObservationPairingBinding expected, Action action)

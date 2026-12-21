@@ -248,9 +248,19 @@ namespace ThreeSM.EnduranceConnector
                 + "/" + binding.PairingGeneration.ToString(CultureInfo.InvariantCulture);
         }
 
-        internal void Bind(Func<string> authority)
+        private Func<string> _sampleAuthority;
+        internal void Bind(Func<string> authority, Func<string> sampleAuthority = null)
         {
-            lock (_gate) _authority = authority;
+            lock (_gate)
+            {
+                _authority = authority;
+                _sampleAuthority = authority == null ? null : sampleAuthority;
+            }
+        }
+
+        internal string SampleBinding
+        {
+            get { lock (_gate) { return (_sampleAuthority ?? _authority)?.Invoke(); } }
         }
 
         // ActiveBinding already enters the fence under _gate. Take the same order

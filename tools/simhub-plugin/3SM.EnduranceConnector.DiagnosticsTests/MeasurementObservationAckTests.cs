@@ -6,6 +6,8 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using ThreeSM.EnduranceConnector;
 
 // T13-S2C2a — observation ACK classification and durable per-row application.
@@ -257,9 +259,97 @@ internal static class MeasurementObservationAckTests
         return true;
     }
 
+    private static void SampleDuringFeedback(Action<string, bool, string> check)
+    {
+        var dir = NewDirectory();
+        var faults = new Faults();
+        var box = LegacyFixture.Open(Path.Combine(dir, "legacy.json"));
+        var identity = new ObservationProducerIdentity("synthetic-token", Binding());
+        ObservationLedgerStore ledger = null;
+        Thread writer = null;
+        using var atAuthority = new ManualResetEventSlim();
+        using var http = new System.Net.Http.HttpClient();
+        using var host = new ObservationProducerHost(box, new MeasurementIdFactory(), identity, () => true, () => true,
+            fence => ledger = Store(dir, fence, faults: faults), new HttpObservationSendTransport(http, 16384),
+            () => "{}", null, () => T0.AddMinutes(2), central: _ =>
+            {
+                if (Thread.CurrentThread == writer) atAuthority.Set();
+                return true;
+            });
+        var row = Row(Uid(401));
+        if (!host.Coordinator.TryCapture(Candidate(row), out _) || ledger.EntryCount != 1)
+            throw new InvalidOperationException("feedback fixture not captured");
+        var resolution = ObservationAckResolver.Resolve(
+            Ack(Series(true, 1, "[" + Id(row.SummaryUid, 1) + "]", "[]", "[]", "[]", null)),
+            Batch(Obs(row)), identity.Binding);
+        TelemetrySample Tick(int tick)
+        {
+            var sample = new TelemetrySample { ObservedAtUtc = T0.AddMilliseconds(500 * tick), SdkTick = tick,
+                ObservedSessionId = "sim-uid42-s3", SessionTimeSeconds = tick * 0.5, LapNumber = 1, OnPitRoad = false };
+            host.Observe(() =>
+            {
+                host.BindSample(sample, new ObservationLapContext("car-1", 123, "Test Track", "Grand Prix", 42, 3));
+                return sample;
+            });
+            return sample;
+        }
+        var first = Tick(1); // segment start still uses the full fence
+        var legacy = Row(Uid(402), observation: false);
+        using var inside = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        faults.OnBeforeSwitch = () =>
+        {
+            inside.Set();
+            if (!release.Wait(30000)) throw new TimeoutException("feedback not released");
+        };
+        var ack = Task.Factory.StartNew(() => ledger.ApplyAck(resolution, T0.AddMinutes(3)),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Task<TelemetrySample> sampleTask;
+        Task<bool> write;
+        bool completed, blocked;
+        try
+        {
+            if (!inside.Wait(10000)) throw new TimeoutException("ACK did not reach switch");
+            sampleTask = Task.Factory.StartNew(() => Tick(2), CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            // Watchdog only. Check ordering, not elapsed time. Start the writer second:
+            // it holds the outbox monitor while waiting for the full fence.
+            completed = sampleTask.Wait(10000) && !ack.IsCompleted;
+            write = Task.Factory.StartNew(() =>
+            {
+                writer = Thread.CurrentThread;
+                return box.EnqueueLap(legacy, out _);
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            blocked = atAuthority.Wait(5000) && SpinWait.SpinUntil(() => write.IsCompleted
+                || (writer.ThreadState & ThreadState.WaitSleepJoin) != 0, 5000) && !write.IsCompleted && !ack.IsCompleted;
+        }
+        finally { release.Set(); }
+        if (!Task.WaitAll(new Task[] { ack, sampleTask, write }, 10000)) throw new TimeoutException("feedback settlement");
+        faults.OnBeforeSwitch = null;
+        var second = sampleTask.Result;
+        check("ACK regular sample before release", completed && first.SegmentId != null && second.SegmentId == first.SegmentId
+            && second.ObservationPairingBinding == identity.Binding && host.Pipeline.Status().AcceptedSamples == 2,
+            "completedBeforeRelease=" + completed + " accepted=" + host.Pipeline.Status().AcceptedSamples);
+        check("ACK write waits for release", blocked && write.Result && box.Contains(legacy.SummaryUid)
+            && ack.Result.Stored && ledger.DeliveredTotal == 1 && ledger.EntryCount == 0,
+            "blocked=" + blocked + " written=" + write.Result + " ack=" + ack.Result.Status);
+        var bound = box.ActiveBinding == identity.BindingKey && box.SampleBinding == identity.BindingKey;
+        host.Stop();
+        check("ACK stop detaches both delegates", bound && box.ActiveBinding == null && box.SampleBinding == null,
+            "boundBeforeStop=" + bound);
+        box.Bind(() => "write", () => "sample");
+        var distinct = box.ActiveBinding == "write" && box.SampleBinding == "sample";
+        box.Bind(null, () => "stale");
+        var detached = box.ActiveBinding == null && box.SampleBinding == null;
+        box.Bind(() => "next");
+        check("ACK delegates clear and fall back to current authority", distinct && detached
+            && box.ActiveBinding == "next" && box.SampleBinding == "next", "distinct=" + distinct + " detached=" + detached);
+    }
+
     public static int Run(Action<string, bool, string> check)
     {
         var count = 0;
+        SampleDuringFeedback(Check);
         void Check(string id, bool ok, string evidence)
         {
             check(id, ok, evidence);
