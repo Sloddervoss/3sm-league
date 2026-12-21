@@ -1,6 +1,7 @@
 import { deviceHealthLost, useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
 import { sourceInputFromV3, useSourceIdentity } from "@/features/endurance/pitwall/sourceIdentity";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { WheelReports } from "@/features/personal-pitwall/WheelReports";
 import { LanguageContext } from "@/i18n/languageContextCore";
 import { UpdateNotice } from "@/features/control-room/connectors/ConnectorUpdates";
 import { ingestDenied, updatePaused, useOwnUpdates, type DeviceUpdate } from "@/features/control-room/connectors/updatePolicy";
@@ -737,6 +738,10 @@ export default function PersonalPitwallPage() {
               )}
             </section>
           )}
+          {import.meta.env.VITE_TYRE_WHEEL_REPORTS === "true" && !focusActive && !devicesQuery.error &&
+            selected?.id && selected.status !== "revoked" && (
+              <WheelReports key={JSON.stringify([user.id, selected.id, selected.session_key])} deviceId={selected.id} />
+            )}
         </div>
       </main>
       {!focusActive && <Footer />}
