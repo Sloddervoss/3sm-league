@@ -701,6 +701,14 @@ namespace ThreeSM.EnduranceConnector
             return Volatile.Read(ref _ending) == 0 && AutoUpdateOn() && _idle.CanRestart(_sendClock.ElapsedMilliseconds);
         }
 
+        private bool AutoApplyBlocked(DateTime now)
+        {
+            if (now.Ticks < Interlocked.Read(ref _autoApplyBlockedUntilUtcTicks)) return true;
+            long lastTicks;
+            lock (_settingsGate) lastTicks = Settings.LastAutoUpdateRestartUtcTicks;
+            return lastTicks > 0 && now - new DateTime(lastTicks, DateTimeKind.Utc) < TimeSpan.FromHours(24);
+        }
+
         // Veilig moment: nooit tijdens een game; bij starten pas na het herstart-budget
         // (24 uur), bij idle pas na 30 minuten zonder game. Maximaal één herstart per 24 uur.
         private void TryAutoApplyUpdate(bool gameIsAround, bool launchMoment)
@@ -713,13 +721,7 @@ namespace ThreeSM.EnduranceConnector
                 if (state == null || !string.Equals(state.state, "STAGED", StringComparison.Ordinal)) return;
                 if (Volatile.Read(ref _updateInstallBusy) != 0) return;
 
-                var now = DateTime.UtcNow;
-                if (now.Ticks < Interlocked.Read(ref _autoApplyBlockedUntilUtcTicks)) return;
-                long lastTicks;
-                lock (_settingsGate) lastTicks = Settings.LastAutoUpdateRestartUtcTicks;
-                if (lastTicks > 0 && now - new DateTime(lastTicks, DateTimeKind.Utc) < TimeSpan.FromHours(24)) return;
-
-                if (!CanAutoRestart()) return;
+                if (AutoApplyBlocked(DateTime.UtcNow) || !CanAutoRestart()) return;
 
                 Version remote;
                 if (!TryGetPendingRemoteVersion(out remote)) return;
@@ -732,6 +734,11 @@ namespace ThreeSM.EnduranceConnector
                 if (Interlocked.CompareExchange(ref _updateInstallBusy, 1, 0) != 0) return;
                 try
                 {
+                    // De timer of DataUpdate kan tussen voorcontrole en claim een hele
+                    // poging hebben afgerond. Een weigering verschuift geen van beide grenzen.
+                    var now = DateTime.UtcNow;
+                    if (AutoApplyBlocked(now) || !CanAutoRestart()) return;
+
                     string message;
                     Exception failure;
                     if (LaunchUpdaterAndExit(remote, staged, out message, out failure))
