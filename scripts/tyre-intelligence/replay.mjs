@@ -38,9 +38,11 @@ function features(first, laps) {
 const late = f => f.confirmedAt !== null && f.confirmedAt > f.at;
 
 // Only consume an entire private snapshot. Numeric groups are snapshot-local.
-export function collect(rows) {
+export function collect(rows, {diagnoseCycles = false} = {}) {
+  const tyreCycles = diagnoseCycles === true ? [] : null;
   const groups = new Map(), latest = new Map(), report = {};
-  for (const {kind, group, session, frames, laps} of rows) {
+  for (const row of rows) {
+    const {kind, group, session, frames, laps} = row;
     const validGroup = (Number.isSafeInteger(group) && group > 0) ||
       (typeof group === 'string' && /^[a-f0-9]{64}$/.test(group));
     if (!['race','practice','offline testing'].includes(kind) || !validGroup ||
@@ -53,7 +55,9 @@ export function collect(rows) {
     if (!groups.has(key)) groups.set(key, {stats, samples:[], targets:[]});
     const bucket = groups.get(key);
     const prepared = prepare(frames);
-    const {samples, rejected, anchors, shortAnchorPairs, evidence} = extract(prepared, laps, {includeOpen:true});
+    const {samples, rejected, anchors, shortAnchorPairs, evidence, cycles} = extract(prepared, laps,
+      {includeOpen:true, cycleInput:tyreCycles ? row : null});
+    if (tyreCycles) tyreCycles.push(cycles);
     const spans = stats.shortAnchorPairs ??= {zeroLaps:0, oneLap:0, twoLaps:0};
     for (const name of Object.keys(spans)) spans[name] += shortAnchorPairs[name];
     // Blocks arrive in arbitrary order; even an empty candidate set supersedes
@@ -110,7 +114,7 @@ export function collect(rows) {
       }
     }
   }
-  return {report,groups};
+  return {report,groups,...(tyreCycles ? {tyreCycles} : {})};
 }
 
 export function replay(rows) {

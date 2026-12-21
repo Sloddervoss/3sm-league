@@ -1,3 +1,5 @@
+import {cycleDiagnostics} from './tyrecycle.mjs';
+
 const natural = n => Number.isSafeInteger(n) && n >= 0;
 const percent = n => Number.isFinite(n) && n >= 0 && n <= 100;
 const counter = n => natural(n) && n < 255;
@@ -13,12 +15,13 @@ function validEvidence({evidence:e, capturedAt, at, zones, setsUsed, setsAvailab
     [setsUsed,setsAvailable].every(n => n == null || (natural(n) && n <= 255));
 }
 
-function wheel(f,w) {
+function wheel(f,w,zonesOnly = false) {
   const values = f.zones[w];
   const times = f.evidence.zoneMs.slice(w*3,w*3+3);
   const count = f.sets?.[w], changed = f.evidence.counterMs[w];
   if (!Array.isArray(values) || values.length !== 3 || !Array.from(values).every(percent) ||
-      !times.every(Boolean) || !changed || !Array.isArray(f.sets) || !counter(count)) return null;
+      !times.every(Boolean)) return null;
+  if (!zonesOnly && (!changed || !Array.isArray(f.sets) || !counter(count))) return null;
   const remaining = Math.min(...values);
   if (f.wear != null && (!Array.isArray(f.wear) || f.wear[w] !== remaining)) return null;
   return {values:[...values],times,count,changed,remaining};
@@ -26,12 +29,17 @@ function wheel(f,w) {
 
 // Track the value at the last material change, not successive rounded snapshots.
 // A different corner or a temperature refresh cannot advance these clocks.
+const fresh = (prev,f,time) => time > prev.at && f.at-time <= 5000;
+
 function transition(prev,f,old,next) {
   if (!old || !next) return 'missing_data';
   const step = next.count !== old.count;
-  const fresh = time => time > prev.at && f.at-time <= 5000;
-  if (step ? next.count !== old.count+1 || !old.count || next.changed <= old.changed || !fresh(next.changed)
+  if (step ? next.count !== old.count+1 || !old.count || next.changed <= old.changed || !fresh(prev,f,next.changed)
     : next.changed !== old.changed) return 'counter_conflict';
+  return zoneTransition(prev,f,old,next,step,false);
+}
+
+function zoneTransition(prev,f,old,next,step,incoming) {
   let time = null;
   for (let k=0;k<3;k++) {
     const delta = next.values[k]-old.values[k];
@@ -43,15 +51,18 @@ function transition(prev,f,old,next) {
       next.values[k] = old.values[k];
       continue;
     }
-    if (clock < old.times[k] || !fresh(clock) || Math.abs(delta)<=0.050000001 ||
+    if (clock < old.times[k] || !fresh(prev,f,clock) || Math.abs(delta)<=0.050000001 ||
         clock > f.measured || f.measured <= prev.at || f.at-f.measured > 5000) return 'stale_wear';
-    if (delta > 0) return {error:'wear_increase',riseAt:clock};
+    if (!incoming && delta > 0) return {error:'wear_increase',riseAt:clock};
     if (time !== null && time !== clock) return 'stale_wear';
     time = clock;
   }
   next.remaining = Math.min(...next.values);
+  // Across mounts even a rise can be a fresh observation. Require all
+  // three clocks together; never relax the regular extractor's checks.
   if (time !== null) {
     if (prev.lap !== f.lap && time < (f.capturedAt ?? f.at)-25) return 'stale_wear';
+    if (incoming) return next.times.every(t=>t===time) ? {step,time,rise:true} : 'stale_wear';
     // A real drop above the frozen minimum advances only its own zone.
     if (next.remaining === old.remaining && next.values.every((v,i)=>v>next.remaining || next.times[i]!==time)) {
       return {step,nonMinimum:true};
@@ -68,7 +79,7 @@ function mean(rows, key) {
 }
 
 /** One pre-scoped session, in receipt order. Rejections count wheel events. */
-export function extract(frames, laps, {includeOpen = false, diagnose = false} = {}) {
+export function extract(frames, laps, {includeOpen = false, diagnose = false, cycleInput = null} = {}) {
   const samples = [], rejected = {}, endLabels = [], candidates = [];
   const evidence = Array.from({length:4},()=>({candidates:0,before:0,same:0,after:0,endLabels:0}));
   const shortAnchorPairs = {zeroLaps:0, oneLap:0, twoLaps:0};
@@ -76,6 +87,7 @@ export function extract(frames, laps, {includeOpen = false, diagnose = false} = 
   for (const row of laps) {
     if (natural(row?.lap)) byLap.set(row.lap, byLap.has(row.lap) ? null : row);
   }
+  const cycle = includeOpen === true && cycleInput ? cycleDiagnostics(cycleInput,frames,byLap) : null;
   const anchors = Array(4).fill(null), frozen = Array(4).fill(null);
   const blocked = Array(4).fill(false);
   function reject(w, reason) {
@@ -176,6 +188,7 @@ export function extract(frames, laps, {includeOpen = false, diagnose = false} = 
       prev = visits = undefined;
       blocked.fill(false);
     }
+    if (!prev || f.seq !== prev.seq+1) cycle?.reset(f);
     const entry = f.pit && prev?.pit === false;
     const totalChanged = prev && ['setsUsed','setsAvailable'].some(k=>prev[k] !== f[k]);
     if (entry) {
@@ -194,6 +207,22 @@ export function extract(frames, laps, {includeOpen = false, diagnose = false} = 
       if (f.pit || prev.pit) {
         const visit = visits?.[w];
         if (!visit) { if (!f.pit) reject(w,'missing_entry'); continue; }
+        if (cycle) {
+          // A counter rejection precedes zone validation. Recover only the
+          // identity for collective contradictions, never the local reading.
+          // Recheck on a private copy: zoneTransition freezes unchanged values.
+          let incoming = event, snapshot = next;
+          if (error === 'wear_increase' || error === 'counter_conflict' || error === 'missing_data') {
+            const prior = old ?? wheel(prev,w,true);
+            snapshot = wheel(f,w,true);
+            if (prior && snapshot) {
+              const zones = zoneTransition(prev,f,prior,snapshot,prior.count!==snapshot.count,true);
+              if (error === 'wear_increase') incoming = zones;
+              else if (zones.time) incoming = {error,time:zones.time};
+            }
+          }
+          cycle.update(visit,w,f,entry,incoming,snapshot,totalChanged,ordinal);
+        }
         if (visitDiagnostics && !entry && (refresh || event.riseAt)) {
           const at = refresh?.at ?? event.riseAt;
           visit.changes.push({direction:refresh ? 'minimum_down' : 'zone_up',offsetMs:at-entryAt});
@@ -214,7 +243,11 @@ export function extract(frames, laps, {includeOpen = false, diagnose = false} = 
         }
         visit.refuel ||= f.fuel > prev.fuel;
         if (!f.pit) close(w,visit,f);
-      } else if (error) reject(w,error);
+        continue;
+      }
+      if (error || event.step || event.nonMinimum || totalChanged || f.fuel > prev.fuel) cycle?.breakWheel(w);
+      else if (refresh) cycle?.roadRefresh(w);
+      if (error) reject(w,error);
       else if (event.step || totalChanged) reject(w,'counter_conflict');
       else if (event.nonMinimum) reject(w,'split_refresh');
       else if (f.fuel > prev.fuel) reject(w,'fuel_increase');
@@ -229,6 +262,7 @@ export function extract(frames, laps, {includeOpen = false, diagnose = false} = 
   if (prev?.pit) for (let w = 0; w < 4; w++) reject(w, 'missing_exit');
   finishDiagnostics('open');
   if (includeOpen) return { samples, rejected, anchors, shortAnchorPairs, evidence, endLabels, candidates,
+    ...(cycle ? {cycles:cycle.rows} : {}),
     ...(visitDiagnostics ? {visitDiagnostics} : {}) };
   return { samples, rejected };
 }
