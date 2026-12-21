@@ -48,7 +48,11 @@ persoonlijke bron-/voorspeltermijn. Geen gegevens van verlopen of ingetrokken ap
   Ontbreken is nooit nul verbruik. Niet-zichtbare onderbrekingen tussen monsters zijn niet
   achteraf te bewijzen; deze controle meet geen volledigheid vóór ontvangst.
 - Alleen Race-line: `inputs_unavailable`, `no_fit` en andere `refused` zijn geen voorspelling.
-  `none` is geen aantoonbare beslissing. Alleen bevestigd `issued` met actuele invoer telt:
+  `none` is geen aantoonbare beslissing. Een actuele ronde zonder tankankers mag wel een
+  temporeferentie zijn voor een latere beslissing. Ze telt zelf niet als brandstoffeit,
+  uitgifte-, tussen- of doelronde. Vervalt die referentie, dan vervallen ook de beslissingen
+  die ernaar verwijzen, niet de afzonderlijke brandstofmetingen van die rondes.
+  Alleen bevestigd `issued` met actuele invoer telt:
   `issued_paired` bij passende latere `attempt` op N+2 met tussenronde, `line_timely`,
   geldige bronverwijzingen en overeenkomende voorspelling, referentie en verbruik; anders
   `issued_unpaired`. Geteld op de uitgifteronde. `not_line`: v2-baselines en voorbeelden

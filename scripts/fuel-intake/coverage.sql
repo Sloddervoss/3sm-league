@@ -48,17 +48,21 @@ WITH settings AS (
           AND x.observation#>'{context,sessionNumber}'=l.observation#>'{context,sessionNumber}')))))
 ), eligible AS MATERIALIZED (
   SELECT c.* FROM receipts r JOIN pitwall_learning.line_current c ON c.revision=r.id
-), facts AS MATERIALIZED (
-  -- Revalidate even prior to the next worker maintenance pass.
-  SELECT s AS row_data, s.revision, s.context_key, s.session_key, s.lap, s.pins,
+), current_pins AS MATERIALIZED (
+  -- line_store also pins pace revisions without fuel. Revalidate every pin
+  -- before maintenance, but never use a pace-only row as a fuel fact.
+  SELECT c.base ?& ARRAY['startMl','endMl'] AS has_fuel,
+         s AS row_data, s.revision, s.context_key, s.session_key, s.lap, s.pins,
          s.frozen, s.attempt, s.score_pins, s.confirmed_at, s.sealed_at, s.fact
   FROM eligible c
   JOIN pitwall_learning.line_shadow s ON s.revision=c.revision AND s.context_key=c.context_key
     AND s.session_key=c.session_key AND s.owner_id=c.owner_id AND s.device=c.device AND s.lap=c.lap
   WHERE (s.sealed_at IS NULL OR s.sealed_at<=statement_timestamp())
-    AND s.fact @> c.base AND c.base ?& ARRAY['startMl','endMl']
+    AND s.fact @> c.base
+), facts AS MATERIALIZED (
+  SELECT * FROM current_pins WHERE has_fuel
 ), active AS (
-  SELECT context_key,array_agg(revision) AS revisions FROM facts GROUP BY context_key
+  SELECT context_key,array_agg(revision) AS revisions FROM current_pins GROUP BY context_key
 ), decisions AS (
   SELECT h.revision,
     CASE WHEN h.pins <@ a.revisions
