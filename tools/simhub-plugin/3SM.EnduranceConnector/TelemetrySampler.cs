@@ -87,6 +87,84 @@ namespace ThreeSM.EnduranceConnector
         private readonly List<LapAggregate> _completed = new List<LapAggregate>();
 
         private LapAccumulator _current;
+        // The first callback of the next lap can precede its first accepted sample.
+        // Keep only scalar evidence, never a mutable sample or an extra integration point.
+        private FuelSafety _fuel, _pendingFuel;
+
+        private sealed class FuelSafety
+        {
+            private readonly int? _lap;
+            private readonly string _session, _segment;
+            private string _driver, _name;
+            private double? _level, _sdkLevel;
+            private bool _tow, _swap, _rise, _driverUncertain;
+
+            internal FuelSafety(TelemetrySample s, FuelSafety previous)
+            {
+                _lap = s.LapNumber;
+                _session = s.ObservedSessionId;
+                _segment = s.SegmentId;
+                // A rise on the crossing callback belongs to the incoming lap.
+                _level = previous?._level;
+                _sdkLevel = previous?._sdkLevel;
+            }
+
+            internal bool Matches(TelemetrySample s) => _lap == s.LapNumber
+                && _session == s.ObservedSessionId && _segment == s.SegmentId;
+
+            internal void Observe(TelemetrySample s)
+            {
+                _tow |= s.ResetOrTow == true;
+                if (!string.IsNullOrWhiteSpace(s.CurrentDriverName))
+                {
+                    if (_name == null) _name = s.CurrentDriverName;
+                    else _driverUncertain |= _name != s.CurrentDriverName;
+                }
+                if (s.CurrentDriverId != _driver && ObservationRules.IsText(s.CurrentDriverId, 128))
+                {
+                    if (string.IsNullOrWhiteSpace(s.CurrentDriverId) ||
+                        string.Equals(s.CurrentDriverId.Trim(), "unknown", StringComparison.OrdinalIgnoreCase))
+                        _driverUncertain = true;
+                    else if (_driver == null) _driver = s.CurrentDriverId;
+                    else _swap = true;
+                }
+                var level = CaptureValueRules.FuelLitres(s.FuelLitres);
+                var sdkLevel = s.Line?.Fuel;
+                _rise |= level > _level || sdkLevel > _sdkLevel;
+                _level = level ?? _level;
+                _sdkLevel = sdkLevel ?? _sdkLevel;
+            }
+
+            internal MeasurementFuelQualityDto Restrict(MeasurementFuelQualityDto q)
+            {
+                var driverBreak = _swap || _driverUncertain;
+                if (q == null || !(_tow || driverBreak || _rise)) return q;
+                // Only accepted steps can establish a refuel fact. A raw spike
+                // merely invalidates negative evidence; never infer added litres.
+                bool? changed = _swap ? true : q.DriverChanged;
+                if (_driverUncertain && changed == false) changed = null;
+                return new MeasurementFuelQualityDto(q.PitRoad,
+                    (_rise || driverBreak) && q.Refuel == false ? null : q.Refuel,
+                    _tow ? true : q.ResetOrTow, driverBreak ? null : q.DriverId, changed);
+            }
+        }
+
+        private void ObserveFuel(TelemetrySample s)
+        {
+            var sameSession = _current != null && !SessionChanged(s) && !SessionTimeWentBackwards(s);
+            if (sameSession && (!s.LapNumber.HasValue || s.LapNumber == _currentLapNumber))
+            {
+                _fuel?.Observe(s);
+                return;
+            }
+            if (_pendingFuel == null || !_pendingFuel.Matches(s))
+            {
+                var adjacent = sameSession && s.LapNumber == _currentLapNumber + 1;
+                _pendingFuel = new FuelSafety(s, adjacent ? _fuel : null);
+            }
+            _pendingFuel.Observe(s);
+        }
+
         private readonly LineMeasurement _line = new LineMeasurement();
         internal void InterruptLine() { _line.Reset(); }
         private int? _currentLapNumber;
@@ -124,6 +202,7 @@ namespace ThreeSM.EnduranceConnector
             if (_options.ObservationCaptureEnabled) _line.Observe(sample);
             else InterruptLine();
             if (sample == null) return Reject("sample_null");
+            if (_options.ObservationCaptureEnabled) ObserveFuel(sample);
 
             // De identiteitsfence hoort bij elke tick, ook bij een duplicate of
             // een rate-limited tick. Zo kan een pairingwissel niet verdwijnen
@@ -217,6 +296,7 @@ namespace ThreeSM.EnduranceConnector
         public IList<LapAggregate> Close(string reason)
         {
             InterruptLine();
+            _pendingFuel = null;
             if (_current == null) return new LapAggregate[0];
             var code = string.IsNullOrEmpty(reason) ? "lap_closed" : reason;
             CloseCurrent(_lastAcceptedUtc ?? _current.StartedAtUtc, new[] { code });
@@ -227,6 +307,7 @@ namespace ThreeSM.EnduranceConnector
         public void Reset()
         {
             InterruptLine();
+            _fuel = _pendingFuel = null;
             _current = null;
             _currentLapNumber = null;
             _segmentId = null;
@@ -284,6 +365,8 @@ namespace ThreeSM.EnduranceConnector
 
         private void StartLap(TelemetrySample sample)
         {
+            _fuel = _pendingFuel;
+            _pendingFuel = null;
             _currentLapNumber = sample.LapNumber ?? 0;
             // De sessiestring wordt hier bevroren; null blijft null en wordt
             // later nooit uit een volgende sessie aangevuld.
@@ -303,10 +386,16 @@ namespace ThreeSM.EnduranceConnector
             {
                 var row = _current.Close(endedAtUtc, reasons);
                 var line = _line.Take(row.LapNumber);
-                if (line != null && reasons == null && row.ObservationResult != null && row.ObservationResult.HasObservation)
-                    row.ObservationResult = row.ObservationResult.WithLine(row, line);
+                if (row.ObservationResult != null && row.ObservationResult.HasObservation)
+                {
+                    var quality = row.ObservationResult.Observation.FuelQuality;
+                    var restricted = _fuel == null ? quality : _fuel.Restrict(quality);
+                    row.ObservationResult = row.ObservationResult.WithLine(row,
+                        reasons == null && restricted == quality ? line : null, restricted);
+                }
                 _completed.Add(row);
             }
+            _fuel = null;
             _current = null;
         }
 

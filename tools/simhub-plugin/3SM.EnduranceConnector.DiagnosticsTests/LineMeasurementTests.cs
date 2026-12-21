@@ -81,7 +81,7 @@ internal static class LineMeasurementTests
     }
 
     private const string Ice = "DriverInfo:\n DriverCarIdx: 0\n DriverCarIsElectric: 0\n Drivers:\n";
-    private static List<LapAggregate> Ride(string scenario, string type = "Race")
+    private static List<LapAggregate> Ride(string scenario, string type = "Race", int pulseMs = 12527, bool lineEnabled = true)
     {
         var rows = new List<LapAggregate>();
         var box = LegacyFixture.Open(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "outbox.json"));
@@ -90,7 +90,7 @@ internal static class LineMeasurementTests
         var start = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
         for (int ms = 9507; ms <= 40200; ms += ms < 20000 ? 20 : ms < 30000 ? 73 : 111)
         {
-            bool pulse = ms == 12527; // between two accepted legacy ticks
+            bool pulse = ms == pulseMs; // between two accepted legacy ticks
             if (scenario == "gap" && ms > 12500 && ms < 12900) continue;
             var mode = pulse || scenario == "dry" ? scenario : "";
             if (scenario == "far" || scenario == "blink" && !pulse) mode = "far";
@@ -106,14 +106,16 @@ internal static class LineMeasurementTests
             var s = new TelemetrySample {
                 ObservedAtUtc = start.AddMilliseconds(ms), SdkTick = sdk.TickCount, SessionTimeSeconds = (scenario == "lag20" ? ms - 20 : ms) / 1000d,
                 LapNumber = lap, CurrentDriverId = mode == "swap" || scenario == "stop" && ms >= 20200 ? "B" : "A",
-                CurrentDriverName = "Driver", ObservationSchemaVersion = scenario == "v1" ? 1 : 2,
-                ObservationPairingBinding = Binding, LineV1Enabled = scenario != "off" && mode != "revoked",
+                CurrentDriverName = mode == "name-change" ? "Other" : "Driver", ObservationSchemaVersion = scenario == "v1" ? 1 : 2,
+                ObservationPairingBinding = Binding, LineV1Enabled = lineEnabled && scenario != "off" && mode != "revoked",
                 ObservationLapContext = new ObservationLapContext("car", 4, "Track", "GP", scenario == "sdk-uid" ? (int?)null : 42, 3),
                 ObservedSessionId = mode == "identity" ? null : "sim-sub11-s3", OnPitRoad = mode == "pit", InPitStall = false,
                 FuelLitres = mode == "dry" ? (double?)null : 60 - ms * .0003 + (scenario == "stop" && ms >= 20200 ? 10 : 0),
                 AirTempC = 20, TrackTempC = 30, LatAccelG = 1, LongAccelG = 0
             };
+            if (mode == "aggregate-fill" || scenario == "sustained" && ms >= pulseMs) s.FuelLitres += 10;
             IrSdkImage.PopulateResetEvidence(s, sdk);
+            if (mode == "duplicate-tow") { s.SdkTick -= (ms - 9507) % 60; s.ResetOrTow = true; }
             var session = new Session {
                 DriverInfo = new { DriverCarIdx = mode == "index" ? 1 : 0 },
                 Raw = mode == "electric" ? Ice.Replace("Electric: 0", "Electric: 1") : mode == "no-ev" ? null :
@@ -144,6 +146,32 @@ internal static class LineMeasurementTests
         void Test(bool ok, string detail) => check("LINE" + (++n), ok, detail);
         MeasurementLineV1Dto Line(LapAggregate r) => r.ObservationResult?.Observation?.LineV1;
         MeasurementLineV1Dto Second(string mode) => Ride(mode).Where(x => x.LapNumber == 2).Select(Line).SingleOrDefault();
+        bool Clean(LapAggregate row) => row.ObservationResult.Observation.FuelQuality is
+            { ResetOrTow: false, DriverChanged: false, DriverId: "A", Refuel: false, PitRoad: false };
+        var control = Ride("");
+        Test(control.All(Clean) && Line(control[1]) != null, "clean v2 with line");
+        var off = Ride("off");
+        Test(off.All(r => Clean(r) && Line(r) == null), "clean v2 without line");
+        var uncertain = Ride("name-change")[1].ObservationResult.Observation.FuelQuality;
+        Test(uncertain.DriverChanged == null && uncertain.DriverId == null, "name alone contradicts but cannot prove a swap");
+        var accepted = Ride("sustained")[1].ObservationResult.Observation;
+        Test(accepted.FuelQuality.Refuel == true && accepted.Refuel.PositiveSteps == 1, "accepted positive step retained");
+        foreach (var mode in new[] { "tow", "swap", "fill", "aggregate-fill", "duplicate-tow" })
+        foreach (int at in new[] { 10007, 12527, 19987 })
+        {
+            var rows = Ride(mode, pulseMs: at, lineEnabled: mode != "aggregate-fill");
+            var affected = rows.Single(r => r.LapNumber == 2);
+            var obs = affected.ObservationResult.Observation;
+            var q = obs.FuelQuality;
+            Test(mode == "swap" ? q.DriverChanged == true && q.DriverId == null && q.Refuel == null :
+                mode.EndsWith("fill") ? q.Refuel == null && obs.Refuel == null : q.ResetOrTow == true,
+                $"fuel hold {mode} at {at}");
+            Test(rows.Where(r => r.LapNumber != 2).All(Clean) && rows.Count == control.Count &&
+                rows.Zip(control).All(pair => pair.First.LapNumber == pair.Second.LapNumber &&
+                    pair.First.ObservationResult.Observation.Interval.Samples == pair.Second.ObservationResult.Observation.Interval.Samples &&
+                    pair.First.FuelStartLitres == pair.Second.FuelStartLitres && pair.First.FuelEndLitres == pair.Second.FuelEndLitres &&
+                    pair.First.TrackTempCMean == pair.Second.TrackTempCMean), $"only lap 2, same sampling {mode} at {at}");
+        }
         var telemetry = new MutableTelemetry();
         var snapshot = new { RawData = new { Telemetry = telemetry,
             SessionData = new { DriverInfo = new { DriverCarIdx = 0, DriverCarIsElectric = false } } } };

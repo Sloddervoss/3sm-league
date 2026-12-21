@@ -183,11 +183,13 @@ namespace ThreeSM.EnduranceConnector
         public string Detail { get { return _detail; } }
         public IReadOnlyList<string> OmittedGroups { get { return _omittedGroups; } }
 
-        internal ObservationCaptureResult WithLine(LapAggregate row, MeasurementLineV1Dto line)
+        internal ObservationCaptureResult WithLine(LapAggregate row, MeasurementLineV1Dto line,
+            MeasurementFuelQualityDto restrictedQuality = null)
         {
             var o = Observation;
-            if (o == null || (line == null && o.LineV1 == null)) return this;
-            var q = o.FuelQuality;
+            if (o == null) return this;
+            var q = restrictedQuality ?? o.FuelQuality;
+            if (line == null && o.LineV1 == null && q == o.FuelQuality) return this;
             if (line != null && (o.Version != 2 || o.Context == null || !o.Context.SessionUniqueId.HasValue
                 || !o.Context.SessionNumber.HasValue || q == null || q.DriverChanged != false
                 || q.PitRoad != false || q.ResetOrTow != false || q.Refuel == true
