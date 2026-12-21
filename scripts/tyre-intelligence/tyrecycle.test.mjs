@@ -161,6 +161,80 @@ test('missing exit, duplicate sequence, unordered receipt and restart fail close
   }
 });
 
+for (const [name,started,ended] of [
+  ['before B exit',361500,362500], ['after C entry',480010,480990],
+  ['overlaps exit',362999,479900], ['overlaps entry',420000,480001],
+]) test(`inner lap contradicts frame clock: ${name}`,()=>{
+  const row=example();
+  Object.assign(row.laps[1],{started,ended});
+  const [,b,c]=diagnose(row);
+  assert.ok(b.outgoing);
+  assert.deepEqual([c.reason,c.interval,c.estimate],['lap_coverage',null,null]);
+});
+
+for (const seq of [6,7]) test(`visit crosses into or out of inner lap at frame ${seq}`,()=>{
+  const row=example();
+  row.frames[seq].lap=7; // completed; the current lap is 8
+  if (seq===6) row.laps[1].started=362500;
+  else row.laps[1].ended=480500;
+  assert.equal(diagnose(row)[2].interval.rate,1.5);
+  if (seq===6) row.laps[1].started=363001;
+  else row.laps[1].ended=479999;
+  assert.equal(diagnose(row)[2].reason,'lap_coverage');
+});
+
+for (const identity of ['incoming','measuredAt','exit','all']) test(`conflicting entry shares ${identity} on one wheel`,()=>{
+  const row=example();
+  const revision={...row.wheelVisits[4],entry:3,action:'replaced',knownAt:555000};
+  if (identity==='incoming') Object.assign(revision,{exit:60,measuredAt:361001});
+  if (identity==='measuredAt') Object.assign(revision,{exit:60,incoming:50});
+  if (identity==='exit') Object.assign(revision,{incoming:50,measuredAt:361001});
+  assert.equal(diagnose(row)[2].interval.rate,1.5);
+  row.wheelVisits.push(revision);
+  for (const versions of [row.wheelVisits,[...row.wheelVisits].reverse()]) {
+    const [a,b,c]=diagnose({...row,wheelVisits:versions});
+    assert.ok(a.outgoing);
+    assert.deepEqual([b.outgoing,c.interval,c.estimate],[null,null,null]);
+    assert.equal(diagnose(row,1)[2].interval.rate,1.5);
+  }
+});
+
+test('sharing only the previous exit does not identify a revision',()=>{
+  const row=example();
+  row.wheelVisits.push({...row.wheelVisits[4],entry:40,incoming:50,exit:60,measuredAt:361001});
+  assert.equal(diagnose(row)[2].interval.rate,1.5);
+});
+
+test('a counter conflict on one wheel does not resolve four declarations of retention',()=>{
+  const row=example();
+  row.frames[4].confirmation={answer:'tyres',time:363110};
+  row.wheelVisits[7].knownAt=555000;
+  for (const f of row.frames.slice(6)) f.sets[3]++;
+  evidence(row.frames);
+  const [,b,c]=diagnose(row);
+  assert.deepEqual([b.outgoing,b.availableAt,c.interval],[null,555000,null]);
+});
+
+test('executed global tyres contradicts four retained departures, not their incoming readings',()=>{
+  const row=example();
+  row.frames[4].confirmation={answer:'both',time:510000};
+  for (let w=0;w<4;w++) {
+    const [,b,c]=diagnose(row,w);
+    assert.equal(b.estimate.rate,1.5);
+    assert.equal(b.availableAt,510000);
+    assert.deepEqual([b.outgoing,c.interval,c.estimate],[null,null,null]);
+  }
+});
+
+test('global tyres allows proven partial service; request alone does not contradict retention',()=>{
+  const row=example(true);
+  row.frames[1].confirmation={answer:'tyres',time:243100};
+  row.frames[4].intent='tyres';
+  assert.equal(diagnose(row)[1].estimate.rate,1.5);
+  for (let w=1;w<4;w++) assert.equal(diagnose(row,w)[1].interval.rate,1);
+  assert.equal(diagnose(row)[2].interval.rate,1.5);
+});
+
 test('same wheel increase at B with retained A is not a new set',()=>{
   const row=example();
   Object.assign(row.wheelVisits[0],{action:'retained',brandNew:false});

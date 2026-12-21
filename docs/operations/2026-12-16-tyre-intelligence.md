@@ -31,6 +31,12 @@ Optioneel `row.wheelVisits`: lijst onafhankelijke verklaringen van **uitgevoerde
 - Eerst `incoming` met werkelijk gemeten zones en minimum op `generation`, ook zonder gemeten start. Daarna `action` (`retained`, `replaced`, `unknown`), `brandNew` expliciete boolean, alleen waar bij bevestigde gloednieuwe vervanging. `outgoing:null` verbreekt het spoor. Ontbrekend, dubbel, tegenstrijdig of onderbroken bewijs nooit overbruggen. Een tellerstap of gewijzigde totaalteller bij behoud blokkeert de uitgaande koppeling; een globaal `none`/`fuel` conflicteert met vervanging. Een nieuwe montage krijgt geen gemeten beginwaarde.
 - `interval` vergelijkt opeenvolgende bewezen bezoekminima op dezelfde band (procentpunt per ronde); ook korte afstanden blijven diagnostisch. Binnenronden moeten uniek, schoon en tijdig afgebakend zijn. `estimate` rekent apart vanaf theoretische 100 bij bewezen gloednieuwe montage, met de uitritronde als afstandsreferentie. A na vier ronden 94, vier nieuw; B twee later 97, behouden; C twee later 94: A→B geen gemeten paar, B→C gemeten 1,5 pp/ronde; theoretisch vanaf A eveneens 1,5. Geen wijziging van de reguliere leergrenzen.
 
+Bij de diagnose gelden ook deze controles:
+
+- Binnen dezelfde scope, epoch en wiel zijn `incoming`, `measuredAt` en `exit` elk uniek. Hergebruik met een andere `entry` blokkeert de koppeling, ongeacht volgorde. Alleen gedeelde `from` is geen bezoekidentiteit.
+- Toets binnenronden aan de frametijden én de actuele ronde van elk tussenliggend frame (`started ≤ tijd < ended` voor dezelfde ronde). Inrit en uitrit hoeven niet in dezelfde ronde te vallen.
+- Een bevestigde globale bandenwissel (`tyres` of `both`) en vier verklaringen van behoud spreken elkaar tegen. Blokkeer dan de uitgaande koppelingen, niet de bewezen inkomende metingen. De tegenspraak is pas bekend na de laatste verklaring en bevestiging. Een bewezen deelwissel blijft mogelijk.
+
 ## Poorten
 
 - PASS lokaal op `d6c2eace`: 64 Node-tests, inclusief de grens tussen meettijd en ontvangst bij late stopbevestiging. 9 Deno-tests op `950eb824`, Supabase-bestanden bytegelijk. Geen bewijs voor nauwkeurigheid.
