@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -8,6 +9,58 @@ using System.Threading.Tasks;
 
 namespace ThreeSM.EnduranceConnector
 {
+    // ResponseHeadersRead stops HttpClient.Timeout at the headers. Give the entire
+    // body one deadline, including opening the stream and waiting for EOF. On
+    // net48 neither operation can be trusted to cooperate with cancellation.
+    internal static class BoundedResponse
+    {
+        internal static async Task<byte[]> ReadAsync(HttpContent content, int maximum,
+            TimeSpan timeout, CancellationToken shutdown)
+        {
+            shutdown.ThrowIfCancellationRequested();
+            if (content == null) return new byte[0];
+            var length = content.Headers.ContentLength;
+            if (length > maximum) throw new HttpRequestException("response is te groot");
+            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(shutdown))
+            {
+                var token = deadline.Token;
+                var expired = Task.Delay(Timeout.Infinite, token);
+                deadline.CancelAfter(timeout);
+                // A late read owns only private bytes, never the staging file or ACK state.
+                var read = Task.Run(() => ReadCoreAsync(content, maximum, token), token);
+                if (await Task.WhenAny(read, expired).ConfigureAwait(false) != read || token.IsCancellationRequested)
+                {
+                    _ = read.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                    shutdown.ThrowIfCancellationRequested();
+                    throw new TimeoutException("Time-out bij lezen van HTTP-antwoord");
+                }
+                var bytes = await read.ConfigureAwait(false);
+                if (length.HasValue && bytes.Length != length.Value) throw new HttpRequestException("response is onvolledig");
+                return bytes;
+            }
+        }
+
+        private static async Task<byte[]> ReadCoreAsync(HttpContent content, int maximum, CancellationToken token)
+        {
+            using (var stream = await content.ReadAsStreamAsync().ConfigureAwait(false))
+            using (var output = new MemoryStream())
+            {
+                var buffer = new byte[Math.Min(maximum, 81920)];
+                while (true)
+                {
+                    token.ThrowIfCancellationRequested();
+                    int remaining = maximum - (int)output.Length;
+                    int n = await stream.ReadAsync(buffer, 0, Math.Min(buffer.Length, remaining + 1), token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                    if (n == 0) return output.ToArray();
+                    if (n > remaining) throw new HttpRequestException("response is te groot");
+                    output.Write(buffer, 0, n);
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// De grenzen van één frame. Ze komen uit het contract (sectie 8) en worden hier
     /// toegepast vóór verzending: 20 gebeurtenissen, 3 rondes, 16.384 bytes voor de
@@ -69,7 +122,16 @@ namespace ThreeSM.EnduranceConnector
         public const int MaxEventsPerFrame = 20;
         public const int MaxLapsPerFrame = 3;
         public const int MaxMeasurementBatchBytes = 16384;
-        public const int MaxFrameBodyBytes = 24576;
+        public const int MaxFrameBodyBytes = 23999;
+
+        internal static int RowBudget(string capabilities, int coreBytes, MeasurementLimits limits)
+        {
+            var wrapper = MeasurementJson.Bytes(MeasurementJson.Batch(null, null));
+            var body = Math.Min(limits.MaxFrameBodyBytes, MaxFrameBodyBytes);
+            var batch = Math.Min(limits.MaxMeasurementBatchBytes, MaxMeasurementBatchBytes);
+            // Replace the wrapper braces by a separator and reserve one byte of margin.
+            return Math.Min(batch - wrapper, body - coreBytes - MeasurementJson.Bytes(BuildHead(capabilities)) - 1 - wrapper);
+        }
 
         public static MeasurementBatchPlan Plan(OutboxBatch due, string coreCapabilitiesJson, int coreBodyBytes,
             MeasurementLimits limits)
@@ -77,17 +139,15 @@ namespace ThreeSM.EnduranceConnector
             if (limits == null) limits = MeasurementLimits.Default();
             var plan = new MeasurementBatchPlan();
             if (due == null) return plan;
-
-            var maxBody = Math.Min(limits.MaxFrameBodyBytes, MaxFrameBodyBytes);
-            var maxBatch = Math.Min(limits.MaxMeasurementBatchBytes, MaxMeasurementBatchBytes);
+            var budget = RowBudget(coreCapabilitiesJson, coreBodyBytes, limits);
+            IList<ObservationLedgerEntry> none = null;
+            if (due.Schedule != null && !due.Selected) due = due.Schedule.Select(due, ref none, budget, 0);
+            plan.Batch.Schedule = due.Schedule;
 
             // De vaste leden (schemaRevision + capabilities) kosten altijd ruimte, ook
             // zonder metingen. Ze horen bij het frame, niet bij de batch.
             var head = BuildHead(coreCapabilitiesJson);
-            // Vaste leden met lege reeksen: die ruimte is altijd bezet, ook zonder rijen.
-            var fixedMembers = head + ",\"measurementEvents\":[],\"lapSummaries\":[]";
-            var available = maxBody - coreBodyBytes - fixedMembers.Length - 2; // 2: komma en marge
-            if (available <= 2)
+            if (budget <= 2)
             {
                 plan.Reason = "frame_budget_exhausted";
                 plan.DeferredEvents = due.Events.Count;
@@ -99,12 +159,14 @@ namespace ThreeSM.EnduranceConnector
 
             var events = new List<string>();
             var laps = new List<string>();
-            var budget = Math.Min(available, maxBatch);
             var used = 0;
             var added = 0;
 
-            AddSeries(due.Laps, limits.MaxLapsPerFrame, laps, ref used, ref added, budget, true);
-            AddSeries(due.Events, limits.MaxEventsPerFrame, events, ref used, ref added, budget, false);
+            var eventsFirst = due.Schedule?.Turn == 1;
+            var eventLimit = Math.Min(MaxEventsPerFrame, limits.MaxEventsPerFrame);
+            if (eventsFirst) AddSeries(due.Events, eventLimit, events, ref used, ref added, budget, plan.Batch.Events);
+            AddSeries(due.Laps, Math.Min(MaxLapsPerFrame, limits.MaxLapsPerFrame), laps, ref used, ref added, budget, plan.Batch.Laps);
+            if (!eventsFirst) AddSeries(due.Events, eventLimit, events, ref used, ref added, budget, plan.Batch.Events);
 
             plan.DeferredLaps = due.Laps.Count - laps.Count;
             plan.DeferredEvents = due.Events.Count - events.Count;
@@ -112,9 +174,6 @@ namespace ThreeSM.EnduranceConnector
             plan.SeriesJson = Series(events, laps);
             plan.MembersJson = head + "," + plan.SeriesJson;
 
-            // De batch in payloadvolgorde: rondes eerst, daarna events.
-            for (var index = 0; index < laps.Count; index++) plan.Batch.Laps.Add(due.Laps[index]);
-            for (var index = 0; index < events.Count; index++) plan.Batch.Events.Add(due.Events[index]);
 
             if (plan.DeferredEvents > 0 || plan.DeferredLaps > 0)
                 plan.Reason = "deferred_by_budget";
@@ -122,18 +181,21 @@ namespace ThreeSM.EnduranceConnector
         }
 
         private static void AddSeries(List<OutboxEntry> source, int max, List<string> rows,
-            ref int used, ref int added, int budget, bool isLap)
+            ref int used, ref int added, int budget, List<OutboxEntry> offered)
         {
             if (source == null) return;
             for (var index = 0; index < source.Count && rows.Count < max; index++)
             {
-                var row = source[index].RowJson;
+                var entry = source[index]?.Freeze();
+                if (entry == null || offered.Exists(item => string.Equals(item.Uid, entry.Uid, StringComparison.OrdinalIgnoreCase))) continue;
+                var row = entry.RowJson;
                 if (string.IsNullOrEmpty(row)) continue;
                 var cost = MeasurementJson.Bytes(row) + (rows.Count == 0 ? 0 : 1);
-                if (used + cost > budget) return;
+                if (used + cost > budget) continue;
                 used += cost;
                 added += cost;
                 rows.Add(row);
+                offered.Add(entry);
             }
         }
 
@@ -246,24 +308,55 @@ namespace ThreeSM.EnduranceConnector
         // Also used when measurement initialization failed (sender == null).
         internal static Task<HttpResponseMessage> LaunchLegacyV3(HttpClient http, HttpRequestMessage request,
             WearLaunchGate gate, MeasurementSender sender, Func<string> buildCore, Func<string, string> finalizeBody,
-            int maxBytes, DateTime attemptUtc, CancellationToken cancellationToken, out MeasurementBatchPlan plan)
+            int maxBytes, DateTime attemptUtc, CancellationToken cancellationToken, out MeasurementBatchPlan plan,
+            Func<bool> wearValid = null)
         {
             for (var attempt = 0; attempt < 2; attempt++)
             {
-                var permit = gate.Snapshot();
+                var permit = gate.Snapshot(wearValid);
                 plan = null;
                 var body = buildCore();
                 if (sender != null)
                     body = sender.BuildBody(body, Encoding.UTF8.GetByteCount(body), attemptUtc, out plan) ?? body;
-                body = finalizeBody(body);
+                var finalized = finalizeBody(body);
+                if (Encoding.UTF8.GetByteCount(finalized) <= MeasurementFramePlanner.MaxFrameBodyBytes) body = finalized;
                 if (Encoding.UTF8.GetByteCount(body) > maxBytes) throw new InvalidOperationException("payload_too_large");
                 request.Content = new StringContent(body, Encoding.UTF8, "application/json");
-                var pending = permit.TryStart(() => http.SendAsync(request, cancellationToken));
-                if (pending != null) return pending;
+                var pending = permit.TryStart(() => http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken));
+                if (pending != null) return CompleteLegacyAsync(pending, cancellationToken);
                 plan = null; // no HTTP: never ACK or back off these rows
                 request.Content.Dispose();
             }
             throw new InvalidOperationException("wear_permission_changed");
+        }
+
+        // Keep the existing status/ACK consumers, but expose only completed,
+        // bounded content. A failed 403 read still counts as a plain rejection.
+        private static async Task<HttpResponseMessage> CompleteLegacyAsync(Task<HttpResponseMessage> pending,
+            CancellationToken cancellationToken)
+        {
+            var response = await pending.ConfigureAwait(false);
+            try
+            {
+                using (var content = response.Content)
+                {
+                    var bytes = new byte[0];
+                    if (response.IsSuccessStatusCode)
+                        bytes = await BoundedResponse.ReadAsync(content, 16384, TimeSpan.FromSeconds(4), cancellationToken).ConfigureAwait(false);
+                    else if ((int)response.StatusCode == 403)
+                    {
+                        try { bytes = await BoundedResponse.ReadAsync(content, 4096, TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false); }
+                        catch (Exception) when (!cancellationToken.IsCancellationRequested) { }
+                    }
+                    response.Content = new ByteArrayContent(bytes);
+                }
+                return response;
+            }
+            catch
+            {
+                response.Dispose();
+                throw;
+            }
         }
 
         /// <summary>
@@ -325,7 +418,8 @@ namespace ThreeSM.EnduranceConnector
                 {
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                     request.Content = new StringContent(body, Encoding.UTF8, "application/json");
-                    using (var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false))
+                    var pending = _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                    using (var response = await CompleteLegacyAsync(pending, cancellationToken).ConfigureAwait(false))
                     {
                         result.StatusCode = (int)response.StatusCode;
                         result.Sent = true;
@@ -353,7 +447,7 @@ namespace ThreeSM.EnduranceConnector
 
             var ack = MeasurementAckParser.Parse(responseBody, plan.Batch);
             var outcome = _outbox.ApplyAck(ack, nowUtc);
-            result.ConfirmationsSeen = outcome.Removed > 0;
+            result.ConfirmationsSeen = outcome.Delivered > 0;
 
             // Wat de server niet duurzaam heeft opgeslagen, blijft staan en gaat met
             // backoff opnieuw. Wat bevestigd is, is al uit de wachtrij verdwenen.

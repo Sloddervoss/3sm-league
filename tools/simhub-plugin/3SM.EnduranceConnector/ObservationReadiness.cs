@@ -51,42 +51,51 @@ namespace ThreeSM.EnduranceConnector
         public static bool AllowsProspectiveUpgrade(string json, ObservationPairingBinding binding)
         {
             long version; string reason;
-            if (binding == null || !TryRead(json, out version, out reason)) return false;
-            try
-            {
-                var root = MeasurementJson.DeserializeDictionary(json);
-                object accepted;
-                if (!root.TryGetValue("accepted", out accepted) || !(accepted is bool) || !(bool)accepted) return false;
-                var observation = root["observation"] as Dictionary<string, object>;
-                object raw;
-                if (!observation.TryGetValue("identity", out raw)) return false;
-                var identity = raw as Dictionary<string, object>;
-                return identity != null && identity.ContainsKey("deviceId") && identity.ContainsKey("ownerUserId")
-                    && string.Equals(identity["deviceId"] as string, binding.CaptureDeviceId, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(identity["ownerUserId"] as string, binding.CaptureOwnerUserId, StringComparison.OrdinalIgnoreCase);
-            }
-            catch (Exception) { return false; }
+            Dictionary<string, object> root;
+            return binding != null && TryRead(json, out version, out reason, out root) && Matches(root, binding);
+        }
+
+        internal static bool Matches(Dictionary<string, object> root, ObservationPairingBinding binding)
+        {
+            bool accepted;
+            if (!StrictBool(root, "accepted", out accepted) || !accepted) return false;
+            var observation = (Dictionary<string, object>)root["observation"];
+            object raw;
+            if (!observation.TryGetValue("identity", out raw)) return false;
+            var identity = raw as Dictionary<string, object>;
+            return identity != null && identity.ContainsKey("deviceId") && identity.ContainsKey("ownerUserId")
+                && string.Equals(identity["deviceId"] as string, binding.CaptureDeviceId, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(identity["ownerUserId"] as string, binding.CaptureOwnerUserId, StringComparison.OrdinalIgnoreCase);
         }
 
         public static bool SupportsV2(string json)
         {
             long version; string reason;
-            if (!TryRead(json, out version, out reason)) return false;
-            try
-            {
-                var observation = MeasurementJson.DeserializeDictionary(json)["observation"] as Dictionary<string, object>;
-                object raw;
-                if (!observation.TryGetValue("observationSchemas", out raw)) return false;
-                var schemas = raw as List<object>;
-                if (schemas == null) return false;
-                foreach (var schema in schemas) if (schema is double && (double)schema == 2) return true;
-            }
-            catch (Exception) { }
+            Dictionary<string, object> root;
+            return TryRead(json, out version, out reason, out root) && HasSchemaTwo(root);
+        }
+
+        internal static bool HasSchemaTwo(Dictionary<string, object> root)
+        {
+            var observation = (Dictionary<string, object>)root["observation"];
+            object raw;
+            if (!observation.TryGetValue("observationSchemas", out raw)) return false;
+            var schemas = raw as List<object>;
+            if (schemas == null) return false;
+            foreach (var schema in schemas) if (schema is double && (double)schema == 2) return true;
             return false;
         }
 
         public static bool TryRead(string json, out long policyVersion, out string reasonCode)
         {
+            Dictionary<string, object> root;
+            return TryRead(json, out policyVersion, out reasonCode, out root);
+        }
+
+        internal static bool TryRead(string json, out long policyVersion, out string reasonCode,
+            out Dictionary<string, object> root)
+        {
+            root = null;
             policyVersion = 0;
             if (string.IsNullOrWhiteSpace(json))
             {
@@ -100,7 +109,6 @@ namespace ThreeSM.EnduranceConnector
                 return false;
             }
 
-            Dictionary<string, object> root;
             try { root = MeasurementJson.DeserializeDictionary(json); }
             catch (Exception)
             {
@@ -224,6 +232,14 @@ namespace ThreeSM.EnduranceConnector
         internal long Sequence { get; private set; }
         internal ObservationPairingBinding Binding { get; private set; }
         internal bool Authorized { get; private set; }
+        internal object WearConsent;
+        internal long WearStarted;
+        // Under the issuing cache's lock. Only a matching incomplete binding
+        // needs the bounded original reply for the post-ACK comparison.
+        internal bool Answered;
+        internal int UpgradeStatus;
+        internal string UpgradeBody;
+        internal bool UpgradeLine;
 
         internal bool Trusted
         {
@@ -237,10 +253,11 @@ namespace ThreeSM.EnduranceConnector
     public sealed class ObservationReadinessState
     {
         internal ObservationReadinessState(bool ready, string reasonCode, long acquiredAtMilliseconds,
-            ObservationPairingBinding binding, bool schemaV2 = false)
+            ObservationPairingBinding binding, bool schemaV2 = false, bool lineV1 = false)
         {
             Ready = ready;
             SchemaV2 = schemaV2;
+            LineV1 = ready && schemaV2 && lineV1;
             ReasonCode = reasonCode;
             AcquiredAtMilliseconds = acquiredAtMilliseconds;
             Binding = binding;
@@ -248,9 +265,14 @@ namespace ThreeSM.EnduranceConnector
 
         public bool Ready { get; private set; }
         public bool SchemaV2 { get; private set; }
+        public bool LineV1 { get; private set; }
         public string ReasonCode { get; private set; }
         public long AcquiredAtMilliseconds { get; private set; }
         internal ObservationPairingBinding Binding { get; private set; }
+        internal object WearGrant;
+        internal object WearConsent;
+        internal long WearStarted;
+        internal long WearPolicy;
     }
 
     /// <summary>
@@ -272,16 +294,93 @@ namespace ThreeSM.EnduranceConnector
         private readonly Func<long> _clock;
         private long _epoch;
         private long _sequence;
-        private long _latestRequest;
+        private ObservationReadinessRequest _latestRequest;
         private ObservationReadinessState _published;
+        // The host takes this snapshot before it knows the frozen row's wire level.
+        // Carry only uninterrupted grants forward; never retain a chain of snapshots.
+        private sealed class CaptureGrants
+        {
+            private readonly object _v1, _v2, _line;
+
+            internal CaptureGrants(CaptureGrants previous, ObservationReadinessState state)
+            {
+                _v1 = previous?._v1 ?? new object();
+                if (state.SchemaV2) _v2 = previous?._v2 ?? new object();
+                if (state.LineV1) _line = previous?._line ?? new object();
+            }
+
+            internal bool Continues(CaptureGrants captured, ObservationWireLevel required)
+            {
+                if (captured == null) return false;
+                switch (required)
+                {
+                    case ObservationWireLevel.V1: return _v1 == captured._v1;
+                    case ObservationWireLevel.V2: return _v2 != null && _v2 == captured._v2;
+                    case ObservationWireLevel.Line: return _line != null && _line == captured._line;
+                    default: return false;
+                }
+            }
+        }
+
+        private CaptureGrants _captureEpoch;
+        internal object CaptureEpoch { get { lock (_gate) return _captureEpoch; } }
+
+        internal bool AllowsCapture(object epoch, ObservationPairingBinding binding, ObservationWireLevel required)
+        {
+            lock (_gate)
+            {
+                long now;
+                if (!TryNow(out now) || _captureEpoch == null || !_captureEpoch.Continues(epoch as CaptureGrants, required)) return false;
+                var state = _published;
+                return state.Ready && _currentAuthorized && SameRequestBinding(state.Binding, binding)
+                    && now >= state.AcquiredAtMilliseconds && now - state.AcquiredAtMilliseconds < TtlMilliseconds
+                    && (required < ObservationWireLevel.V2 || state.SchemaV2)
+                    && (required < ObservationWireLevel.Line || state.LineV1);
+            }
+        }
+
+        // Under cache lock (or constructor). An intervening denial or downgrade
+        // cannot be hidden behind a later grant while a local writer is busy.
+        private void SetPublication(ObservationReadinessState next)
+        {
+            var old = _published;
+            var continuous = old != null && old.Ready && next.Ready
+                && SameRequestBinding(old.Binding, next.Binding)
+                && next.AcquiredAtMilliseconds >= old.AcquiredAtMilliseconds
+                && next.AcquiredAtMilliseconds - old.AcquiredAtMilliseconds < TtlMilliseconds;
+            _captureEpoch = next.Ready ? new CaptureGrants(continuous ? _captureEpoch : null, next) : null;
+            _published = next;
+        }
         private ObservationPairingBinding _current;
         private bool _currentAuthorized;
+        // Optional, local-only consent generation. Never read a settings/host lock here.
+        internal Func<object> WearConsent;
+
+        private object CurrentWearConsent()
+        {
+            try { return WearConsent?.Invoke(); }
+            catch (Exception) { return null; }
+        }
+
+        internal object WearGrantFor(ObservationPairingBinding binding)
+        {
+            lock (_gate)
+            {
+                long now;
+                var state = _published;
+                if (state.WearGrant == null || !ObservationBindingFence.SameBinding(binding, state.Binding)) return null;
+                if (!TryNow(out now) || now < state.AcquiredAtMilliseconds
+                    || now - state.WearStarted >= TtlMilliseconds || state.WearConsent != CurrentWearConsent())
+                    state.WearGrant = null; // a clock regression must not restore expired consent
+                return state.WearGrant;
+            }
+        }
 
         public ObservationReadinessCache(Func<long> clock)
         {
             if (clock == null) throw new ArgumentNullException("clock");
             _clock = clock;
-            _published = Denied(ObservationReadinessReasons.NotObserved, 0, null);
+            SetPublication(Denied(ObservationReadinessReasons.NotObserved, 0, null));
         }
 
         /// <summary>De host levert zijn actuele identiteit; elke wijziging vervalt de oude toestand.</summary>
@@ -291,10 +390,10 @@ namespace ThreeSM.EnduranceConnector
             {
                 _epoch++;
                 _sequence++;
-                _latestRequest = _sequence;
+                _latestRequest = null;
                 _current = binding;
                 _currentAuthorized = authorized;
-                _published = Denied(reasonCode ?? ObservationReadinessReasons.IdentityChanged, 0, binding);
+                SetPublication(Denied(reasonCode ?? ObservationReadinessReasons.IdentityChanged, 0, binding));
             }
         }
 
@@ -305,10 +404,10 @@ namespace ThreeSM.EnduranceConnector
             {
                 _epoch++;
                 _sequence++;
-                _latestRequest = _sequence;
+                _latestRequest = null;
                 _current = null;
                 _currentAuthorized = false;
-                _published = Denied(reasonCode ?? ObservationReadinessReasons.HostStopped, 0, null);
+                SetPublication(Denied(reasonCode ?? ObservationReadinessReasons.HostStopped, 0, null));
             }
         }
 
@@ -324,8 +423,41 @@ namespace ThreeSM.EnduranceConnector
             lock (_gate)
             {
                 var sequence = ++_sequence;
-                _latestRequest = sequence;
-                return new ObservationReadinessRequest(_epoch, sequence, binding, authorized);
+                var request = new ObservationReadinessRequest(_epoch, sequence, binding, authorized);
+                _latestRequest = request;
+                var consent = CurrentWearConsent();
+                if (consent != null && TryNow(out request.WearStarted)) request.WearConsent = consent;
+                return request;
+            }
+        }
+
+        internal bool CanUpgrade(ObservationReadinessRequest request, int status, string body)
+        {
+            lock (_gate)
+            {
+                return IsCurrent(request) && request.UpgradeBody != null && request.UpgradeStatus == status
+                    && string.Equals(request.UpgradeBody, body, StringComparison.Ordinal)
+                    && IsReadyFor(request.Binding, true);
+            }
+        }
+
+        // A durable save can outlast the grant. Carry only the original facts,
+        // never a new timestamp, capture epoch continuity or wear consent.
+        internal bool TryCarryAfterUpgrade(ObservationReadinessRequest request, ObservationProducerIdentity upgraded)
+        {
+            lock (_gate)
+            {
+                var previous = _published;
+                var binding = upgraded.Binding;
+                if (!IsCurrent(request) || request.UpgradeBody == null || !upgraded.HasAuthorization
+                    || !binding.IsComplete || !IsReadyFor(request.Binding, true)
+                    || !string.Equals(binding.CaptureDeviceId, request.Binding.CaptureDeviceId, StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(binding.CaptureOwnerUserId, request.Binding.CaptureOwnerUserId, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                SetCurrentIdentity(binding, true, ObservationReadinessReasons.IdentityChanged);
+                SetPublication(new ObservationReadinessState(true, ObservationReadinessReasons.Ready,
+                    previous.AcquiredAtMilliseconds, binding, previous.SchemaV2, request.UpgradeLine));
+                return true;
             }
         }
 
@@ -335,8 +467,9 @@ namespace ThreeSM.EnduranceConnector
             if (request == null) return;
             lock (_gate)
             {
-                if (!IsCurrent(request)) return;
-                _published = Evaluate(request, httpStatus, body);
+                if (!IsCurrent(request) || request.Answered) return;
+                request.Answered = true;
+                SetPublication(Evaluate(request, httpStatus, body));
             }
         }
 
@@ -347,7 +480,9 @@ namespace ThreeSM.EnduranceConnector
             lock (_gate)
             {
                 if (!IsCurrent(request)) return;
-                _published = Denied(reasonCode ?? ObservationReadinessReasons.TransportFailure, 0, request.Binding);
+                request.Answered = true;
+                request.UpgradeBody = null;
+                SetPublication(Denied(reasonCode ?? ObservationReadinessReasons.TransportFailure, 0, request.Binding));
             }
         }
 
@@ -393,7 +528,7 @@ namespace ThreeSM.EnduranceConnector
 
         private bool IsCurrent(ObservationReadinessRequest request)
         {
-            return request.Epoch == _epoch && request.Sequence == _latestRequest;
+            return request != null && request == _latestRequest && request.Epoch == _epoch && request.Sequence == _sequence;
         }
 
         internal bool IsLatest(ObservationReadinessRequest request)
@@ -421,10 +556,36 @@ namespace ThreeSM.EnduranceConnector
 
             long policyVersion;
             string reasonCode;
-            if (!ObservationReadinessReader.TryRead(body, out policyVersion, out reasonCode))
+            Dictionary<string, object> root;
+            if (!ObservationReadinessReader.TryRead(body, out policyVersion, out reasonCode, out root))
                 return Denied(reasonCode, now, request.Binding);
-            return new ObservationReadinessState(true, ObservationReadinessReasons.Ready, now, request.Binding,
-                ObservationReadinessReader.SupportsV2(body));
+            var schemaV2 = ObservationReadinessReader.HasSchemaTwo(root);
+            object grant;
+            var lineV1 = schemaV2 && httpStatus == 202
+                && root.TryGetValue("lineV1", out grant)
+                && grant is bool && (bool)grant
+                && ObservationReadinessReader.Matches(root, request.Binding);
+            var state = new ObservationReadinessState(true, ObservationReadinessReasons.Ready, now, request.Binding,
+                schemaV2, request.Binding.IsComplete && lineV1);
+            if (!request.Binding.IsComplete && ObservationReadinessReader.Matches(root, request.Binding))
+            {
+                request.UpgradeStatus = httpStatus;
+                request.UpgradeBody = body;
+                request.UpgradeLine = lineV1;
+            }
+            if (httpStatus == 202 && request.Binding.IsComplete && request.WearConsent != null
+                && request.WearConsent == CurrentWearConsent() && now >= request.WearStarted
+                && now - request.WearStarted < TtlMilliseconds && root.TryGetValue("wearEvidenceV1", out grant)
+                && grant is bool && (bool)grant && ObservationReadinessReader.Matches(root, request.Binding))
+            {
+                state.WearStarted = request.WearStarted;
+                state.WearConsent = request.WearConsent;
+                state.WearPolicy = policyVersion;
+                state.WearGrant = _published.WearPolicy == policyVersion && _published.WearConsent == state.WearConsent
+                    && now >= _published.AcquiredAtMilliseconds && now - _published.WearStarted < TtlMilliseconds
+                    ? _published.WearGrant ?? new object() : new object();
+            }
+            return state;
         }
 
         private bool TryNow(out long now)

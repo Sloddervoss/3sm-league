@@ -56,6 +56,9 @@ namespace ThreeSM.EnduranceConnector
         // Simulator source ID, never the paired account owner.
         public string CurrentDriverId { get; set; }
         public int ObservationSchemaVersion { get; set; }
+        public bool LineV1Enabled { get; set; }
+        internal LineSignals Line { get; set; }
+        internal TelemetrySample LineSnapshot() { return (TelemetrySample)MemberwiseClone(); }
         public bool? ResetOrTow { get; set; }
         public double? ResetSourceTime { get; set; }
         public double? ResetSourceLap { get; set; }
@@ -247,6 +250,7 @@ namespace ThreeSM.EnduranceConnector
         private double _absLongIntegral;
         private double? _maxAbsLat;
         private double? _fuelAddedObserved;
+        private bool _unknownPitExitFuel;
         private int _fuelIntervals;
         private int _latIntervals;
         private int _longIntervals;
@@ -383,11 +387,19 @@ namespace ThreeSM.EnduranceConnector
         public void NotePitVisit(string pitVisitId, double? fuelAddedLitresObserved)
         {
             if (MeasurementIds.IsLocalId(pitVisitId) && !_pitVisitIds.Contains(pitVisitId)) _pitVisitIds.Add(pitVisitId);
-            if (fuelAddedLitresObserved.HasValue && fuelAddedLitresObserved.Value > 0)
+            if (fuelAddedLitresObserved >= 0)
             {
                 _pitLap = true;
                 _fuelAddedObserved = (_fuelAddedObserved ?? 0) + fuelAddedLitresObserved.Value;
             }
+        }
+
+        // A context-only ID is not a departure. Only an unmeasured departure
+        // invalidates the sum, irrespective of the order of visits on this lap.
+        internal void NotePitExit(string pitVisitId, double? fuel)
+        {
+            _unknownPitExitFuel |= !fuel.HasValue;
+            NotePitVisit(pitVisitId, fuel);
         }
 
         /// <summary>Een wear-waarneming die binnen deze ronde is gedaan.</summary>
@@ -445,7 +457,7 @@ namespace ThreeSM.EnduranceConnector
                 FuelStartLitres = _fuelStart,
                 FuelEndLitres = _fuelEnd,
                 FuelLevelIntegralLitreSeconds = _fuelIntervals > 0 ? (double?)_fuelIntegral : null,
-                FuelAddedLitresObserved = _fuelAddedObserved,
+                FuelAddedLitresObserved = _unknownPitExitFuel ? null : _fuelAddedObserved,
                 AbsLatAccelIntegralGSeconds = _latIntervals > 0 ? (double?)_absLatIntegral : null,
                 LatAccelSquaredIntegralG2Seconds = _latIntervals > 0 ? (double?)_latSquaredIntegral : null,
                 MaxAbsLatAccelG = _maxAbsLat,

@@ -43,6 +43,7 @@ namespace ThreeSM.EnduranceConnector
             if (envelope == null) throw new ArgumentNullException("envelope");
             if (serialize == null) throw new ArgumentNullException("serialize");
             if (maxBytes <= 0) throw new ArgumentOutOfRangeException("maxBytes");
+            maxBytes = Math.Min(maxBytes, MeasurementFramePlanner.MaxFrameBodyBytes);
 
             var body = serialize(envelope);
             var original = Encoding.UTF8.GetByteCount(body);
@@ -83,6 +84,15 @@ namespace ThreeSM.EnduranceConnector
                 envelope.Tyres.PitEntry = envelope.Tyres.PitEntry?.ShallowCopy();
             }
 
+            // Optional clocks must never displace a visit, core data or the pace reserve.
+            if (envelope.Tyres?.WearEvidenceV1 != null)
+            {
+                envelope.Tyres.WearEvidenceV1 = null;
+                body = serialize(envelope);
+                result.Stages.Add("wearEvidenceV1");
+                var bytes = Encoding.UTF8.GetByteCount(body);
+                if (bytes <= maxBytes && (!hasCarNames || bytes <= carNameLimit)) return Finish(result, body);
+            }
             if (hasCarNames)
             {
                 for (var i = 0; i < envelope.Opponents.Length; i++)

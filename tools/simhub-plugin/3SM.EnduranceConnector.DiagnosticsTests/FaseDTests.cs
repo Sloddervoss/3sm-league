@@ -382,6 +382,11 @@ internal static class FaseDTests
                     return 1;
                 }
             }
+            if (args[0] == "--wear-fixtures")
+            {
+                WearClockTests.Run((id, ok, reason) => { if (!ok) throw new Exception(id + reason); }, Console.WriteLine);
+                return 0;
+            }
             if (args[0] == "--only-rejections")
             {
                 Group("RejectionTests", () => RejectionTests.Run(Check));
@@ -397,6 +402,7 @@ internal static class FaseDTests
             if (string.Equals(args[0], "--only-normal-observation", StringComparison.Ordinal))
             {
                 Group("NormalObservationUpgradeTests", () => NormalObservationUpgradeTests.Run(Check));
+                Group("LineWireTests", () => LineWireTests.Run(Check));
                 Console.WriteLine("RESULT passed=" + passed + " failed=" + failed);
                 return failed == 0 ? 0 : 1;
             }
@@ -456,9 +462,13 @@ internal static class FaseDTests
                 Console.WriteLine("EXPORTED " + args[1]);
                 return 0;
             }
+            if (args[0] == "--pit-visit-bridge") return PitVisitBridge.Run(args[1], args[2]);
             if (string.Equals(args[0], "--only-pit-visits", StringComparison.Ordinal))
             {
                 Group("PitVisitLearnerTests", () => PitVisitLearnerTests.Run(Check));
+                Group("PitGateTrackerTests", () => PitGateTrackerTests.Run(Check));
+                Group("PitFactTests", () => PitFactTests.Run(Check));
+                Group("PitVisitDeliveryTests", () => PitVisitDeliveryTests.Run(Check));
                 Group("PitwallWireTests", () => PitwallWireTests.Run(Check));
                 Group("V3PayloadFixtureTests", () => V3PayloadFixtureTests.Run(Check));
                 Console.WriteLine("SUMMARY PASS=" + passed + " FAIL=" + failed);
@@ -514,6 +524,7 @@ internal static class FaseDTests
                 Group("MeasurementPitTests", () => MeasurementPitTests.Run(Check));
                 Group("MeasurementPitEdgeTests", () => MeasurementPitEdgeTests.Run(Check));
                 Group("MeasurementAnchorTests", () => MeasurementAnchorTests.Run(Check));
+                Group("WearClockTests", () => WearClockTests.Run(Check));
                 Group("MeasurementOutboxTests", () => MeasurementOutboxTests.Run(Check));
                 Group("MeasurementTransportTests", () => MeasurementTransportTests.Run(Check));
                 Group("ControlClientTests", () => ControlClientTests.Run(Check));
@@ -552,11 +563,15 @@ internal static class FaseDTests
               baselineChecks += Group("PaceSourceSelectionTests", () => PaceSourceSelectionTests.Run(Check));
               baselineChecks += Group("LapAttributionTests", () => LapAttributionTests.Run(Check));
             baselineChecks += Group("PitVisitLearnerTests", () => PitVisitLearnerTests.Run(Check));
+            baselineChecks += Group("PitGateTrackerTests", () => PitGateTrackerTests.Run(Check));
+            baselineChecks += Group("PitFactTests", () => PitFactTests.Run(Check));
+            baselineChecks += Group("PitVisitDeliveryTests", () => PitVisitDeliveryTests.Run(Check));
             baselineChecks += Group("SectorProgressTests", () => SectorProgressTests.Run(Check));
             baselineChecks += Group("MeasurementCoreTests", () => MeasurementCoreTests.Run(Check));
             baselineChecks += Group("MeasurementPitTests", () => MeasurementPitTests.Run(Check));
             baselineChecks += Group("MeasurementPitEdgeTests", () => MeasurementPitEdgeTests.Run(Check));
             baselineChecks += Group("MeasurementAnchorTests", () => MeasurementAnchorTests.Run(Check));
+            baselineChecks += Group("WearClockTests", () => WearClockTests.Run(Check));
             baselineChecks += Group("MeasurementOutboxTests", () => MeasurementOutboxTests.Run(Check));
             baselineChecks += Group("MeasurementTransportTests", () => MeasurementTransportTests.Run(Check));
             baselineChecks += Group("ControlClientTests", () => ControlClientTests.Run(Check));

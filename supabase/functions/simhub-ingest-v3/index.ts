@@ -1,5 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.110.7";
-import { assertAllowedOrigin, consumeEdgeRateLimit, jsonResponse, readBoundedJson, sha256Hex } from "../_shared/simhub.ts";
+import { assertAllowedOrigin, consumeEdgeRateLimit, deviceToken, jsonResponse, readBoundedJson, sha256Hex } from "../_shared/simhub.ts";
+import { pitVisitCapability } from "./pitVisitCapability.ts";
+import { privateWearEvidence, wearReady } from "./wearEvidenceV1.ts";
 import { tyreLayouts } from "./tyreLayouts.generated.ts";
 import { resolveTelemetryContext } from "./context.ts";
 import type { TelemetryContextClient } from "./context.ts";
@@ -25,6 +27,7 @@ import {
   afterObservationProbe,
   initialObservationCapability,
   observationCaptureMode,
+  probeLineV1,
   probeObservationV1,
   shouldProbeObservation,
 } from "./observationCapability.ts";
@@ -47,6 +50,7 @@ const contextClient: TelemetryContextClient = {
       eq: (column, value) => ({
         maybeSingle: async (): Promise<{ data: unknown; error: unknown }> => {
           const { data, error } = await service.from(table).select(columns).eq(column, value).maybeSingle();
+          if (data && !("minimum" in data)) return { data: null, error: "missing_policy" };
           return { data, error };
         },
       }),
@@ -82,12 +86,10 @@ const OBSERVATION_V1_ENABLED = (Deno.env.get("SIMHUB_OBSERVATION_V1_ENABLED") ??
 const TYRE_SHADOW_SESSIONS_V2 = Deno.env.get("TYRE_SHADOW_SESSIONS_V2") === "true";
 let observationCapability = initialObservationCapability();
 
-const deviceToken = (request: Request): string => {
-  const authorization = request.headers.get("authorization") || "";
-  if (!authorization.toLowerCase().startsWith("bearer ")) return "";
-  const token = authorization.slice(7).trim();
-  return token.length >= 32 && token.length <= 160 ? token : "";
-};
+const PIT_VISITS_ENABLED = Deno.env.get("SIMHUB_PIT_VISITS_V1_ENABLED") === "true";
+const PIT_FACTS_ENABLED = Deno.env.get("SIMHUB_PIT_FACTS_V1_ENABLED") === "true";
+const LINE_V1_ENABLED = Deno.env.get("SIMHUB_LINE_V1_ENABLED") === "true";
+const WEAR_ENABLED = Deno.env.get("SIMHUB_WEAR_EVIDENCE_V1_ENABLED") === "true";
 
 const clientAddress = (request: Request): string => (
   request.headers.get("cf-connecting-ip")
@@ -96,6 +98,7 @@ const clientAddress = (request: Request): string => (
 );
 
 Deno.serve(async (request) => {
+  const started = performance.now();
   if (request.method === "OPTIONS") return jsonResponse(request, { ok: true });
   if (request.method !== "POST") return jsonResponse(request, { error: "method_not_allowed" }, 405);
 
@@ -175,6 +178,9 @@ Deno.serve(async (request) => {
       if (context.result === "invalid_payload") return jsonResponse(request, { error: "invalid_payload" }, 422);
       if (context.result === "not_bound") return jsonResponse(request, { error: context.result }, 403);
       if (context.result === "not_authority") return jsonResponse(request, { error: context.result }, 403);
+
+      if (context.result === "version_check_unavailable") return jsonResponse(request, { error: context.result }, 503);
+      if (context.result === "connector_update_required") return jsonResponse(request, { error: context.result }, 403);
 
       // Transactionality, write-time authority, source baselines and all event
       // writes live in the service-role-only database RPC; Edge makes one call.
@@ -273,6 +279,9 @@ Deno.serve(async (request) => {
         return jsonResponse(request, { error: "internal_error", measurements, aggregates: aggregateStatus }, 500);
       }
 
+      const canCaptureWear = () => WEAR_ENABLED && observationMode === "on" &&
+        wearReady(row, context.normalized!.capturedAt, context.deviceId, context.ownerUserId, observationCapability, started);
+
       // S2E5: het identity-scoped policyfeit komt nu mee in het resultaat van
       // de persist-RPC hierboven — dezelfde service-role-transactie, dezelfde
       // gevalideerde tokenhash. Er is dus geen tweede hop meer op dit pad.
@@ -286,6 +295,19 @@ Deno.serve(async (request) => {
         tokenHash,
         (fn, args) => service.rpc(fn, args),
       );
+      // Overlap the optional grant with history work. No cache across requests.
+      const pendingUpgrade = pendingPolicy.then(policy => observationUpgradeMetadata(observationMode, policy,
+        Deno.env.get("SIMHUB_OBSERVATION_V2_DEPLOYED") === "true", context.deviceId, context.ownerUserId,
+        root.source, context.normalized?.capabilities));
+      const pendingLine = LINE_V1_ENABLED && pendingUpgrade.then(metadata =>
+        observationCapability.available && Array.isArray(metadata.observationSchemas) &&
+        metadata.observationSchemas.includes(2) &&
+        probeLineV1(signal => service.rpc("simhub_line_v1_ready", {}).abortSignal(signal)));
+      const visitStarted = performance.now();
+      const pendingVisit = PIT_VISITS_ENABLED && observationMode === "on" && observationCapability.available
+        ? pendingPolicy.then(policy => pitVisitCapability(policy, context.deviceId, context.ownerUserId,
+          signal => service.rpc("simhub_pit_visit_grant_v1", { p_token_hash: tokenHash }).abortSignal(signal)))
+        : undefined;
 
       // 0.7.4.0: bewezen rondetijden van de connector. Best-effort, net als de
       // tegenstandersteekproef hieronder: een fout kost de tijd, niet het frame.
@@ -352,6 +374,8 @@ Deno.serve(async (request) => {
               track: frame.identity.trackId, layout, compound: tyres.compoundId,
               capturedAt: frame.capturedAt, inCar: frame.session.isInCar, kind, policyVersion: tyrePolicy.policyVersion }
             : null;
+          const wearEvidenceV1 = frame && canCaptureWear()
+            ? privateWearEvidence(root.tyres, tyres, frame.capturedAt, context.deviceId!, context.ownerUserId!) : undefined;
           const tyreRow = {
             sessionKey: transport,
             frameSequence: sequence,
@@ -361,6 +385,7 @@ Deno.serve(async (request) => {
             trigger: tyres.trigger,
             driverName: context.normalized?.identity?.currentDriverName ?? null,
             connectorId: context.connectorId ?? null,
+            connectorVersion: frame?.source?.connectorVersion ?? null,
             setsUsed: tyres.sets.used,
             setsAvailable: tyres.sets.available,
             setFl: tyres.sets.frontLeft,
@@ -376,17 +401,20 @@ Deno.serve(async (request) => {
             onPitRoad: context.normalized?.track?.onPitRoad ?? null,
             fuelLitres: context.normalized?.fuel?.fuelLitres ?? null,
             fuelCapacityLitres: context.normalized?.fuel?.fuelCapacityLitres ?? null,
-            raw: shadowEvidence ? { ...tyres, shadowRaceV1: shadowEvidence }
-              : sessionEvidence ? { ...tyres, shadowSessionV2: sessionEvidence } : tyres,
+            raw: {
+              ...tyres,
+              ...(shadowEvidence ? { shadowRaceV1: shadowEvidence } : sessionEvidence ? { shadowSessionV2: sessionEvidence } : {}),
+              ...(wearEvidenceV1 ? { wearEvidenceV1 } : {}),
+            },
           };
           const { error: tyreError } = await service.rpc("simhub_record_tyre_observations", {
-            p_token_hash: await sha256Hex(token),
+            p_token_hash: tokenHash,
             p_rows: [tyreRow],
           });
-          if (tyreError) console.warn("simhub-ingest-v3 tyreObservations niet opgeslagen", tyreError.message);
+          if (tyreError) console.warn("simhub-ingest-v3 tyreObservations niet opgeslagen");
         }
-      } catch (tyreErr) {
-        console.warn("simhub-ingest-v3 tyreObservations non-fatal", (tyreErr as Error).message ?? "unknown");
+      } catch {
+        console.warn("simhub-ingest-v3 tyreObservations non-fatal");
       }
 
       // 0.4.3: server-side opponent sampled history (UI-independent). Best-effort:
@@ -420,19 +448,29 @@ Deno.serve(async (request) => {
       // null of malformaat laat `policy` weg en de bestaande 202/ACK blijft
       // ongewijzigd (fail-closed).
       const policy = await pendingPolicy;
+      const pitVisitsV1 = pendingVisit && await pendingVisit;
+      const upgrade = await pendingUpgrade;
+      const lineV1 = await pendingLine;
+      // Optional history work can outlive a grant. Never advertise facts on
+      // a stale response or issue a second grant query to refresh it.
+      const grantAge = performance.now() - visitStarted;
+      const factsReady = PIT_FACTS_ENABLED && grantAge >= 0 && grantAge < 60000;
 
       return jsonResponse(request, {
         accepted: true,
         receivedAt: row.received_at,
         measurements,
         aggregates: aggregateStatus,
+        ...(lineV1 && observationCapability.available ? { lineV1: true } : {}),
+        ...(canCaptureWear() ? { wearEvidenceV1: true } : {}),
         observation: {
           enabled: OBSERVATION_V1_ENABLED,
           mode: observationMode,
           available: observationCapability.available,
           ...(policy ? { policy } : {}),
-          ...observationUpgradeMetadata(observationMode, policy,
-            Deno.env.get("SIMHUB_OBSERVATION_V2_DEPLOYED") === "true", context.deviceId, context.ownerUserId),
+          ...(pitVisitsV1 && observationCapability.available ? { pitVisitsV1 } : {}),
+          ...(factsReady && pitVisitsV1 && observationCapability.available ? { pitFactsV1: pitVisitsV1 } : {}),
+          ...upgrade,
         },
       }, 202);
     }

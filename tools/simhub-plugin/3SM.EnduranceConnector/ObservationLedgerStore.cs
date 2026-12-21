@@ -44,14 +44,26 @@ namespace ThreeSM.EnduranceConnector
     internal sealed class ObservationLedgerFileSystem : IObservationLedgerFileSystem
     {
         public bool Exists(string path) { return File.Exists(path); }
-        public long Length(string path) { return new FileInfo(path).Length; }
+        public long Length(string path)
+        {
+            var file = new FileInfo(path);
+            try { return file.Length; }
+            catch (FileNotFoundException)
+            {
+                // FileInfo.Length also reports a directory as a missing file.
+                if ((File.GetAttributes(path) & FileAttributes.Directory) != 0) throw new IOException("expected_file");
+                throw;
+            }
+        }
         public byte[] ReadAllBytes(string path) { return File.ReadAllBytes(path); }
         public void Delete(string path) { if (File.Exists(path)) File.Delete(path); }
 
         public void WriteTemporary(string path, byte[] bytes)
         {
+            // The complete snapshot is already buffered. A single Write needs
+            // no second managed buffer; keep both durability barriers.
             using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None,
-                64 * 1024, FileOptions.WriteThrough))
+                1, FileOptions.WriteThrough))
             {
                 stream.Write(bytes, 0, bytes.Length);
                 stream.Flush(true);
@@ -167,6 +179,8 @@ namespace ThreeSM.EnduranceConnector
             new Dictionary<string, Reservation>(StringComparer.Ordinal);
 
         private List<ObservationLedgerEntry> _entries = new List<ObservationLedgerEntry>();
+        // Only RowMatches is reusable. No retained snapshot, decoded rows or file buffer.
+        private int _validatedPrefix;
         private int _captureRefused;
         private int _quarantineTotal;
         private int _deliveredTotal;
@@ -182,6 +196,7 @@ namespace ThreeSM.EnduranceConnector
             // Immutable exact original payload. A reservation is not a budget
             // placeholder: a retry must present these same bytes.
             public string RowJson;
+            public ObservationLedgerCaptureResult HostDecision;
         }
 
         private enum SwitchOutcome
@@ -276,7 +291,7 @@ namespace ThreeSM.EnduranceConnector
         {
             lock (_gate)
             {
-                _entries = new List<ObservationLedgerEntry>();
+                InstallEntries(new List<ObservationLedgerEntry>());
                 _reservations.Clear();
                 _captureRefused = 0;
                 _quarantineTotal = 0;
@@ -374,9 +389,17 @@ namespace ThreeSM.EnduranceConnector
 
         public ObservationLedgerCaptureResult Capture(ObservationLedgerCandidate candidate)
         {
+            return CaptureChecked(candidate, null, null);
+        }
+
+        // Only a leaf readiness read; never call back into host locks from the store.
+        internal ObservationLedgerCaptureResult CaptureChecked(ObservationLedgerCandidate candidate,
+            ObservationProducerHost host, object consent)
+        {
             if (candidate == null) throw new ArgumentNullException("candidate");
             lock (_gate)
             {
+                if (host != null && !host.CaptureStillReady(candidate, consent)) return null;
                 if (_failedClosed)
                 {
                     return CaptureResult(ObservationLedgerCaptureStatus.RefusedStoreFailedClosed,
@@ -414,14 +437,16 @@ namespace ThreeSM.EnduranceConnector
                     candidate.Binding.PairingGeneration, candidate.Binding.PairingGenerationKnown,
                     candidate.EnqueuedAtUtc, 0, null);
 
-                var entriesToCommit = new List<ObservationLedgerEntry>(_entries);
+                var entriesToCommit = new List<ObservationLedgerEntry>(_entries.Count + 1);
+                entriesToCommit.AddRange(_entries);
                 entriesToCommit.Add(newEntry);
 
                 var reservationExists = _reservations.ContainsKey(key);
+                var budget = EntryBudget(newEntry);
                 if (reservationExists)
                 {
                     var reservation = _reservations[key];
-                    var sameBudget = reservation.Budget == EntryBudget(newEntry);
+                    var sameBudget = reservation.Budget == budget;
                     var sameBinding = ObservationBindingFence.SameBinding(reservation.Binding,
                         candidate.Binding);
                     var samePayload = string.Equals(reservation.RowJson, candidate.RowJson,
@@ -434,7 +459,6 @@ namespace ThreeSM.EnduranceConnector
                 }
                 else
                 {
-                    var budget = EntryBudget(newEntry);
                     _reservations[key] = new Reservation
                     {
                         Budget = budget,
@@ -443,8 +467,13 @@ namespace ThreeSM.EnduranceConnector
                     };
                 }
 
-                int effectiveCount;
-                var reservedTotal = EffectiveWorst(entriesToCommit, out effectiveCount);
+                // A sole reservation is exactly the entry just appended. Count
+                // its measured bytes once, plus the separator if not first.
+                // Never infer other outstanding claims from _reservedBytes.
+                var effectiveCount = entriesToCommit.Count;
+                var reservedTotal = _reservations.Count == 1
+                    ? ObservationLedgerBudget.SnapshotWorstBytes(_entries) + budget + (_entries.Count == 0 ? 0 : 1)
+                    : EffectiveWorst(entriesToCommit, out effectiveCount);
                 if (effectiveCount > EffectiveMaxEntries || reservedTotal > EffectiveMaxBytes)
                 {
                     if (!reservationExists) _reservations.Remove(key);
@@ -460,24 +489,22 @@ namespace ThreeSM.EnduranceConnector
 
                 var fenceRan = BindingFence.TryExecuteIfCurrent(candidate.Binding, delegate
                 {
-                    // Final check against the last committed snapshot, under the same
-                    // fence that a local rebind must acquire.
-                    int finalCount;
-                    var finalReserved = EffectiveWorst(entriesToCommit, out finalCount);
-                    if (finalCount > EffectiveMaxEntries || finalReserved > EffectiveMaxBytes)
+                    // _gate still protects all claims, the entries are immutable
+                    // and no callbacks ran. Recheck mutable limits under the fence.
+                    if (effectiveCount > EffectiveMaxEntries || reservedTotal > EffectiveMaxBytes)
                     {
                         quotaRefusal = true;
                         return;
                     }
 
                     var savedAt = ClockNow();
-                    string json;
+                    ObservationLedgerSnapshotCodec.Prepared json;
                     long actualBytes;
                     try
                     {
-                        json = ObservationLedgerSnapshotCodec.Serialize(entriesToCommit,
+                        json = new ObservationLedgerSnapshotCodec.Prepared(entriesToCommit,
                             _captureRefused, _quarantineTotal, _deliveredTotal, savedAt);
-                        actualBytes = ObservationLedgerBudget.Utf8(json);
+                        actualBytes = json.ByteCount;
                     }
                     catch (Exception error)
                     {
@@ -486,7 +513,7 @@ namespace ThreeSM.EnduranceConnector
                         return;
                     }
 
-                    if (actualBytes > finalReserved || finalReserved > EffectiveMaxBytes)
+                    if (actualBytes > reservedTotal || reservedTotal > EffectiveMaxBytes)
                     {
                         quotaRefusal = true;
                         return;
@@ -497,7 +524,7 @@ namespace ThreeSM.EnduranceConnector
                     string writeError = null;
                     try
                     {
-                        _files.WriteTemporary(_tempPath, StrictUtf8.GetBytes(json));
+                        _files.WriteTemporary(_tempPath, json.Encode());
                         _faults.BeforeSwitch();
                         switched = true;
                         if (SafeExists(_path)) _files.Replace(_tempPath, _path, _backupPath);
@@ -520,10 +547,10 @@ namespace ThreeSM.EnduranceConnector
 
                     if (ok)
                     {
-                        _entries = entriesToCommit;
+                        InstallEntries(entriesToCommit, retainSurvivors: true);
                         _reservations.Remove(key);
                         _actualBytes = actualBytes;
-                        _reservedBytes = finalReserved;
+                        _reservedBytes = reservedTotal;
                         committed = true;
                         status = ObservationLedgerCaptureStatus.Captured;
                         diagnostic = null;
@@ -557,13 +584,88 @@ namespace ThreeSM.EnduranceConnector
                     return CaptureResult(ObservationLedgerCaptureStatus.Captured, candidate,
                         null, null, false);
                 }
-                if (uncertain)
-                {
-                    return RecoverUncertain(candidate, status, diagnostic);
-                }
-                return CaptureResult(ObservationLedgerCaptureStatus.NotCommitted, candidate,
-                    null, diagnostic, false);
+                _reservedBytes = reservedTotal;
+                var decision = uncertain ? RecoverUncertain(candidate, status, diagnostic)
+                    : CaptureResult(ObservationLedgerCaptureStatus.NotCommitted, candidate, null, diagnostic, false);
+                if (decision.Status == ObservationLedgerCaptureStatus.NotCommitted)
+                    _reservations[key].HostDecision = host == null ? null : decision;
+                return decision;
             }
+        }
+
+        // The private host receipt is single-use, replaced even on an identical
+        // retry. Never infer ownership from a count, UID or equal-sized payload.
+        internal bool RetireRevokedClaim(ObservationLedgerCandidate candidate, ObservationLedgerCaptureResult decision)
+        {
+            lock (_gate)
+            {
+                if (_failedClosed || candidate == null || decision == null
+                    || decision.Status != ObservationLedgerCaptureStatus.NotCommitted) return false;
+                var key = IdentityKey(candidate.Uid, candidate.RecordRevision);
+                Reservation claim;
+                if (!_reservations.TryGetValue(key, out claim) || !ReferenceEquals(claim.HostDecision, decision)
+                    || claim.RowJson != candidate.RowJson || !ObservationBindingFence.SameBinding(claim.Binding, candidate.Binding)
+                    || claim.Budget != ObservationLedgerBudget.EntryWorstBytes(candidate.Uid, candidate.RecordRevision,
+                        candidate.RowJson, candidate.Binding, candidate.EnqueuedAtUtc)) return false;
+                try
+                {
+                    if (Unpublished(candidate, key))
+                    {
+                        var remaining = EffectiveWorst(_entries, out _, key);
+                        _reservations.Remove(key);
+                        _reservedBytes = remaining;
+                        return true;
+                    }
+                }
+                catch (Exception) { /* IO ambiguity is not proof of absence. */ }
+                _failedClosed = true;
+                _persistenceError = "revoked_claim_unresolved";
+                return false;
+            }
+        }
+
+        // File.Exists can silently report false on permission failure. Only an
+        // actual missing file is evidence of absence in this initialized store.
+        private bool Present(string path)
+        {
+            if (_files.Exists(path)) return true;
+            try { _files.Length(path); return true; }
+            catch (FileNotFoundException) { return false; }
+        }
+
+        private bool Unpublished(ObservationLedgerCandidate candidate, string key)
+        {
+            foreach (var entry in _entries)
+                if (IdentityKey(entry.Uid, entry.RecordRevision) == key) return false;
+            var target = Present(_path);
+            if (!target && (_actualBytes != 0 || _entries.Count != 0 || Present(_preservePath)
+                || Present(_preserveTempPath))) return false;
+            foreach (var path in new[] { _path, _backupPath })
+            {
+                if (path == _path ? !target : !Present(path)) continue;
+                if (!target || !TryReadSnapshot(path, false, out var rows, out var refused, out var quarantined,
+                        out var delivered, out _, out _, out _)) return false;
+                foreach (var entry in rows)
+                    if (IdentityKey(entry.Uid, entry.RecordRevision) == key) return false;
+                // Load may have resumed deferred entries without rewriting disk.
+                if (path == _path && !SnapshotEquals(_entries, _captureRefused, _quarantineTotal, _deliveredTotal,
+                        rows, refused, quarantined, delivered) && !SnapshotEquals(_entries, _captureRefused,
+                        _quarantineTotal, _deliveredTotal, Resume(rows), refused, quarantined, delivered)) return false;
+            }
+            // Only remove this exact failed staging snapshot. In particular do
+            // not leave an orphan first write that would poison the next Load.
+            if (!Present(_tempPath)) return true;
+            if (!TryReadSnapshot(_tempPath, false, out var staged, out var r, out var q, out var d,
+                    out _, out _, out _) || staged.Count != _entries.Count + 1) return false;
+            var last = staged[staged.Count - 1];
+            if (IdentityKey(last.Uid, last.RecordRevision) != key || last.RowJson != candidate.RowJson
+                || !ObservationBindingFence.SameBinding(last.Binding, candidate.Binding)
+                || last.State != ObservationLedgerState.Pending || last.EnqueuedAtUtc != candidate.EnqueuedAtUtc
+                || last.Attempts != 0 || last.NextAttemptUtc != null || last.Reason != null) return false;
+            staged.RemoveAt(staged.Count - 1);
+            if (!SnapshotEquals(_entries, _captureRefused, _quarantineTotal, _deliveredTotal, staged, r, q, d)) return false;
+            _files.Delete(_tempPath);
+            return !Present(_tempPath);
         }
 
         public ObservationLedgerTransitionResult Defer(string uid, int recordRevision,
@@ -782,13 +884,13 @@ namespace ThreeSM.EnduranceConnector
                     notFound, "quarantine_total_overflow");
             var nextQuarantine = _quarantineTotal + (quarantined ? changed : 0);
 
-            string json;
+            ObservationLedgerSnapshotCodec.Prepared json;
             long actual;
             try
             {
-                json = ObservationLedgerSnapshotCodec.Serialize(entries, _captureRefused,
+                json = new ObservationLedgerSnapshotCodec.Prepared(entries, _captureRefused,
                     nextQuarantine, _deliveredTotal, ClockNow());
-                actual = ObservationLedgerBudget.Utf8(json);
+                actual = json.ByteCount;
             }
             catch (Exception error)
             {
@@ -800,22 +902,26 @@ namespace ThreeSM.EnduranceConnector
                     "transition_budget_exceeded");
 
             string writeError;
-            var outcome = TryWriteSnapshot(json, out writeError);
+            var outcome = TryWriteTransition(json, null, out writeError);
             if (outcome == SwitchOutcome.FailedBeforeSwitch)
                 return BulkResult(ObservationLedgerTransitionStatus.NotCommitted, 0, notFound,
                     "precommit_io:" + writeError);
             if (outcome == SwitchOutcome.Uncertain)
             {
+                if (_failedClosed)
+                    return BulkResult(ObservationLedgerTransitionStatus.RefusedStoreFailedClosed, 0, notFound, _persistenceError);
                 string reconcile;
                 if (ReconcileFullSnapshot(entries, _captureRefused, nextQuarantine,
                         _deliveredTotal, out reconcile))
                     return BulkResult(ObservationLedgerTransitionStatus.Committed, changed,
                         notFound, reasonCode);
-                return BulkResult(ObservationLedgerTransitionStatus.NotCommitted, 0, notFound,
+                _failedClosed = true;
+                _persistenceError = "transition_uncertain";
+                return BulkResult(ObservationLedgerTransitionStatus.RefusedStoreFailedClosed, 0, notFound,
                     "uncertain_switch:" + writeError + ";" + reconcile);
             }
 
-            _entries = entries;
+            InstallEntries(entries);
             _quarantineTotal = nextQuarantine;
             _actualBytes = actual;
             _reservedBytes = reserved;
@@ -849,13 +955,13 @@ namespace ThreeSM.EnduranceConnector
             var nextQuarantine = _quarantineTotal == int.MaxValue
                 ? int.MaxValue
                 : _quarantineTotal + (quarantined ? 1 : 0);
-            string json;
+            ObservationLedgerSnapshotCodec.Prepared json;
             long actual;
             try
             {
-                json = ObservationLedgerSnapshotCodec.Serialize(entries, _captureRefused,
+                json = new ObservationLedgerSnapshotCodec.Prepared(entries, _captureRefused,
                     nextQuarantine, _deliveredTotal, ClockNow());
-                actual = ObservationLedgerBudget.Utf8(json);
+                actual = json.ByteCount;
             }
             catch (Exception error)
             {
@@ -869,7 +975,7 @@ namespace ThreeSM.EnduranceConnector
             }
 
             string writeError;
-            var outcome = TryWriteSnapshot(json, out writeError);
+            var outcome = TryWriteTransition(json, null, out writeError);
             if (outcome == SwitchOutcome.FailedBeforeSwitch)
             {
                 return Transition(ObservationLedgerTransitionStatus.NotCommitted,
@@ -877,6 +983,8 @@ namespace ThreeSM.EnduranceConnector
             }
             if (outcome == SwitchOutcome.Uncertain)
             {
+                if (_failedClosed)
+                    return Transition(ObservationLedgerTransitionStatus.RefusedStoreFailedClosed, reasonCode, _persistenceError);
                 string reconcile;
                 if (ReconcileFullSnapshot(entries, _captureRefused, nextQuarantine,
                         _deliveredTotal, out reconcile))
@@ -884,11 +992,13 @@ namespace ThreeSM.EnduranceConnector
                     return Transition(ObservationLedgerTransitionStatus.Committed,
                         reasonCode, null);
                 }
-                return Transition(ObservationLedgerTransitionStatus.NotCommitted,
+                _failedClosed = true;
+                _persistenceError = "transition_uncertain";
+                return Transition(ObservationLedgerTransitionStatus.RefusedStoreFailedClosed,
                     reasonCode, "uncertain_switch:" + writeError + ";" + reconcile);
             }
 
-            _entries = entries;
+            InstallEntries(entries);
             _quarantineTotal = nextQuarantine;
             _actualBytes = actual;
             _reservedBytes = reserved;
@@ -932,7 +1042,7 @@ namespace ThreeSM.EnduranceConnector
                         null, "uncertain_switch_identity_conflict", false);
                 }
 
-                _entries = recoveredEntries;
+                InstallEntries(recoveredEntries);
                 _captureRefused = captureRefused;
                 _quarantineTotal = quarantineTotal;
                 _deliveredTotal = deliveredTotal;
@@ -945,7 +1055,7 @@ namespace ThreeSM.EnduranceConnector
 
             // A fully valid target without this identity proves the switch did not
             // publish it. The reservation and exact candidate stay retryable.
-            _entries = recoveredEntries;
+            InstallEntries(recoveredEntries);
             _captureRefused = captureRefused;
             _quarantineTotal = quarantineTotal;
             _deliveredTotal = deliveredTotal;
@@ -1128,7 +1238,7 @@ namespace ThreeSM.EnduranceConnector
         private void AdoptSnapshot(List<ObservationLedgerEntry> entries, int captureRefused,
             int quarantineTotal, int deliveredTotal, long actual)
         {
-            _entries = entries;
+            InstallEntries(entries);
             _captureRefused = captureRefused;
             _quarantineTotal = quarantineTotal;
             _deliveredTotal = deliveredTotal;
@@ -1159,13 +1269,13 @@ namespace ThreeSM.EnduranceConnector
             var persisted = false;
             if (!_failedClosed)
             {
-                string json;
+                ObservationLedgerSnapshotCodec.Prepared json;
                 long actual;
                 try
                 {
-                    json = ObservationLedgerSnapshotCodec.Serialize(_entries, _captureRefused,
+                    json = new ObservationLedgerSnapshotCodec.Prepared(_entries, _captureRefused,
                         _quarantineTotal, _deliveredTotal, ClockNow());
-                    actual = ObservationLedgerBudget.Utf8(json);
+                    actual = json.ByteCount;
                 }
                 catch (Exception)
                 {
@@ -1472,13 +1582,13 @@ namespace ThreeSM.EnduranceConnector
             var nextDelivered = _deliveredTotal + deliveredAdded;
             var nextQuarantine = _quarantineTotal + quarantineAdded;
             var savedAt = ClockNow();
-            string json;
+            ObservationLedgerSnapshotCodec.Prepared json;
             long actual;
             try
             {
-                json = ObservationLedgerSnapshotCodec.Serialize(nextEntries, _captureRefused,
+                json = new ObservationLedgerSnapshotCodec.Prepared(nextEntries, _captureRefused,
                     nextQuarantine, nextDelivered, savedAt);
-                actual = ObservationLedgerBudget.Utf8(json);
+                actual = json.ByteCount;
             }
             catch (Exception error)
             {
@@ -1500,7 +1610,7 @@ namespace ThreeSM.EnduranceConnector
             });
 
             string writeError;
-            var outcome = TryWriteSnapshot(json, guard, out writeError);
+            var outcome = TryWriteTransition(json, guard, out writeError);
             if (outcome == SwitchOutcome.FailedBeforeSwitch)
             {
                 if (!BindingFence.IsCurrent(expected))
@@ -1513,6 +1623,7 @@ namespace ThreeSM.EnduranceConnector
             }
             if (outcome == SwitchOutcome.Uncertain)
             {
+                if (_failedClosed) return AckUncertain(resolution, plan, _persistenceError);
                 string reconcile;
                 if (ReconcileFullSnapshot(nextEntries, _captureRefused, nextQuarantine,
                         nextDelivered, out reconcile))
@@ -1528,7 +1639,7 @@ namespace ThreeSM.EnduranceConnector
                 return AckUncertain(resolution, plan, "ack_uncertain_switch_mismatch");
             }
 
-            _entries = nextEntries;
+            InstallEntries(nextEntries, retainSurvivors: true);
             _quarantineTotal = nextQuarantine;
             _deliveredTotal = nextDelivered;
             _actualBytes = actual;
@@ -1714,7 +1825,8 @@ namespace ThreeSM.EnduranceConnector
                 entry.RowJson, entry.Binding, entry.EnqueuedAtUtc);
         }
 
-        private long EffectiveWorst(IList<ObservationLedgerEntry> entries, out int effectiveCount)
+        private long EffectiveWorst(IList<ObservationLedgerEntry> entries, out int effectiveCount,
+            string retiringKey = null)
         {
             var budgets = new List<long>(entries.Count + _reservations.Count);
             var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -1726,7 +1838,7 @@ namespace ThreeSM.EnduranceConnector
             }
             foreach (var pair in _reservations)
             {
-                if (seen.Contains(pair.Key)) continue;
+                if (pair.Key == retiringKey || seen.Contains(pair.Key)) continue;
                 budgets.Add(pair.Value.Budget);
             }
             effectiveCount = budgets.Count;
@@ -1788,7 +1900,7 @@ namespace ThreeSM.EnduranceConnector
         private bool Restore(byte[] bytes, string reason)
         {
             string writeError;
-            var outcome = TryWriteBytes(bytes, null, out writeError);
+            var outcome = TryWriteBytes(bytes, true, out writeError);
             if (outcome == SwitchOutcome.FailedBeforeSwitch)
             {
                 _persistenceError = reason + "_failed:" + writeError;
@@ -1806,12 +1918,12 @@ namespace ThreeSM.EnduranceConnector
             long reserved;
             string error;
             if (!TryReadSnapshot(_path, false, out entries, out captureRefused, out quarantineTotal,
-                    out deliveredTotal, out actual, out reserved, out error))
+                    out deliveredTotal, out actual, out reserved, out error, bytes))
             {
                 _persistenceError = reason + "_invalid:" + error;
                 return false;
             }
-            _entries = Resume(entries);
+            InstallEntries(Resume(entries));
             _captureRefused = captureRefused;
             _quarantineTotal = quarantineTotal;
             _deliveredTotal = deliveredTotal;
@@ -1821,34 +1933,159 @@ namespace ThreeSM.EnduranceConnector
             return true;
         }
 
-        private SwitchOutcome TryWriteSnapshot(string json, out string error)
+        private SwitchOutcome TryWriteSnapshot(ObservationLedgerSnapshotCodec.Prepared json, out string error)
         {
-            return TryWriteBytes(StrictUtf8.GetBytes(json), null, out error);
+            return TryWriteBytes(json.Encode(), false, out error);
         }
 
-        private SwitchOutcome TryWriteSnapshot(string json, Func<bool> guard, out string error)
+        private bool MatchesBytes(string path, byte[] bytes)
         {
-            return TryWriteBytes(StrictUtf8.GetBytes(json), guard, out error);
+            return _files.Length(path) == bytes.Length && BytesEqual(_files.ReadAllBytes(path), bytes);
         }
 
-        private SwitchOutcome TryWriteBytes(byte[] bytes, Func<bool> guard, out string error)
+        // A legacy reader trusts primary first, then .bak. Publish the entire
+        // recovery image first, reusing the consumed staging name, never the
+        // inode. Capture and refusal accounting retain predecessor rotation.
+        private SwitchOutcome TryWriteTransition(ObservationLedgerSnapshotCodec.Prepared json, Func<bool> guard, out string error)
+        {
+            var epoch = BindingFence.Current;
+            var outcome = SwitchOutcome.FailedBeforeSwitch;
+            string detail = "stale_epoch";
+            BindingFence.TryExecuteIfCurrent(epoch, delegate
+            {
+                outcome = PublishTransition(json.Encode(), epoch, guard, out detail);
+            });
+            error = detail;
+            return outcome;
+        }
+
+        private void InstallEntries(List<ObservationLedgerEntry> entries, bool retainSurvivors = false)
+        {
+            // Compare against the current list even after reentrant file/clock callbacks.
+            // Only immutable objects surviving in order carry proof; stop at any new row.
+            int retained = 0;
+            if (retainSurvivors)
+            {
+                for (int i = 0; i < _validatedPrefix && retained < entries.Count; i++)
+                    if (ReferenceEquals(_entries[i], entries[retained])) retained++;
+            }
+            _validatedPrefix = 0;
+            _entries = entries;
+            _validatedPrefix = retained;
+        }
+
+        private SwitchOutcome PublishTransition(byte[] bytes, ObservationPairingBinding epoch,
+            Func<bool> guard, out string error)
+        {
+            var source = _entries;
+            var publishing = false;
+            var primaryAttempted = false;
+            byte[] validated = null;
+            List<ObservationLedgerEntry> rows = null;
+            int refused = 0, quarantined = 0, delivered = 0, maxBytes = 0, maxEntries = 0;
+
+            bool SourceMatches()
+            {
+                if (!TryReadBounded(_path, out var current, out _) || current == null) return false;
+                if (validated == null || maxBytes != EffectiveMaxBytes || maxEntries != EffectiveMaxEntries
+                    || !BytesEqual(validated, current))
+                {
+                    maxBytes = EffectiveMaxBytes;
+                    maxEntries = EffectiveMaxEntries;
+                    if (current.Length > maxBytes) return false;
+                    // The file system may refill the same array on a later read.
+                    current = (byte[])current.Clone();
+                    // ACK first read only. Changed rereads still take the full validator.
+                    int prefix = guard != null && validated == null && ReferenceEquals(source, _entries)
+                        ? _validatedPrefix : 0;
+                    if (!TryValidate(current, out rows, out refused, out quarantined, out delivered,
+                            out _, out var reserved, out _, source, prefix) || rows.Count > maxEntries || reserved > maxBytes)
+                        return false;
+                    validated = current;
+                }
+                if (SnapshotEquals(source, _captureRefused, _quarantineTotal, _deliveredTotal,
+                        rows, refused, quarantined, delivered))
+                {
+                    // Never prime from Resume. SameEntry compares device IDs ignoring case;
+                    // require ordinal equality for every input to the reusable predicate.
+                    if (guard != null && ReferenceEquals(source, _entries))
+                    {
+                        int proven = 0;
+                        while (proven < source.Count && source[proven].CaptureDeviceId == rows[proven].CaptureDeviceId)
+                            proven++;
+                        _validatedPrefix = proven;
+                    }
+                    return true;
+                }
+                return SnapshotEquals(source, _captureRefused, _quarantineTotal, _deliveredTotal,
+                           Resume(rows), refused, quarantined, delivered);
+            }
+
+            error = null;
+            try
+            {
+                for (var pass = 0; pass < 2; pass++)
+                {
+                    var primary = pass == 1;
+                    // Never truncate a staging name left by an interrupted move.
+                    if (Present(_tempPath)) _files.Delete(_tempPath);
+                    _files.WriteTemporary(_tempPath, bytes);
+                    _faults.BeforeSwitch();
+                    var replace = primary || Present(_backupPath);
+                    if (!MatchesBytes(_tempPath, bytes) || (primary && !MatchesBytes(_backupPath, bytes)))
+                        throw new IOException("transition_image_changed");
+                    if (!SourceMatches())
+                    {
+                        _failedClosed = true;
+                        _persistenceError = "transition_source_changed";
+                        throw new IOException(_persistenceError);
+                    }
+                    if (_failedClosed || !ReferenceEquals(source, _entries) || !BindingFence.IsCurrent(epoch)
+                        || (guard != null && !guard())) throw new IOException("guard_rejected_before_switch");
+                    publishing = true;
+                    primaryAttempted = primary;
+                    if (replace) _files.Replace(_tempPath, primary ? _path : _backupPath, null);
+                    else _files.Move(_tempPath, _backupPath);
+                }
+                _faults.AfterSwitch();
+                if (MatchesBytes(_backupPath, bytes) && MatchesBytes(_path, bytes)) return SwitchOutcome.Committed;
+                error = "transition_image_mismatch";
+            }
+            catch (Exception exception)
+            {
+                error = exception.GetType().Name;
+                if (!publishing && !_failedClosed)
+                {
+                    error += ":" + exception.Message;
+                    return SwitchOutcome.FailedBeforeSwitch;
+                }
+                // Only a proven pair may proceed to normal full reconciliation.
+                try
+                {
+                    if (primaryAttempted && MatchesBytes(_backupPath, bytes) && MatchesBytes(_path, bytes))
+                        return SwitchOutcome.Uncertain;
+                }
+                catch (Exception) { /* no proof */ }
+            }
+            _failedClosed = true;
+            _persistenceError = "transition_uncertain:" + error;
+            return SwitchOutcome.Uncertain;
+        }
+
+        private SwitchOutcome TryWriteBytes(byte[] bytes, bool restoring, out string error)
         {
             error = null;
             var switched = false;
             try
             {
+                if (restoring && Present(_tempPath)) _files.Delete(_tempPath);
                 _files.WriteTemporary(_tempPath, bytes);
                 _faults.BeforeSwitch();
-                // De laatste identiteits-/epochcontrole gebeurt onder dezelfde
-                // fence en vlak vóór de publicerende switch. Een geweigerde
-                // guard laat target en geheugen ongemoeid.
-                if (guard != null && !guard())
-                {
-                    error = "guard_rejected_before_switch";
-                    return SwitchOutcome.FailedBeforeSwitch;
-                }
+                if (restoring && (!MatchesBytes(_backupPath, bytes) || !MatchesBytes(_tempPath, bytes)))
+                    throw new IOException("restore_image_changed");
                 switched = true;
-                if (SafeExists(_path)) _files.Replace(_tempPath, _path, _backupPath);
+                // A corrupt predecessor is evidence (.preserved), not a recovery image.
+                if (SafeExists(_path)) _files.Replace(_tempPath, _path, restoring ? null : _backupPath);
                 else _files.Move(_tempPath, _path);
                 _faults.AfterSwitch();
                 return SwitchOutcome.Committed;
@@ -1893,7 +2130,7 @@ namespace ThreeSM.EnduranceConnector
                 return false;
             }
 
-            _entries = Resume(entries);
+            InstallEntries(Resume(entries));
             _captureRefused = captureRefused;
             _quarantineTotal = quarantineTotal;
             _deliveredTotal = deliveredTotal;
@@ -1905,7 +2142,7 @@ namespace ThreeSM.EnduranceConnector
 
         private bool TryReadSnapshot(string path, bool resume, out List<ObservationLedgerEntry> entries,
             out int captureRefused, out int quarantineTotal, out int deliveredTotal,
-            out long actual, out long reserved, out string error)
+            out long actual, out long reserved, out string error, byte[] expected = null)
         {
             entries = null;
             captureRefused = 0;
@@ -1913,7 +2150,23 @@ namespace ThreeSM.EnduranceConnector
             deliveredTotal = 0;
             actual = 0;
             reserved = 0;
-            byte[] bytes;
+            if (!TryReadBounded(path, out var bytes, out error)) return false;
+            if (expected != null && !BytesEqual(bytes, expected))
+            {
+                error = "restore_image_mismatch";
+                return false;
+            }
+            if (!TryValidate(bytes, out entries, out captureRefused, out quarantineTotal,
+                    out deliveredTotal, out actual, out reserved, out error))
+                return false;
+            if (resume) entries = Resume(entries);
+            return true;
+        }
+
+        private bool TryReadBounded(string path, out byte[] bytes, out string error)
+        {
+            bytes = null;
+            error = null;
             try
             {
                 if (_files.Length(path) > EffectiveMaxBytes)
@@ -1922,17 +2175,13 @@ namespace ThreeSM.EnduranceConnector
                     return false;
                 }
                 bytes = _files.ReadAllBytes(path);
+                return true;
             }
             catch (Exception exception)
             {
                 error = "read_failed:" + exception.GetType().Name;
                 return false;
             }
-            if (!TryValidate(bytes, out entries, out captureRefused, out quarantineTotal,
-                    out deliveredTotal, out actual, out reserved, out error))
-                return false;
-            if (resume) entries = Resume(entries);
-            return true;
         }
 
         private static List<ObservationLedgerEntry> Resume(List<ObservationLedgerEntry> entries)
@@ -1954,7 +2203,8 @@ namespace ThreeSM.EnduranceConnector
 
         private bool TryValidate(byte[] bytes, out List<ObservationLedgerEntry> entries,
             out int captureRefused, out int quarantineTotal, out int deliveredTotal,
-            out long actual, out long reserved, out string error)
+            out long actual, out long reserved, out string error,
+            List<ObservationLedgerEntry> source = null, int validatedPrefix = 0)
         {
             entries = null;
             captureRefused = 0;
@@ -2033,7 +2283,8 @@ namespace ThreeSM.EnduranceConnector
                 var value = entryValues[index] as Dictionary<string, object>;
                 if (value == null) { error = "entry_" + index + "_not_object"; return false; }
                 ObservationLedgerEntry entry;
-                if (!TryEntry(value, index, out entry, out error)) return false;
+                var proven = index < validatedPrefix ? source[index] : null;
+                if (!TryEntry(value, index, proven, out entry, out error)) return false;
                 var key = IdentityKey(entry.Uid, entry.RecordRevision);
                 if (!seen.Add(key)) { error = "entry_" + index + "_duplicate"; return false; }
                 if (entry.State == ObservationLedgerState.Quarantine) quarantineEntries++;
@@ -2046,14 +2297,14 @@ namespace ThreeSM.EnduranceConnector
             }
 
             // Canonical bytes prove that rowJson was not silently rewritten.
-            string canonical;
+            ObservationLedgerSnapshotCodec.Prepared canonical;
             long worst;
             byte[] canonicalBytes;
             try
             {
-                canonical = ObservationLedgerSnapshotCodec.Serialize(list, captureRefused,
+                canonical = new ObservationLedgerSnapshotCodec.Prepared(list, captureRefused,
                     quarantineTotal, deliveredTotal, savedAt);
-                canonicalBytes = StrictUtf8.GetBytes(canonical);
+                canonicalBytes = canonical.Encode();
                 worst = ObservationLedgerBudget.SnapshotWorstBytes(list);
             }
             catch (Exception exception)
@@ -2084,7 +2335,7 @@ namespace ThreeSM.EnduranceConnector
             return true;
         }
 
-        private bool TryEntry(Dictionary<string, object> value, int index,
+        private bool TryEntry(Dictionary<string, object> value, int index, ObservationLedgerEntry proven,
             out ObservationLedgerEntry entry, out string error)
         {
             entry = null;
@@ -2243,7 +2494,12 @@ namespace ThreeSM.EnduranceConnector
                 error = "entry_" + index + "_binding_incomplete";
                 return false;
             }
-            if (!RowMatches(rowJson, uid, (int)revision, device, out error))
+            // Compare independently parsed fields, never strings taken from the expected
+            // image. RowMatches uses an isolated invariant reader and fixed wire rules.
+            // All outer parsing, limits, canonical bytes and source comparisons still run.
+            bool identical = proven != null && proven.RowJson == rowJson && proven.Uid == uid
+                && proven.RecordRevision == revision && proven.CaptureDeviceId == device;
+            if (!identical && !RowMatches(rowJson, uid, (int)revision, device, out error))
             {
                 error = "entry_" + index + "_" + error;
                 return false;
@@ -2260,7 +2516,8 @@ namespace ThreeSM.EnduranceConnector
         {
             error = null;
             Dictionary<string, object> row;
-            try { row = MeasurementJson.DeserializeDictionary(rowJson); }
+            int observationBytes;
+            try { row = MeasurementJson.DeserializeDictionary(rowJson, out observationBytes); }
             catch (Exception) { error = "row_json_invalid"; return false; }
 
             string rowUid;
@@ -2282,7 +2539,9 @@ namespace ThreeSM.EnduranceConnector
                 return false;
             }
             double version;
-            if (!ObservationLedgerCandidate.TryNumber(observation, "version", out version) || (version != 1 && version != 2))
+            if (!ObservationLedgerCandidate.TryNumber(observation, "version", out version) || (version != 1 && version != 2)
+                || !ObservationWire.Valid(row, observation, version)
+                || (observation.ContainsKey("lineV1") && observationBytes > ObservationContract.MaxWireBytes))
             {
                 error = "row_observation_version";
                 return false;

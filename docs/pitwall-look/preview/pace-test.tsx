@@ -48,7 +48,7 @@ const deviceStrategy: PitwallStrategyRow = {
 
 const points = fixtureSandboxLaps.map((lap) => ({ lap: lap.lap, seconds: lap.seconds }));
 
-function Preview() {
+export function Preview() {
   const standings = useMemo(() => deriveStandings(fixtureV3, 40), []);
   const advice = usePitwallStrategy({ strategy: deviceStrategy, v3: fixtureV3, nowMs: Date.now() });
 

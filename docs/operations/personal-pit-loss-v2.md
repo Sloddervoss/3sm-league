@@ -25,6 +25,42 @@ De offline test gebruikt de account- en runtime-DDL uit de migraties, de echte p
 - `pitVisits` (1–50): numerieke `entryPct` en `exitPct` (0–1, verschillende punten; 1 = 0), `laneSeconds` (3–300), `standingSeconds` (0–180, kleiner dan lane), `stretchSeconds` (null/afwezig of positief en kleiner dan lane), `jumped: false`, `skipped` null/afwezig. Alleen de connector kan de onderliggende groene passages verifiëren. Zonder bezoek-ID geldt binnen één eigenaar/rijder/auto/trackId/race dezelfde combinatie van pitpunten en lane-tijd als retry, ook na opnieuw verbinden.
 - `runtime_settings.capture_enabled` en `observation_enabled`, plus `account_policy.capture_enabled`, `personal_fit_enabled` en `serving_enabled` zijn vereist. Lezen controleert opnieuw apparaat, beleid, versie, `updated_at` en `retention_source_days`. Bij nieuwe opname wordt per sleutel opgeruimd tot maximaal 50 recente bezoeken. Verlopen rijen van inactieve sleutels worden niet geserveerd; er is geen nieuwe periodieke opruimtaak. Bij lockconflict mag de optionele opname vervallen.
 
+## Controle van de hele schrijfroute (19 december 2026)
+
+De meetbatch (`pit_in`, `pit_service_completed`, `pit_out`) is **niet** de bron van V2.
+De servicemarker kan tegelijk met de uitrit komen en geeft een aanvraag aan, niet het
+bewijs van een uitgevoerde bandenwissel. `ObserveTick` meet afzonderlijk tijdens Race:
+onder meer sterke sessie uit de plugin, racing-fase, geldige speler, geen tow of
+neutralisatie, ononderbroken klok, ronden en positie. In de pits starten zonder inrit
+of eindigen zonder uitrit sluit geen bezoek. `AttachPending` vereist dezelfde context,
+buiten de pits, binnen tien seconden; overdracht aan één frame is geen netwerk-ACK.
+Een leeg `latest`-blok bewijst dus niets over eerdere frames. Zonder drie groene
+passages kan een geldig bruto bezoek nog steeds worden opgeslagen. Nul rijen is
+niet de publicatiedrempel en kan niet uit bandenobservaties worden verklaard.
+
+`20261219022000_personal_pit_loss_source.sql` controleert het bezoek **vóór** het
+aanvullen van de PACE-identiteit in `simhub_pace_identity_fill_v1`. Voorheen kon een
+ontbrekende `trackId` uit het vorige frame een nieuw bezoek ten onrechte kwalificeren.
+Zonder eigen baan/auto, tijdens start, buiten `racing` of nog in de pits vervalt alleen
+het blok. De bestaande PACE-overdracht blijft werken. De connector leert bovendien geen
+pitpunten van bij draadprecisie samenvallende uiteinden (ook 1 = 0). Geen backfill.
+De gelijknamige rollback in `supabase/rollbacks` herstelt alleen de vorige helper;
+voer die vóór oudere rollbacks uit. Beide richtingen stoppen bij definitiedrift.
+
+```sh
+qa=tools/simhub-plugin/3SM.EnduranceConnector.DiagnosticsTests
+(cd "$qa" && dotnet run -- --only-pit-visits) &&
+node --experimental-strip-types supabase/tests/personal-pit-loss-race.mjs "$qa/bin/Debug/net8.0/pit-visit-v3.json"
+```
+
+Gebruik Node 22.22 en de synthetische diagnostiek, nooit echte opnamen. De proef
+gebruikt de volledige uitritenvelop na een gesimuleerde tankstop, Edge-parser en
+snapshot-DTO, de schemakloon van 21 november met gerichte migraties, de echte
+`simhub_persist_v3` als `service_role`, beide triggers en de eigenaar-RPC. Alleen
+ontvangstcontext (actuele klok, sequentie en serververzoek) wordt voor de replay
+gezet. Eén paar van 50 s bruto, inclusief 10 s stilstand, met 16 s referentie levert
+`insufficient`, geen netto-uitkomst. Geen SimHub-host, HTTP- of live-ontvangstproef.
+
 ## Lezen
 
 Alleen `authenticated` kan `public.pitwall_pit_loss_learned_v2(p_car text,p_track_id integer,p_driver text)` uitvoeren, uitsluitend voor `auth.uid()`. `source`: `unauthenticated`, `missing_context`, `none`, `insufficient` of `personal`. `samples` telt de grootste groep gepaarde bezoeken met onderling maximaal 0,01 ronde verschil per pitpunt, ook over start/finish. Bij gelijke grootte wint de recentste groep.

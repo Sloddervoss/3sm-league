@@ -92,6 +92,39 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         public static IrSdkImage Parse(byte[] image, int length)
         {
+            return Parse(image, length, null);
+        }
+
+        // Owned by one reader under its lock. Only the descriptor dictionary is
+        // shared; never cache the rotating slot, data bytes or scalar results.
+        internal sealed class VariableLayout
+        {
+            private byte[] _headers;
+            private Dictionary<string, IrSdkVariable> _variables;
+
+            internal Dictionary<string, IrSdkVariable> Resolve(byte[] image, int offset, int count)
+            {
+                int size = count * VariableHeaderSize;
+                if (_headers != null && _headers.Length == size)
+                {
+                    // Each 144-byte header is an exact multiple of eight. Include
+                    // every byte, including units; tick and table size alone prove nothing.
+                    int i = 0;
+                    while (i < size && BitConverter.ToInt64(image, offset + i) == BitConverter.ToInt64(_headers, i))
+                        i += sizeof(long);
+                    if (i == size) return _variables;
+                }
+
+                var headers = new byte[size];
+                if (size != 0) Buffer.BlockCopy(image, offset, headers, 0, size);
+                _variables = ReadVariables(headers, size, 0, count);
+                _headers = headers;
+                return _variables;
+            }
+        }
+
+        internal static IrSdkImage Parse(byte[] image, int length, VariableLayout layout)
+        {
             if (image == null) return null;
             if (length <= 0 || length > image.Length) return null;
             if (length < MinimumHeaderBytes) return null;
@@ -116,12 +149,27 @@ namespace ThreeSM.EnduranceConnector
                 if ((long)varHeaderOffset + (long)numVars * VariableHeaderSize > length) return null;
             }
 
-            // varBuf[0] is de buffer die de sim voor lezers klaarzet; tickCount dient alleen
-            // als bewijs dat er een frame is.
+            // Rotating slots: slot zero can lag behind, repeating a stale lap/time
+            // across a crossing. Use the highest buffer tick, not SessionTick.
+            if (length < MinimumHeaderBytes + (numBuf - 1) * 16) return null;
             var tickCount = ReadInt32(image, length, 48);
             var bufOffset = ReadInt32(image, length, 52);
+            for (var slot = 1; slot < numBuf; slot++)
+            {
+                var tick = ReadInt32(image, length, 48 + slot * 16);
+                if (tick <= tickCount) continue;
+                tickCount = tick;
+                bufOffset = ReadInt32(image, length, 52 + slot * 16);
+            }
             if (bufOffset < 0 || (long)bufOffset + bufLen > length) return null;
 
+            var variables = layout == null ? ReadVariables(image, length, varHeaderOffset, numVars)
+                : layout.Resolve(image, varHeaderOffset, numVars);
+            return new IrSdkImage(image, length, headerVersion, status, tickRate, tickCount, bufOffset, bufLen, variables);
+        }
+
+        private static Dictionary<string, IrSdkVariable> ReadVariables(byte[] image, int length, int varHeaderOffset, int numVars)
+        {
             var variables = new Dictionary<string, IrSdkVariable>(numVars, StringComparer.Ordinal);
             for (var index = 0; index < numVars; index++)
             {
@@ -141,7 +189,7 @@ namespace ThreeSM.EnduranceConnector
                 variables[name] = variable; // laatste wint: een dubbele naam is geen crash
             }
 
-            return new IrSdkImage(image, length, headerVersion, status, tickRate, tickCount, bufOffset, bufLen, variables);
+            return variables;
         }
 
         public bool HasVariable(string name)
@@ -161,7 +209,7 @@ namespace ThreeSM.EnduranceConnector
                 if (position < _dataOffset || position >= (long)_dataOffset + _dataLength
                     || position >= _length || _image[position] > 1) return null;
             }
-            return ReadNumber(name);
+            return Connected ? ReadElement(variable, 0) : null;
         }
 
         /// <summary>
@@ -201,7 +249,13 @@ namespace ThreeSM.EnduranceConnector
             if (!Connected || string.IsNullOrEmpty(name) || _variables == null) return null;
             IrSdkVariable variable;
             if (!_variables.TryGetValue(name, out variable)) return null;
+            return ReadElement(variable, index);
+        }
 
+        // The descriptor belongs to this image. Reuse its lookup only within the
+        // image; even a partially truncated array needs per-element validation.
+        private double? ReadElement(IrSdkVariable variable, int index)
+        {
             if (index < 0 || index >= variable.Count) return null;
             var size = SizeOf(variable.Type);
             if (size <= 0) return null;
@@ -236,6 +290,91 @@ namespace ThreeSM.EnduranceConnector
             }
             if (double.IsNaN(value) || double.IsInfinity(value)) return null;
             return value;
+        }
+
+        internal static void PopulateLineEvidence(TelemetrySample sample, IrSdkImage image,
+            string sessionType, bool uniquePlayer, int? completed, RawChannelReader channels, string playerName)
+        {
+            sample.Line = null;
+            if (!sample.LineV1Enabled || !uniquePlayer || image == null || !image.Connected
+                // FirstNonEmpty may prefer a stale snapshot name to a changed player row.
+                || string.IsNullOrWhiteSpace(playerName) || playerName.Trim() != sample.CurrentDriverName
+                || sample.SdkTick != image.TickCount || !(completed >= 0 && completed < 100000)
+                || completed != image.ReadScalar("LapCompleted", TypeInt) || sample.LapNumber != completed + 1
+                || sample.ResetSourceLap != sample.LapNumber || image.ReadScalar("SessionState", TypeInt) != 4
+                || image.ReadScalar("PlayerTrackSurface", TypeInt) != 3 || image.ReadScalar("OnPitRoad", TypeBool) != 0
+                || image.ReadScalar("PlayerCarInPitStall", TypeBool) != 0)
+                return;
+
+            var c = sample.ObservationLapContext;
+            var uid = image.ReadScalar("SessionUniqueID", TypeInt);
+            var flags = image.ReadScalar("SessionFlags", TypeBitField);
+            var incidents = image.ReadScalar("PlayerCarMyIncidentCount", TypeInt);
+            var distance = image.ReadScalar("LapDistPct", TypeFloat);
+            var player = image.ReadScalar("PlayerCarIdx", TypeInt);
+            if (c == null || !(uid > 0) || (c.SessionUniqueId.HasValue && c.SessionUniqueId != uid)
+                || !c.SessionNumber.HasValue || c.SessionNumber != image.ReadScalar("SessionNum", TypeInt)
+                || !flags.HasValue || !(incidents >= 0) || !(distance >= 0 && distance <= 1)
+                || !(player >= 0 && player < RawChannelReader.CarSlots) || channels == null
+                || player != channels.StopNumber("DriverCarIdx", true)
+                || !channels.LineMatchesIfPresent("PlayerCarIdx", player.Value)
+                || !channels.LineMatchesIfPresent("SessionUniqueID", uid.Value)
+                || !channels.LineMatchesIfPresent("SessionNum", c.SessionNumber.Value)) return;
+            uint simHubFlags;
+            if (!channels.TryLineFlags(out simHubFlags)) return;
+            var combined = (uint)flags.Value;
+            combined |= simHubFlags & ~4u;
+            if ((combined & 0xE0000011u) != 0) return; // start sequence, red, checkered
+            // SessionUniqueID is a telemetry scalar, not a SubSessionID or transport id.
+            if (!c.SessionUniqueId.HasValue)
+                sample.ObservationLapContext = new ObservationLapContext(c.CarId, c.TrackId, c.TrackName,
+                    c.TrackConfig, (int)uid.Value, c.SessionNumber);
+            IrSdkVariable level;
+            bool litres = image._variables.TryGetValue("FuelLevel", out level)
+                && string.Equals(level.Unit, "l", StringComparison.OrdinalIgnoreCase)
+                && channels.PlayerElectric((int)player.Value) == false;
+            sample.Line = new LineSignals {
+                SessionType = sessionType, Distance = distance.Value, Flags = combined,
+                Incidents = (int)incidents.Value, Player = (int)player.Value,
+                Fuel = litres ? CaptureValueRules.FuelLitres(image.ReadScalar("FuelLevel", TypeFloat)) : null,
+                Throttle = image.ReadScalar("Throttle", TypeFloat), Brake = image.ReadScalar("Brake", TypeFloat)
+            };
+            sample.Line.Traffic = image.ReadTraffic(sample.Line);
+        }
+
+        // Positive field coverage requires both complete SDK arrays, not a truncated opponent list.
+        // Nearby in either direction (1% of a lap) is proximity, not a slipstream claim.
+        private bool? ReadTraffic(LineSignals line)
+        {
+            int player = line.Player;
+            double distance = line.Distance;
+            IrSdkVariable surface, position;
+            if (!_variables.TryGetValue("CarIdxTrackSurface", out surface) || surface.Type != TypeInt
+                || (surface.Count != 64 && surface.Count != RawChannelReader.CarSlots)
+                || !_variables.TryGetValue("CarIdxLapDistPct", out position) || position.Type != TypeFloat || position.Count != surface.Count
+                || ReadElement(surface, player) != 3 || ReadElement(position, player) != distance) return null;
+            // Both are 4-byte arrays. Parse bounds the selected slot inside the image;
+            // the player reads above also prove both starts are inside that slot.
+            // Keep individual limits: a missing tail must not mask known proximity.
+            int surfaces = (_dataLength - surface.Offset) / 4;
+            int positions = (_dataLength - position.Offset) / 4;
+            bool covered = true, nearby = false;
+            for (int i = 0; i < surface.Count; i++)
+            {
+                if (i == player) continue;
+                // Missing is neither the SDK's unused -1 nor a valid track reading.
+                int location = i < surfaces ? BitConverter.ToInt32(_image, _dataOffset + surface.Offset + i * 4) : int.MinValue;
+                double other = i < positions ? BitConverter.ToSingle(_image, _dataOffset + position.Offset + i * 4) : double.NaN;
+                if (location == -1 && other == -1) continue;
+                if (i < 64) line.FieldLow |= 1UL << i;
+                else line.FieldHigh |= 1UL << (i - 64);
+                if (location == 1) continue; // stall; approach (2) can still be on track
+                if ((location != 3 && location != 2) || !(other >= 0 && other <= 1)) { covered = false; continue; }
+                var delta = Math.Abs(other - distance);
+                if (Math.Min(delta, 1 - delta) <= .01) nearby = true;
+            }
+            if (nearby) return true;
+            return covered ? (bool?)false : null;
         }
 
         /// <summary>Grootte in bytes van een iRacing-veldtype; 0 = geen numeriek type.</summary>
@@ -306,6 +445,7 @@ namespace ThreeSM.EnduranceConnector
         private MemoryMappedFile _map;
         private MemoryMappedViewAccessor _view;
         private byte[] _buffer;
+        private IrSdkImage.VariableLayout _layout;
         private long _nextOpenAttemptTicks;
         private string _lastError;
         private bool _disposed;
@@ -325,9 +465,10 @@ namespace ThreeSM.EnduranceConnector
             {
                 if (_disposed) return null;
                 if (_view == null && !TryOpenLocked()) return null;
+                int capacity;
                 try
                 {
-                    var capacity = (int)_view.Capacity;
+                    capacity = (int)_view.Capacity;
                     if (capacity < IrSdkImage.MinimumHeaderBytes || capacity > MaxMapBytes)
                     {
                         CloseLocked("onverwachte kaartgrootte: " + capacity.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -342,7 +483,8 @@ namespace ThreeSM.EnduranceConnector
                     return null;
                 }
 
-                var image = IrSdkImage.Parse(_buffer, _buffer == null ? 0 : _buffer.Length);
+                if (_layout == null) _layout = new IrSdkImage.VariableLayout();
+                var image = IrSdkImage.Parse(_buffer, capacity, _layout);
                 if (image == null)
                 {
                     // Eén transparante lezing tijdens een bufferrotatie mag geen 2 s blind
@@ -405,6 +547,7 @@ namespace ThreeSM.EnduranceConnector
             try { if (_map != null) _map.Dispose(); } catch { }
             _view = null;
             _map = null;
+            _layout = null;
             _lastError = reason;
             _nextOpenAttemptTicks = DateTime.UtcNow.Ticks + ReopenBackoffMilliseconds * TimeSpan.TicksPerMillisecond;
         }

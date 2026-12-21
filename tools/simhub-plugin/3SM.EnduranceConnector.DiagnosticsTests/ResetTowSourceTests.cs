@@ -141,7 +141,7 @@ internal static class ResetTowSourceTests
         }
         var path = Path.Combine(Path.GetTempPath(), "reset-tow-" + Guid.NewGuid().ToString("N"), "outbox.json");
         string row = null;
-        var pipeline = new MeasurementPipeline(new MeasurementOutbox(path),
+        var pipeline = new MeasurementPipeline(LegacyFixture.Open(path),
             new MeasurementIdFactory(() => new Guid("12345678-1234-4234-8234-123456789012")),
             new SamplerOptions { ObservationCaptureEnabled = true }, lap =>
             {

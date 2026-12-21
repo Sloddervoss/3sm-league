@@ -137,7 +137,54 @@ internal static class IrSdkReaderTests
             && IrSdkChannels.LatAccel == "LatAccel" && IrSdkChannels.LongAccel == "LongAccel",
             string.Join(",", IrSdkChannels.BrakeLinePressure));
 
-        return 19;
+        SnapshotLayout(check);
+        return 25;
+    }
+
+    private static void SnapshotLayout(Action<string, bool, string> check)
+    {
+        // Exercise Snapshot's real reused byte buffer, without opening a named sim map.
+        using var map = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(null, ImageLength + BufferLength);
+        using var view = map.CreateViewAccessor();
+        using var reader = new IrSdkMemoryReader();
+        typeof(IrSdkMemoryReader).GetField("_view", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic).SetValue(reader, view);
+        var image = BuildImage();
+        view.WriteArray(0, image, 0, image.Length);
+        var first = reader.Snapshot();
+        var start = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; ++i) reader.Snapshot();
+        var bytes = (GC.GetAllocatedBytesForCurrentThread() - start) / 100;
+        check("SDK-20 stable layout avoids rebuilding descriptors", bytes < 512, bytes + " B/snapshot");
+
+        view.Write(BufferOffset, 77f);
+        var same = reader.Snapshot();
+        check("SDK-21 same tick still reads new data", same.TickCount == first.TickCount &&
+            same.ReadScalar("LFspeed", IrSdkImage.TypeFloat) == 77, Number(same, "LFspeed"));
+        view.Write(32, 2);
+        view.Write(64, 4243);
+        view.Write(68, ImageLength);
+        view.Write(ImageLength, 42f);
+        var rotated = reader.Snapshot();
+        check("SDK-22 slot rotation uses latest data", rotated.TickCount == 4243 &&
+            rotated.ReadScalar("LFspeed", IrSdkImage.TypeFloat) == 42, Number(rotated, "LFspeed"));
+        view.Write(VarHeaderOffset + 4, 4);
+        view.Write(ImageLength + 4, 19f);
+        var moved = reader.Snapshot();
+        check("SDK-23 changed offset invalidates even at same tick", moved.ReadScalar("LFspeed", IrSdkImage.TypeFloat) == 19
+            && rotated.ReadScalar("LFspeed", IrSdkImage.TypeFloat) == 42, Number(moved, "LFspeed"));
+        view.Write(VarHeaderOffset + 8, 2);
+        var array = reader.Snapshot();
+        check("SDK-24 changed count vetoes scalar", array.ReadScalar("LFspeed", IrSdkImage.TypeFloat) == null
+            && array.ReadNumber("LFspeed") == 19, Number(array, "LFspeed"));
+        var descriptors = typeof(IrSdkImage).GetField("_variables", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic);
+        string Unit(IrSdkImage frame) => ((System.Collections.Generic.Dictionary<string, IrSdkVariable>)
+            descriptors.GetValue(frame))["LFspeed"].Unit;
+        view.Write(VarHeaderOffset + 112, (byte)'f');
+        var changed = reader.Snapshot();
+        check("SDK-25 unit alone invalidates cached layout", changed.TickCount == array.TickCount &&
+            Unit(array) == "m/s" && Unit(changed) == "f/s", Unit(array) + " -> " + Unit(changed));
     }
 
     private static byte[] BuildImage()

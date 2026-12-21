@@ -127,10 +127,16 @@ internal static class MeasurementObservationLedgerTests
     {
         private readonly IObservationLedgerFileSystem _inner;
         public bool ThrowBeforeReplace;
+        public byte[] SubstituteAfterReplace;
         public WrappedFileSystem(IObservationLedgerFileSystem inner) { _inner = inner; }
         public bool Exists(string path) { return _inner.Exists(path); }
         public long Length(string path) { return _inner.Length(path); }
-        public byte[] ReadAllBytes(string path) { return _inner.ReadAllBytes(path); }
+        public Func<string, byte[], byte[]> OnRead;
+        public byte[] ReadAllBytes(string path)
+        {
+            var bytes = _inner.ReadAllBytes(path);
+            return OnRead == null ? bytes : OnRead(path, bytes);
+        }
         public void WriteTemporary(string path, byte[] bytes) { _inner.WriteTemporary(path, bytes); }
         public void Delete(string path) { _inner.Delete(path); }
         public void Preserve(string source, string destination)
@@ -146,6 +152,7 @@ internal static class MeasurementObservationLedgerTests
         {
             if (ThrowBeforeReplace) throw new IOException("replace before switch");
             _inner.Replace(temp, target, backup);
+            if (SubstituteAfterReplace != null) File.WriteAllBytes(target, SubstituteAfterReplace);
         }
     }
 
@@ -159,6 +166,75 @@ internal static class MeasurementObservationLedgerTests
         return Guid.NewGuid().ToString("D");
     }
 
+    internal static void TransitionSourceChecks(Action<string, bool, string> check)
+    {
+        foreach (var mode in new[] { "same", "timestamp", "counter", "entries", "budget" })
+        {
+            var files = new WrappedFileSystem(new ObservationLedgerFileSystem());
+            var options = new ObservationLedgerOptions();
+            var store = Store(NewDirectory(), null, options, files);
+            var uid = Uid();
+            store.Capture(Candidate(Row(uid)));
+            store.Capture(Candidate(Row(Uid())));
+            var original = File.ReadAllBytes(store.Path);
+            var shared = (byte[])original.Clone();
+            var reads = 0;
+            files.OnRead = (path, bytes) =>
+            {
+                if (path != store.Path || ++reads > 2) return bytes;
+                if (reads == 2)
+                {
+                    // Reuse the first buffer, including for a different but valid source.
+                    var text = Utf8.GetString(bytes);
+                    if (mode == "timestamp") text = text.Replace("\"savedAtUtc\":\"2026-", "\"savedAtUtc\":\"2025-");
+                    if (mode == "counter") text = text.Replace("\"deliveredTotal\":0", "\"deliveredTotal\":1");
+                    Utf8.GetBytes(text).CopyTo(shared, 0);
+                    if (mode == "entries") options.MaxEntries = 1;
+                    if (mode == "budget") options.MaxSnapshotBytes = (int)store.ReservedBytes - 1;
+                }
+                return shared;
+            };
+            var status = store.Quarantine(uid, 1, ObservationLedgerReasons.ObservationInvalidTimestamp).Status;
+            var success = mode == "same" || mode == "timestamp";
+            check("OL-source-" + mode, success
+                ? reads == 3 && status == ObservationLedgerTransitionStatus.Committed && !store.IsFailedClosed
+                : reads == 2 && status == ObservationLedgerTransitionStatus.RefusedStoreFailedClosed
+                    && store.IsFailedClosed && EqualsBytes(original, File.ReadAllBytes(store.Path)),
+                "reads=" + reads + " status=" + status);
+        }
+    }
+
+    internal static void SnapshotCaptureChecks(Action<string, bool, string> check)
+    {
+        var directory = NewDirectory();
+        var options = new ObservationLedgerOptions();
+        var ledger = Store(directory, null, options);
+        var rows = Enumerable.Range(0, 64).Select(i => Candidate(Row(Uid(), "Zoë / \"🏁\""))).ToList();
+        var dtos = rows.Select(r => new ObservationLedgerEntryDto(r.Uid, 1, ObservationLedgerState.Pending,
+            r.RowJson, null, Device, Owner, 7, true, r.EnqueuedAtUtc, 0, null)).ToList();
+        var expected = Utf8.GetBytes(MeasurementJson.Serialize(new ObservationLedgerSnapshotDto(
+            1, T0.AddMinutes(2), new ObservationLedgerCountersDto(0, 0, 0), dtos)));
+        var last = rows[63];
+        for (int i = 0; i < 63; i++)
+            if (!ledger.Capture(rows[i]).Captured) throw new InvalidOperationException("snapshot seed");
+        options.MaxSnapshotBytes = checked((int)(ledger.ReservedBytes + 1 + ObservationLedgerBudget.EntryWorstBytes(
+            last.Uid, 1, last.RowJson, last.Binding, last.EnqueuedAtUtc)));
+
+        // Allow the disk image and per-capture overhead, not another full UTF-16 snapshot.
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var result = ledger.Capture(last);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        check("OL-utf8-allocation", result.Captured && allocated < 2L * expected.Length,
+            $"capture allocated {allocated} B for {expected.Length} B");
+        check("OL-utf8-canonical", result.Captured && result.ReservedBytes == options.MaxSnapshotBytes
+            && result.ActualBytes == expected.Length && EqualsBytes(expected, File.ReadAllBytes(ledger.Path))
+            && Store(directory, null, options).EntryCount == 64, "exact quota, DataContract bytes and reopen");
+        options.MaxSnapshotBytes--;
+        var recovered = Store(directory, null, options);
+        check("OL-utf8-quota", !recovered.IsFailedClosed && recovered.EntryCount == 63
+            && recovered.Find(last.Uid, 1) == null, "one byte below worst-state budget restores predecessor");
+    }
+
     public static int Run(Action<string, bool, string> check)
     {
         var count = 0;
@@ -167,6 +243,9 @@ internal static class MeasurementObservationLedgerTests
             check(id, ok, evidence);
             count++;
         }
+
+        TransitionSourceChecks(Check);
+        SnapshotCaptureChecks(Check);
 
         // ------------------------------------------------------ real capture/file
         var dir = NewDirectory();
@@ -190,6 +269,87 @@ internal static class MeasurementObservationLedgerTests
             && (double)onDiskEntry["pairingGeneration"] == 7
             && onDiskEntry["reason"] == null,
             "echte file bevat exact de eenmalige serializerbytes en de bevroren binding");
+
+        {
+            // Original DataContract snapshot is the disk oracle, not the new encoder.
+            var snapshotRows = new List<ObservationLedgerEntry>();
+            var dtos = new List<ObservationLedgerEntryDto>();
+            string Original() => MeasurementJson.Serialize(new ObservationLedgerSnapshotDto(1, T0,
+                new ObservationLedgerCountersDto(1, 2, 3), dtos));
+            string Snapshot() => ObservationLedgerSnapshotCodec.Serialize(snapshotRows, 1, 2, 3, T0);
+            var exactBytes = Original() == Snapshot();
+            foreach (var text in new[] { frozen, frozen, frozen, frozen, frozen, frozen, "\"\\/é\n\t\u2028🏁" })
+            {
+                var state = (ObservationLedgerState)(dtos.Count % 3);
+                var entry = new ObservationLedgerEntry(Uid(), 1, state, text,
+                    state == ObservationLedgerState.Pending ? null : ObservationLedgerReason.RowInvalid,
+                    Device, Owner, long.MaxValue, true, T0, dtos.Count, dtos.Count == 0 ? null : T0);
+                snapshotRows.Add(entry);
+                dtos.Add(new ObservationLedgerEntryDto(entry.Uid, 1, state, text, entry.ReasonCode,
+                    Device, Owner, long.MaxValue, true, T0, entry.Attempts, entry.NextAttemptUtc));
+                exactBytes &= Original() == Snapshot();
+            }
+            Check("OL-snapshot-exact", exactBytes, "empty, pending, deferred, quarantine, escapes and Unicode");
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var reference = Original();
+            var baseline = GC.GetAllocatedBytesForCurrentThread() - before;
+            before = GC.GetAllocatedBytesForCurrentThread();
+            var encoded = Snapshot();
+            var codecAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Check("OL-snapshot-reuse", codecAllocated < encoded.Length * 2L + 8192,
+                $"warm snapshot allocates final string plus envelope, not row buffers: {codecAllocated} B");
+            Check("OL-snapshot-allocation", reference == encoded && codecAllocated < baseline,
+                $"snapshot bytes allocated {codecAllocated} vs DataContract {baseline}");
+        }
+
+        {
+            var files = new ObservationLedgerFileSystem();
+            var temp = Path.Combine(NewDirectory(), "ledger.tmp");
+            var block = new byte[1024 * 1024];
+            new Random(17).NextBytes(block);
+            files.WriteTemporary(temp, block);
+            var wholeBlock = EqualsBytes(block, File.ReadAllBytes(temp));
+            var small = File.ReadAllBytes(ledgerPath);
+            var start = GC.GetAllocatedBytesForCurrentThread();
+            files.WriteTemporary(temp, small);
+            var tempBytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Check("OL-temp-direct", wholeBlock && EqualsBytes(small, File.ReadAllBytes(temp))
+                && tempBytes < 32 * 1024, $"whole snapshot, truncate, no 64 KiB staging: {tempBytes} B");
+        }
+
+        {
+            var folder = NewDirectory();
+            var ledger = Store(folder);
+            var first = Candidate(Row(Uid(), "Één \"\\/\u2028🏁"));
+            var retryRow = Candidate(Row(Uid(), "Twee"));
+            ledger.Capture(first);
+            var original = File.ReadAllBytes(ledger.Path);
+            Directory.CreateDirectory(ledger.Path + ".tmp");
+            var blocked = ledger.Capture(retryRow);
+            var intact = blocked.Status == ObservationLedgerCaptureStatus.NotCommitted
+                && ledger.ReservationCount == 1 && ledger.EntryCount == 1
+                && EqualsBytes(original, File.ReadAllBytes(ledger.Path));
+            Directory.Delete(ledger.Path + ".tmp");
+            var retried = ledger.Capture(retryRow);
+            var oracle = ledger.Entries.Select(e => new ObservationLedgerEntryDto(e.Uid,
+                e.RecordRevision, e.State, e.RowJson, e.ReasonCode, e.CaptureDeviceId,
+                e.CaptureOwnerUserId, e.PairingGeneration, e.PairingGenerationKnown,
+                e.EnqueuedAtUtc, e.Attempts, e.NextAttemptUtc)).ToList();
+            var expected = Utf8.GetBytes(MeasurementJson.Serialize(new ObservationLedgerSnapshotDto(
+                1, T0.AddMinutes(2), new ObservationLedgerCountersDto(0, 0, 0), oracle)));
+            Check("OL-temp-retry", intact && retried.Captured && ledger.ReservationCount == 0
+                && retried.ReservedBytes == ObservationLedgerBudget.SnapshotWorstBytes(ledger.Entries)
+                && EqualsBytes(original, File.ReadAllBytes(ledger.Path + ".bak"))
+                && EqualsBytes(expected, File.ReadAllBytes(ledger.Path)) && Store(folder).EntryCount == 2,
+                "real tmp failure, exact retry quota, backup and publication");
+            File.WriteAllBytes(ledger.Path, new byte[] { 0xff });
+            var restored = Store(folder);
+            Check("OL-temp-restore", !restored.IsFailedClosed && restored.EntryCount == 1
+                && restored.Find(first.Uid, 1).RowJson == first.RowJson
+                && EqualsBytes(original, File.ReadAllBytes(ledger.Path))
+                && EqualsBytes(new byte[] { 0xff }, File.ReadAllBytes(restored.PreservePath)),
+                "invalid UTF8 preserved; valid backup restored byte for byte");
+        }
 
         var idempotent = store.Capture(candidate);
         Check("OL02", idempotent.Status == ObservationLedgerCaptureStatus.AlreadyCaptured
@@ -217,6 +377,9 @@ internal static class MeasurementObservationLedgerTests
             && store.Capture(mutableCandidate).Captured
             && store.Find(mutableCandidate.Uid, 1).RowJson == mutableFrozen,
             "candidate is een defensieve freeze; een mutatie van de bronrij lekt niet door");
+
+        Check("OL-frozen-reopen", Store(dir).Find(mutableCandidate.Uid, 1).RowJson == mutableFrozen,
+            "frozen bytes survive reopening after source mutation");
 
         string diagnostic;
         var mismatch = ObservationLedgerCandidate.TryCreate(Row(Uid()), Binding(OtherDevice),
@@ -339,6 +502,18 @@ internal static class MeasurementObservationLedgerTests
             && multi.Status == ObservationLedgerCaptureStatus.RefusedQuota,
             "multibyte '+' 1 byte groeit over de exacte grens (entryBudget " + multiBudget
             + " vs " + asciiBudget + "); geen truncatie");
+
+        long Budget(int revision) => ObservationLedgerBudget.EntryWorstBytes(multiCandidate.Uid,
+            revision, multiCandidate.RowJson, multiCandidate.Binding, T0);
+        var worst = Budget(1) + ObservationLedgerBudget.RootWorstBytes();
+        var startBytes = GC.GetAllocatedBytesForCurrentThread();
+        long sum = 0;
+        for (int i = 0; i < 32; i++) sum += Budget(1) + ObservationLedgerBudget.RootWorstBytes();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - startBytes;
+        Check("OL12/repeat", allocated < 4096 && sum == worst * 32,
+            "same frozen row, repeated quota checks allocated " + allocated);
+        Check("OL12/width", Budget(123) == multiBudget + 2 && Budget(1) == multiBudget,
+            "different revision width on identical row reference");
 
         // ------------------------------------------------- deferred/quarantine
         var stateDir = NewDirectory();
@@ -544,6 +719,23 @@ internal static class MeasurementObservationLedgerTests
             && Json(bakReload.Path) != null,
             "corrupte target wordt één keer bewaard; een volledig geldige bak wordt atomair hersteld");
 
+        File.Delete(bakReload.Path);
+        var twice = Store(bakDir);
+        Check("OL24-repeat", !twice.IsFailedClosed && EqualsBytes(bakBytes, File.ReadAllBytes(twice.Path))
+            && EqualsBytes(bakBytes, File.ReadAllBytes(twice.Path + ".bak"))
+            && EqualsBytes(preserved, File.ReadAllBytes(twice.PreservePath)),
+            "corrupt primary never rotates over healthy backup; missing primary recovers again");
+
+        var substituteDir = NewDirectory();
+        var substitute = Store(substituteDir);
+        substitute.Capture(Candidate(Row(Uid())));
+        var substituteFiles = new WrappedFileSystem(new ObservationLedgerFileSystem())
+            { SubstituteAfterReplace = File.ReadAllBytes(substitute.Path) };
+        File.WriteAllBytes(substitute.Path + ".bak", bakBytes);
+        File.WriteAllText(substitute.Path, "{");
+        var substituted = Store(substituteDir, null, null, substituteFiles);
+        Check("OL24-substitute", substituted.IsFailedClosed, "different valid target is not the restored backup");
+
         var unknownDir = NewDirectory();
         var unknownPath = Path.Combine(unknownDir, "observation-ledger-v1.json");
         var unknownBytes = Utf8.GetBytes("{\"version\":2,\"savedAtUtc\":\"2026-11-12T12:00:00.000Z\",\"counters\":{},\"entries\":[]}");
@@ -609,10 +801,13 @@ internal static class MeasurementObservationLedgerTests
         var legacyLedgerPath = legacyLedger.Path;
         var legacySidecarBytes = File.ReadAllBytes(legacyLedgerPath);
         var legacyRow = Row(Uid());
-        var outbox = new MeasurementOutbox(Path.Combine(legacyDir, "measurement-outbox.json"));
+        var outbox = LegacyFixture.Open(Path.Combine(legacyDir, "measurement-outbox.json"));
         string reason;
+        Check("OL-legacy-no-obs", !outbox.EnqueueLap(legacyRow, out reason) && reason == "observation_requires_ledger",
+            "legacy rejects observation payloads independently of caller");
+        legacyRow.Observation = null;
         var enqueued = outbox.EnqueueLap(legacyRow, out reason);
-        var oldOutbox = new MeasurementOutbox(Path.Combine(legacyDir, "measurement-outbox.json"));
+        var oldOutbox = LegacyFixture.Open(Path.Combine(legacyDir, "measurement-outbox.json"));
         oldOutbox.Load();
         var sidecarAfterOldLoad = File.ReadAllBytes(legacyLedgerPath);
         Check("OL29", enqueued && oldOutbox.LapCount == 1
@@ -625,10 +820,11 @@ internal static class MeasurementObservationLedgerTests
         var rollbackDir = NewDirectory();
         var rollbackPath = Path.Combine(rollbackDir, "observation-ledger-v1.json");
         File.WriteAllText(rollbackPath, "{corrupt sidecar", Utf8);
-        var rollbackOutbox = new MeasurementOutbox(Path.Combine(rollbackDir, "measurement-outbox.json"));
+        var rollbackOutbox = LegacyFixture.Open(Path.Combine(rollbackDir, "measurement-outbox.json"));
         var rollbackRow = Row(Uid());
+        rollbackRow.Observation = null;
         rollbackOutbox.EnqueueLap(rollbackRow, out reason);
-        var rollbackLoad = new MeasurementOutbox(Path.Combine(rollbackDir, "measurement-outbox.json"));
+        var rollbackLoad = LegacyFixture.Open(Path.Combine(rollbackDir, "measurement-outbox.json"));
         rollbackLoad.Load();
         var rollbackStore = Store(rollbackDir);
         Check("OL30", rollbackLoad.LapCount == 1 && rollbackStore.IsFailedClosed

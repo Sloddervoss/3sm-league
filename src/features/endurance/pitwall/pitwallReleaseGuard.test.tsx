@@ -22,7 +22,7 @@ it("withdraws the call, not the live driver or measured fuel, in a recovery buil
     lapsUntilPit: null, stopProjection: null, tyres: null, fuel: { tankLitres: 50 } });
   const { container } = render(<DecisionBand live currentDriver="Alex" advice={result.current} />);
   expect(container).toHaveTextContent("Advies tijdelijk uitgeschakeld");
-  expect(container).toHaveTextContent("Nu: Alex");
+  expect(container.querySelector("[data-pitwall-decision-band]")).toBeNull();
   expect(container).not.toHaveTextContent(/PIT OVER|BLIJF BUITEN|bijtanken/i);
   rerender(nowMs + 9000);
   expect(result.current.reasonCode).toBe("stale_telemetry");
@@ -63,7 +63,8 @@ it("does not claim zero laps on a physical set without tyre evidence", () => {
   const {result} = renderHook(() => usePitwallStrategy({strategy:null,nowMs,v3}));
   const {container} = render(<DecisionBand live advice={result.current} />);
   expect(container).not.toHaveTextContent("0 rondes op deze set");
-  expect(container).toHaveTextContent("te weinig metingen op deze set");
+  expect(container).not.toHaveTextContent("te weinig metingen op deze set");
+  expect(container).toHaveTextContent("PIT OVER 15 RONDES · Brandstof · Schatting");
 });
 
 it("keeps V1 server wear descriptive: a grade and one corner cannot advance the stop", () => {
@@ -74,7 +75,8 @@ it("keeps V1 server wear descriptive: a grade and one corner cannot advance the 
   expect(result.current).toMatchObject({decision:"PIT_IN_LAPS",lapsUntilPit:15,binding:"fuel",
     tyreFuel:{tyres:{laps:null,range:null}},tyres:{action:"NO_ADVICE"}});
   const {container} = render(<DecisionBand live advice={result.current} />);
-  expect(container).toHaveTextContent(/geen advies · experimenteel bereik/i);
+  expect(container).not.toHaveTextContent(/geen advies · experimenteel bereik/i);
+  expect(container).toHaveTextContent("PIT OVER 15 RONDES · Brandstof · Schatting");
   expect(container).not.toHaveTextContent(/1–3 rondes|PIT OVER 2 RONDES/);
 });
 

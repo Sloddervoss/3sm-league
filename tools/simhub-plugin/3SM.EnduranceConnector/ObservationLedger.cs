@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Text;
 
 namespace ThreeSM.EnduranceConnector
@@ -204,6 +207,7 @@ namespace ThreeSM.EnduranceConnector
             _recordRevision = recordRevision;
             _state = state;
             _rowJson = rowJson;
+            _requirement = new Lazy<ObservationWireLevel>(() => ObservationWire.Required(rowJson));
             _reason = reason;
             _captureDeviceId = captureDeviceId;
             _captureOwnerUserId = captureOwnerUserId;
@@ -217,6 +221,8 @@ namespace ThreeSM.EnduranceConnector
         public string Uid { get { return _uid; } }
         public int RecordRevision { get { return _recordRevision; } }
         public ObservationLedgerState State { get { return _state; } }
+        private readonly Lazy<ObservationWireLevel> _requirement;
+        internal ObservationWireLevel Requirement { get { return _requirement.Value; } }
         public string RowJson { get { return _rowJson; } }
         public ObservationLedgerReason? Reason { get { return _reason; } }
         public string ReasonCode { get { return _reason.HasValue ? ObservationLedgerReasons.ToToken(_reason.Value) : null; } }
@@ -234,6 +240,32 @@ namespace ThreeSM.EnduranceConnector
             {
                 return new ObservationPairingBinding(_captureDeviceId, _captureOwnerUserId,
                     _pairingGeneration, _pairingGenerationKnown);
+            }
+        }
+
+        // A state transition creates a new entry. Keep the escaped object only
+        // for this immutable instance; failed encodes must remain retryable.
+        private volatile string _snapshotJson;
+        internal string SnapshotJson
+        {
+            get
+            {
+                var cached = _snapshotJson;
+                if (cached != null) return cached;
+                var dto = new ObservationLedgerEntryDto(Uid, RecordRevision, State, RowJson,
+                    ReasonCode, CaptureDeviceId, CaptureOwnerUserId, PairingGeneration,
+                    PairingGenerationKnown, EnqueuedAtUtc, Attempts, NextAttemptUtc);
+                var length = RowJson == null ? 0 : RowJson.Length;
+                using (var stream = new MemoryStream((int)Math.Min(512L + length + length / 4, 64 * 1024)))
+                {
+                    new DataContractJsonSerializer(typeof(ObservationLedgerEntryDto)).WriteObject(stream, dto);
+                    var json = Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
+                    // Non-UTC formatting can depend on the current system time zone.
+                    if (EnqueuedAtUtc.Kind == DateTimeKind.Utc
+                        && (!NextAttemptUtc.HasValue || NextAttemptUtc.Value.Kind == DateTimeKind.Utc))
+                        _snapshotJson = json;
+                    return json;
+                }
             }
         }
 
@@ -341,9 +373,10 @@ namespace ThreeSM.EnduranceConnector
             }
 
             Dictionary<string, object> parsed;
+            int observationBytes;
             try
             {
-                parsed = MeasurementJson.DeserializeDictionary(json);
+                parsed = MeasurementJson.DeserializeDictionary(json, out observationBytes);
             }
             catch (Exception)
             {
@@ -375,7 +408,10 @@ namespace ThreeSM.EnduranceConnector
                 return null;
             }
             double version;
-            if (!TryNumber(observation, "version", out version) || (version != 1 && version != 2))
+            if (!TryNumber(observation, "version", out version) || (version != 1 && version != 2)
+                || !ObservationWire.Valid(parsed, observation, version)
+                || observation.ContainsKey("lineV1") != (row.Observation.LineV1 != null)
+                || (row.Observation.LineV1 != null && observationBytes > ObservationContract.MaxWireBytes))
             {
                 diagnostic = "row_observation_version_invalid";
                 return null;
@@ -432,6 +468,54 @@ namespace ThreeSM.EnduranceConnector
                 return true;
             }
             return false;
+        }
+    }
+
+    internal enum ObservationWireLevel { V1, V2, Line }
+
+    // Frozen bytes are the authority, also after restart. Never reserialize to downgrade.
+    internal static class ObservationWire
+    {
+        internal static ObservationWireLevel Required(string json)
+        {
+            var row = MeasurementJson.DeserializeDictionary(json);
+            var observation = (Dictionary<string, object>)row["observation"];
+            return observation.ContainsKey("lineV1") ? ObservationWireLevel.Line
+                : (double)observation["version"] == 2 ? ObservationWireLevel.V2 : ObservationWireLevel.V1;
+        }
+
+        private static bool Int(Dictionary<string, object> line, string key, int min, int max, out int value)
+        {
+            value = 0;
+            double raw;
+            if (!ObservationLedgerCandidate.TryNumber(line, key, out raw) || !(raw >= min && raw <= max)
+                || Math.Truncate(raw) != raw) return false;
+            value = (int)raw;
+            return true;
+        }
+
+        internal static bool Valid(Dictionary<string, object> row, Dictionary<string, object> observation, double version)
+        {
+            if (row.ContainsKey("lineV1")) return false;
+            object raw;
+            if (!observation.TryGetValue("lineV1", out raw)) return true;
+            var line = raw as Dictionary<string, object>;
+            if (version != 2 || line == null) return false;
+            string type, regime;
+            int start, end, gap, initial, final, coast;
+            if (!ObservationLedgerCandidate.TryString(line, "sessionType", out type)
+                || (type != "Race" && type != "Practice" && type != "Offline Testing")
+                || !ObservationLedgerCandidate.TryString(line, "regime", out regime)
+                || (regime != "free" && regime != "traffic" && regime != "caution" && regime != "unknown")
+                || !Int(line, "startMs", 0, int.MaxValue, out start) || !Int(line, "endMs", 0, int.MaxValue, out end)
+                || end - start < 1000 || end - start > 1800000
+                || !Int(line, "startGapMs", 1, 250, out gap) || !Int(line, "endGapMs", 1, 250, out gap)) return false;
+            var pair = line.ContainsKey("startMl") || line.ContainsKey("endMl");
+            if (pair && (!Int(line, "startMl", 0, 250000, out initial) || !Int(line, "endMl", 0, 250000, out final)
+                || initial - final < 200 || initial - final > 15000)) return false;
+            var pedal = line.ContainsKey("coastMs");
+            return (!pedal || Int(line, "coastMs", 0, end - start, out coast))
+                && line.Count == 6 + (pair ? 2 : 0) + (pedal ? 1 : 0);
         }
     }
 
@@ -523,7 +607,13 @@ namespace ThreeSM.EnduranceConnector
     public sealed class ObservationBindingFence
     {
         private readonly object _gate = new object();
+        private readonly object _publication = new object();
         private ObservationPairingBinding _current;
+
+        internal bool SampleCurrent(ObservationPairingBinding expected)
+        {
+            lock (_publication) { return SameBinding(_current, expected); }
+        }
 
         public ObservationBindingFence(ObservationPairingBinding initial)
         {
@@ -537,7 +627,7 @@ namespace ThreeSM.EnduranceConnector
 
         public void Rebind(ObservationPairingBinding next)
         {
-            lock (_gate) { _current = next; }
+            lock (_gate) { lock (_publication) { _current = next; } }
         }
 
         internal bool TryExecuteIfCurrent(ObservationPairingBinding expected, Action action)
@@ -572,13 +662,42 @@ namespace ThreeSM.EnduranceConnector
     /// <summary>Bounded schema arithmetic; no string.Length estimates.</summary>
     internal static class ObservationLedgerBudget
     {
+        private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
+        private static readonly Lazy<long> Root = new Lazy<long>(MeasureRoot);
+        // The store budgets the same frozen rows repeatedly during admission and
+        // commit. Weak identity keys never keep a row alive; values contain no IDs.
+        private sealed class Size { internal readonly long Bytes; internal Size(long bytes) { Bytes = bytes; } }
+        private static readonly ConditionalWeakTable<string, Size> Sizes = new ConditionalWeakTable<string, Size>();
+
         internal static long Utf8(string value)
         {
-            return new UTF8Encoding(false, true).GetByteCount(value);
+            return StrictUtf8.GetByteCount(value);
         }
 
         /// <summary>Exact worst-state bytes of one entry, including JSON escaping.</summary>
         internal static long EntryWorstBytes(string uid, int recordRevision, string rowJson,
+            ObservationPairingBinding binding, DateTime enqueuedAtUtc)
+        {
+            // Only reuse when every other field has invariant encoded width:
+            // three unescaped ASCII UUIDs, revision 1, fixed UTC stamp and the
+            // worst-case constants below. All other shapes use the exact codec.
+            if (rowJson != null && recordRevision == 1 && enqueuedAtUtc.Kind == DateTimeKind.Utc
+                && MeasurementIds.IsUid(uid) && MeasurementIds.IsUid(binding.CaptureDeviceId)
+                && MeasurementIds.IsUid(binding.CaptureOwnerUserId))
+            {
+                Size size;
+                if (Sizes.TryGetValue(rowJson, out size)) return size.Bytes;
+                return CacheMiss(uid, rowJson, binding, enqueuedAtUtc);
+            }
+            return MeasureEntry(uid, recordRevision, rowJson, binding, enqueuedAtUtc);
+        }
+
+        private static long CacheMiss(string uid, string rowJson, ObservationPairingBinding binding, DateTime utc)
+        {
+            return Sizes.GetValue(rowJson, row => new Size(MeasureEntry(uid, 1, row, binding, utc))).Bytes;
+        }
+
+        private static long MeasureEntry(string uid, int recordRevision, string rowJson,
             ObservationPairingBinding binding, DateTime enqueuedAtUtc)
         {
             var dto = new ObservationLedgerEntryDto(uid, recordRevision, ObservationLedgerState.Quarantine,
@@ -588,7 +707,9 @@ namespace ThreeSM.EnduranceConnector
             return Utf8(MeasurementJson.Serialize(dto));
         }
 
-        internal static long RootWorstBytes()
+        internal static long RootWorstBytes() { return Root.Value; }
+
+        private static long MeasureRoot()
         {
             var dto = new ObservationLedgerSnapshotDto(ObservationLedgerSnapshotDto.CurrentVersion,
                 new DateTime(9999, 12, 31, 23, 59, 59, 999, DateTimeKind.Utc),
@@ -717,18 +838,57 @@ namespace ThreeSM.EnduranceConnector
         internal static string Serialize(IList<ObservationLedgerEntry> entries, int captureRefused,
             int quarantineTotal, int deliveredTotal, DateTime savedAtUtc)
         {
-            var dtos = new List<ObservationLedgerEntryDto>(entries.Count);
+            return string.Concat(Parts(entries, captureRefused, quarantineTotal, deliveredTotal, savedAtUtc));
+        }
+
+        internal sealed class Prepared
+        {
+            private static readonly UTF8Encoding Strict = new UTF8Encoding(false, true);
+            private readonly string[] _parts;
+            internal readonly int ByteCount;
+
+            internal Prepared(IList<ObservationLedgerEntry> entries, int captureRefused,
+                int quarantineTotal, int deliveredTotal, DateTime savedAtUtc)
+            {
+                _parts = Parts(entries, captureRefused, quarantineTotal, deliveredTotal, savedAtUtc);
+                // Only complete JSON tokens and ASCII delimiters; no split surrogate pairs.
+                foreach (var part in _parts) ByteCount = checked(ByteCount + Strict.GetByteCount(part));
+            }
+
+            internal byte[] Encode()
+            {
+                var bytes = new byte[ByteCount];
+                int offset = 0;
+                foreach (var part in _parts)
+                    offset += Strict.GetBytes(part, 0, part.Length, bytes, offset);
+                if (offset != ByteCount) throw new SerializationException("Ledger length mismatch");
+                return bytes;
+            }
+        }
+
+        private static string[] Parts(IList<ObservationLedgerEntry> entries, int captureRefused,
+            int quarantineTotal, int deliveredTotal, DateTime savedAtUtc)
+        {
+            // Keep the DataContract envelope (including current counters and time).
+            // Insert only complete serializer-produced objects, never raw RowJson.
+            var snapshot = new ObservationLedgerSnapshotDto(
+                ObservationLedgerSnapshotDto.CurrentVersion, savedAtUtc,
+                new ObservationLedgerCountersDto(captureRefused, quarantineTotal, deliveredTotal),
+                new List<ObservationLedgerEntryDto>());
+            var envelope = MeasurementJson.Serialize(snapshot);
+            if (entries.Count == 0) return new[] { envelope };
+            const string tail = "]}";
+            if (!envelope.EndsWith("\"entries\":[]}", StringComparison.Ordinal))
+                throw new SerializationException("Unexpected observation ledger envelope");
+
+            var parts = new string[checked(entries.Count * 2 + 1)];
+            parts[0] = envelope.Substring(0, envelope.Length - tail.Length);
             for (var index = 0; index < entries.Count; index++)
             {
-                var entry = entries[index];
-                dtos.Add(new ObservationLedgerEntryDto(entry.Uid, entry.RecordRevision, entry.State,
-                    entry.RowJson, entry.ReasonCode, entry.CaptureDeviceId, entry.CaptureOwnerUserId,
-                    entry.PairingGeneration, entry.PairingGenerationKnown, entry.EnqueuedAtUtc,
-                    entry.Attempts, entry.NextAttemptUtc));
+                parts[index * 2 + 1] = entries[index].SnapshotJson;
+                parts[index * 2 + 2] = index == entries.Count - 1 ? tail : ",";
             }
-            return MeasurementJson.Serialize(new ObservationLedgerSnapshotDto(
-                ObservationLedgerSnapshotDto.CurrentVersion, savedAtUtc,
-                new ObservationLedgerCountersDto(captureRefused, quarantineTotal, deliveredTotal), dtos));
+            return parts;
         }
     }
 

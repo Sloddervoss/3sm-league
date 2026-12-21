@@ -43,6 +43,14 @@ describe("mapLearnedPitLoss", () => {
     expect(result).toMatchObject({ lossSeconds: null, lastLaneSeconds: null, lastStandingSeconds: null });
     expect(mapLearnedPitLoss({ source: "none", samples: 0 })?.lossSeconds).toBeNull();
   });
+  it("bewaakt de grenzen van de v2-metingen", () => {
+    for (const lossSeconds of [0, 300]) expect(mapLearnedPitLoss({ source: "personal", samples: 3, lossSeconds })).toBeNull();
+    for (const lastLaneSeconds of [2, 301]) expect(mapLearnedPitLoss({ source: "insufficient", samples: 0, lastLaneSeconds }))
+      .toMatchObject({ lastLaneSeconds: null, lastStandingSeconds: null });
+    for (const lastStandingSeconds of [200, 181, -1, NaN]) expect(mapLearnedPitLoss({
+      source: "insufficient", samples: 1, lastLaneSeconds: 200, lastStandingSeconds,
+    })).toMatchObject({ lastLaneSeconds: 200, lastStandingSeconds: null });
+  });
   it("weigert ongeldige aantallen, tijden en onbevoegde antwoorden", () => {
     for (const samples of [2, 3.5, 51, null, "3"]) expect(mapLearnedPitLoss({ source: "personal", samples, lossSeconds: 33 })).toBeNull();
     for (const lossSeconds of [-1, null, Infinity, NaN, "33"]) expect(mapLearnedPitLoss({ source: "personal", samples: 4, lossSeconds })).toBeNull();

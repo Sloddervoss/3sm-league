@@ -44,14 +44,9 @@ export interface FuelCandidate {
   sessions: number;
   exampleIds: string[];
   split: { train: string[]; calibration: string[]; test: string[] };
-  metrics: {
-    mae: number;
-    baselineMae: number;
-    underprediction: number;
-    baselineUnderprediction: number;
-    coverage: number;
-    relativeWidth: number;
-    relativeDrift: number;
+  metrics: FuelMetrics & {
+    perSession: FuelMetrics[];
+    equalSession: FuelMetrics;
     sessionMae: number[];
   };
   eligible: boolean;
@@ -64,6 +59,58 @@ function quantile(values: number[], fraction: number): number {
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
 const plausible = (value: number) => Number.isFinite(value) && value >= 0.2 && value <= 15;
 
+export interface FuelPair {
+  prediction: number;
+  radius: number;
+  baseline: number;
+  actual: number;
+}
+
+export interface FuelMetrics {
+  mae: number;
+  baselineMae: number;
+  underprediction: number;
+  baselineUnderprediction: number;
+  coverage: number;
+  width: number;
+  relativeWidth: number;
+  relativeDrift: number;
+}
+
+/** Within one race: litres, mean positive shortfall (including zeros), interval
+ * hit rate, full width and median ratio drift. Never impute an empty group. */
+export function fuelMetrics(rows: readonly FuelPair[]): FuelMetrics | null {
+  if (!rows.length) return null;
+  const errors = rows.map(r => r.actual - r.prediction);
+  const baseline = rows.map(r => r.actual - r.baseline);
+  const width = mean(rows.map(r => 2 * r.radius));
+  return {
+    mae: mean(errors.map(Math.abs)), baselineMae: mean(baseline.map(Math.abs)),
+    underprediction: mean(errors.map(x => Math.max(0, x))),
+    baselineUnderprediction: mean(baseline.map(x => Math.max(0, x))),
+    coverage: mean(errors.map((x, i) => Number(Math.abs(x) <= rows[i].radius))),
+    width, relativeWidth: width / median(rows.map(r => r.prediction))!,
+    relativeDrift: Math.abs(median(rows.map(r => r.actual / r.prediction))! - 1),
+  };
+}
+
+export function equalRaceMetrics(races: readonly FuelMetrics[]): FuelMetrics | null {
+  if (!races.length) return null;
+  const result = { ...races[0] };
+  for (const key of Object.keys(result) as (keyof FuelMetrics)[]) {
+    result[key] = mean(races.map(r => r[key]));
+  }
+  return result;
+}
+
+function passes(metrics: FuelMetrics) {
+  const p = FUEL_CANDIDATE_POLICY;
+  return metrics.baselineMae > 0 && metrics.mae <= metrics.baselineMae * (1 - p.minimumImprovement)
+    && metrics.underprediction <= metrics.baselineUnderprediction
+    && metrics.coverage >= p.nominalCoverage && metrics.relativeWidth <= p.maximumRelativeWidth
+    && metrics.relativeDrift <= p.maximumRelativeDrift;
+}
+
 /** Deterministic lag-ratio model. Entire sessions are held out in chronological order.
  * Unknown, duplicate, mixed-owner/context or causally inconsistent input fails closed.
  * This function does not authorize promotion and does not assert production accuracy.
@@ -74,13 +121,13 @@ export function fitFuelCandidate(examples: readonly FuelExample[], asOf: number)
   const ids = new Set<string>();
   const groups = new Map<string, FuelExample[]>();
   for (const row of examples) {
-    if (!row.id || !row.owner || !row.context || !row.session || !row.qualified || ids.has(row.id)
+    if (!row.id || !row.owner || !row.context || !row.session || row.qualified !== true || ids.has(row.id)
       || row.owner !== first.owner || row.context !== first.context
       || !plausible(row.previousLitres) || !plausible(row.usedLitres)
       || ![row.sessionStartedAt, row.featureKnownAt, row.targetStartedAt, row.labelKnownAt].every(Number.isFinite)
       || row.sessionStartedAt > row.featureKnownAt || row.featureKnownAt >= row.targetStartedAt
       || row.targetStartedAt >= row.labelKnownAt || row.labelKnownAt > asOf
-      || row.baselineSamples.length > 1000 || row.baselineSamples.length < 3
+      || !Array.isArray(row.baselineSamples) || row.baselineSamples.length > 1000 || row.baselineSamples.length < 3
       || !row.baselineSamples.every(plausible)) return null;
     ids.add(row.id);
     const group = groups.get(row.session) ?? [];
@@ -101,28 +148,25 @@ export function fitFuelCandidate(examples: readonly FuelExample[], asOf: number)
   const test = rows(split.test);
   const ratio = median(train.map((row) => row.usedLitres / row.previousLitres))!;
   const radius = quantile(calibration.map((row) => Math.abs(row.usedLitres - row.previousLitres * ratio)), 0.9);
-  const predictions = test.map((row) => row.previousLitres * ratio);
-  const baselines = test.map((row) => estimateFuelPerLap(row.baselineSamples).perLap!);
-  const errors = predictions.map((value, i) => Math.abs(value - test[i].usedLitres));
-  const metrics = {
-    mae: mean(errors),
-    baselineMae: mean(baselines.map((value, i) => Math.abs(value - test[i].usedLitres))),
-    underprediction: mean(predictions.map((value, i) => Math.max(0, test[i].usedLitres - value))),
-    baselineUnderprediction: mean(baselines.map((value, i) => Math.max(0, test[i].usedLitres - value))),
-    coverage: mean(errors.map((error) => error <= radius ? 1 : 0)),
-    relativeWidth: 2 * radius / median(predictions)!,
-    relativeDrift: Math.abs(median(test.map((row) => row.usedLitres / row.previousLitres))! / ratio - 1),
-    sessionMae: split.test.map((session) => mean(test.flatMap((row, i) => row.session === session ? [errors[i]] : []))),
+  const pairs: (FuelPair & { session: string })[] = [];
+  for (const row of test) {
+    const baseline = estimateFuelPerLap(row.baselineSamples).perLap;
+    if (baseline == null) return null;
+    pairs.push({ session: row.session, prediction: row.previousLitres * ratio, radius, baseline, actual: row.usedLitres });
+  }
+  // Keep the original lap-weighted gates AND require equal weight for each race.
+  const perSession = split.test.map(key => fuelMetrics(pairs.filter(r => r.session === key))!);
+  const equalSession = equalRaceMetrics(perSession)!;
+  const metrics = { ...fuelMetrics(pairs)!, perSession, equalSession, sessionMae: perSession.map(r => r.mae),
+    // Keep the original pooled checks bit-for-bit at policy boundaries.
+    relativeWidth: 2 * radius / median(pairs.map(r => r.prediction))!,
+    relativeDrift: Math.abs(median(test.map(row => row.usedLitres / row.previousLitres))! / ratio - 1),
   };
   const p = FUEL_CANDIDATE_POLICY;
   return {
     policyVersion: p.version, featureVersion: p.featureVersion,
     owner: first.owner, context: first.context, trainedThrough: Math.max(...examples.map((row) => row.labelKnownAt)),
     ratio, radius, sessions: sessions.length, exampleIds: [...ids].sort(), split, metrics,
-    eligible: metrics.baselineMae > 0 && metrics.mae <= metrics.baselineMae * (1 - p.minimumImprovement)
-      && metrics.underprediction <= metrics.baselineUnderprediction
-      && metrics.coverage >= p.nominalCoverage && metrics.relativeWidth <= p.maximumRelativeWidth
-      && metrics.relativeDrift <= p.maximumRelativeDrift
-      && predictions.every(plausible),
+    eligible: passes(metrics) && passes(equalSession) && pairs.every(r => plausible(r.prediction)),
   };
 }

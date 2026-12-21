@@ -26,6 +26,7 @@ const modules = new Map([
       telemetry:{device_id:'sim',received_at:now,captured_at:now,v3_normalized:{...fixtureV3,capturedAt:now}}};
     window.fixture = async name => {
       if (window.pending) await window.pending;
+      if (name==='get_simhub_update_fleet') return {data:[{device_id:'sim',installed:null,minimum:null,recommended:null,required:false,available:false}],error:null};
       return {data:name==='get_simhub_fleet'?[row]:name==='get_simhub_device_details'?detail:null,error:null};
     };
     window.refresh = () => {

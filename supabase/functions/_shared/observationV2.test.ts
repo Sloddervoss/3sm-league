@@ -13,13 +13,16 @@ Deno.test("normal upgrade metadata is optional, policy/capability scoped and hop
   const allow = { captureAllowed: true, policyVersion: 1 };
   for (const mode of ["off", "unavailable"]) equal(observationUpgradeMetadata(mode, allow, true, device, "owner"), {});
   const second = { captureAllowed: true, policyVersion: 2 };
-  equal(observationUpgradeMetadata("on", second, true, device, "owner"), { identity: { deviceId: device, ownerUserId: "owner" }, observationSchemas: [1, 2] });
-  equal(observationUpgradeMetadata("on", second, false, device, "owner"), { identity: { deviceId: device, ownerUserId: "owner" } });
-  equal(observationUpgradeMetadata("on", second, true, device, null), {});
+  const client = [{ connectorVersion: "0.7.6.12" }, { revision: 1, supported: { lapSummaries: 1 } }] as const;
+  const identity = { deviceId: device, ownerUserId: "owner" };
+  equal(observationUpgradeMetadata("on", second, true, device, "owner"), { identity });
+  equal(observationUpgradeMetadata("on", second, true, device, null, ...client), {});
   for (const policy of [undefined, { captureAllowed: false, policyVersion: null }, { captureAllowed: false, policyVersion: 2 }, { captureAllowed: true, policyVersion: 3 }])
-    equal(observationUpgradeMetadata("on", policy, true, device, "owner"), {});
-  equal(observationUpgradeMetadata("on", allow, false, device, "owner"), { identity: { deviceId: device, ownerUserId: "owner" } });
-  equal(observationUpgradeMetadata("on", allow, true, device, "owner"), { identity: { deviceId: device, ownerUserId: "owner" }, observationSchemas: [1, 2] });
+    equal(observationUpgradeMetadata("on", policy, true, device, "owner", ...client), {});
+  for (const policy of [allow, second]) {
+    equal(observationUpgradeMetadata("on", policy, false, device, "owner", ...client), { identity });
+    equal(observationUpgradeMetadata("on", policy, true, device, "owner", ...client), { identity, observationSchemas: [1, 2] });
+  }
 });
 
 for (const name of ["clean", "null", "gap", "driver", "context", "fuel-null", "v1"]) {

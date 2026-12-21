@@ -65,6 +65,28 @@ export const observationCaptureMode = (
 
 type ProbeResult = { data: unknown; error: unknown };
 
+// A response-only probe, never a gate on validation of already queued laps.
+// Require the scalar boolean from the service-only, no-argument RPC. Bound
+// the ACK delay even when a transport ignores cancellation.
+export async function probeLineV1(lookup: (signal: AbortSignal) => PromiseLike<ProbeResult>): Promise<boolean> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(null);
+        controller.abort();
+      }, 250);
+    });
+    const result = await Promise.race([lookup(controller.signal), deadline]);
+    return result?.error === null && result.data === true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type ProbeRpc = (
   fn: string,
   args: Record<string, unknown>,

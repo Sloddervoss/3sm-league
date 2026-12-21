@@ -14,7 +14,7 @@ describe("pitwall learning fuel cycle fleet gate", () => {
         if (name === "claim_jobs") {
           return [{ job_id: "job-1", lease_token: "lease-1", kind: "source_validate" }] as T;
         }
-        if (name === "fuel_worker_source") return null as T;
+        if (name === "line_source" || name === "fuel_worker_source") return null as T;
         if (name === "finish_job") return { ok: true } as T;
         throw new Error(`unexpected operation: ${name}`);
       },

@@ -6,6 +6,8 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using ThreeSM.EnduranceConnector;
 
 // T13-S2C2a — observation ACK classification and durable per-row application.
@@ -257,9 +259,97 @@ internal static class MeasurementObservationAckTests
         return true;
     }
 
+    private static void SampleDuringFeedback(Action<string, bool, string> check)
+    {
+        var dir = NewDirectory();
+        var faults = new Faults();
+        var box = LegacyFixture.Open(Path.Combine(dir, "legacy.json"));
+        var identity = new ObservationProducerIdentity("synthetic-token", Binding());
+        ObservationLedgerStore ledger = null;
+        Thread writer = null;
+        using var atAuthority = new ManualResetEventSlim();
+        using var http = new System.Net.Http.HttpClient();
+        using var host = new ObservationProducerHost(box, new MeasurementIdFactory(), identity, () => true, () => true,
+            fence => ledger = Store(dir, fence, faults: faults), new HttpObservationSendTransport(http, 16384),
+            () => "{}", null, () => T0.AddMinutes(2), central: _ =>
+            {
+                if (Thread.CurrentThread == writer) atAuthority.Set();
+                return true;
+            });
+        var row = Row(Uid(401));
+        if (!host.Coordinator.TryCapture(Candidate(row), out _) || ledger.EntryCount != 1)
+            throw new InvalidOperationException("feedback fixture not captured");
+        var resolution = ObservationAckResolver.Resolve(
+            Ack(Series(true, 1, "[" + Id(row.SummaryUid, 1) + "]", "[]", "[]", "[]", null)),
+            Batch(Obs(row)), identity.Binding);
+        TelemetrySample Tick(int tick)
+        {
+            var sample = new TelemetrySample { ObservedAtUtc = T0.AddMilliseconds(500 * tick), SdkTick = tick,
+                ObservedSessionId = "sim-uid42-s3", SessionTimeSeconds = tick * 0.5, LapNumber = 1, OnPitRoad = false };
+            host.Observe(() =>
+            {
+                host.BindSample(sample, new ObservationLapContext("car-1", 123, "Test Track", "Grand Prix", 42, 3));
+                return sample;
+            });
+            return sample;
+        }
+        var first = Tick(1); // segment start still uses the full fence
+        var legacy = Row(Uid(402), observation: false);
+        using var inside = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        faults.OnBeforeSwitch = () =>
+        {
+            inside.Set();
+            if (!release.Wait(30000)) throw new TimeoutException("feedback not released");
+        };
+        var ack = Task.Factory.StartNew(() => ledger.ApplyAck(resolution, T0.AddMinutes(3)),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Task<TelemetrySample> sampleTask;
+        Task<bool> write;
+        bool completed, blocked;
+        try
+        {
+            if (!inside.Wait(10000)) throw new TimeoutException("ACK did not reach switch");
+            sampleTask = Task.Factory.StartNew(() => Tick(2), CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            // Watchdog only. Check ordering, not elapsed time. Start the writer second:
+            // it holds the outbox monitor while waiting for the full fence.
+            completed = sampleTask.Wait(10000) && !ack.IsCompleted;
+            write = Task.Factory.StartNew(() =>
+            {
+                writer = Thread.CurrentThread;
+                return box.EnqueueLap(legacy, out _);
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            blocked = atAuthority.Wait(5000) && SpinWait.SpinUntil(() => write.IsCompleted
+                || (writer.ThreadState & ThreadState.WaitSleepJoin) != 0, 5000) && !write.IsCompleted && !ack.IsCompleted;
+        }
+        finally { release.Set(); }
+        if (!Task.WaitAll(new Task[] { ack, sampleTask, write }, 10000)) throw new TimeoutException("feedback settlement");
+        faults.OnBeforeSwitch = null;
+        var second = sampleTask.Result;
+        check("ACK regular sample before release", completed && first.SegmentId != null && second.SegmentId == first.SegmentId
+            && second.ObservationPairingBinding == identity.Binding && host.Pipeline.Status().AcceptedSamples == 2,
+            "completedBeforeRelease=" + completed + " accepted=" + host.Pipeline.Status().AcceptedSamples);
+        check("ACK write waits for release", blocked && write.Result && box.Contains(legacy.SummaryUid)
+            && ack.Result.Stored && ledger.DeliveredTotal == 1 && ledger.EntryCount == 0,
+            "blocked=" + blocked + " written=" + write.Result + " ack=" + ack.Result.Status);
+        var bound = box.ActiveBinding == identity.BindingKey && box.SampleBinding == identity.BindingKey;
+        host.Stop();
+        check("ACK stop detaches both delegates", bound && box.ActiveBinding == null && box.SampleBinding == null,
+            "boundBeforeStop=" + bound);
+        box.Bind(() => "write", () => "sample");
+        var distinct = box.ActiveBinding == "write" && box.SampleBinding == "sample";
+        box.Bind(null, () => "stale");
+        var detached = box.ActiveBinding == null && box.SampleBinding == null;
+        box.Bind(() => "next");
+        check("ACK delegates clear and fall back to current authority", distinct && detached
+            && box.ActiveBinding == "next" && box.SampleBinding == "next", "distinct=" + distinct + " detached=" + detached);
+    }
+
     public static int Run(Action<string, bool, string> check)
     {
         var count = 0;
+        SampleDuringFeedback(Check);
         void Check(string id, bool ok, string evidence)
         {
             check(id, ok, evidence);
@@ -334,13 +424,18 @@ internal static class MeasurementObservationAckTests
             Ack(Series(true, 1, "[]", "[]", "[" + Id(rowE.SummaryUid, 3) + "]", "[]", null)),
             Batch(Obs(rowE)), Binding());
         var highApply = storeB.ApplyAck(highResolution, T0.AddMinutes(3));
-        Check("OA05 superseded met hogere revisie is Delivered",
-            highResolution.Rows[0].Outcome == ObservationAckClass.Superseded
+        Check("OA05 superseded met hogere revisie is geen bewijs voor r2",
+            highResolution.Rows[0].Outcome == ObservationAckClass.NotDelivered
             && highResolution.Rows[0].AcknowledgedRevision == 3
-            && highApply.Status == ObservationAckApplyStatus.Applied && highApply.Stored
-            && storeB.EntryCount == 0 && storeB.DeliveredTotal == 2,
+            && highApply.Status == ObservationAckApplyStatus.NoChanges && !highApply.Stored
+            && storeB.EntryCount == 1 && storeB.DeliveredTotal == 1,
             "superseded rev=" + highResolution.Rows[0].AcknowledgedRevision
             + " total=" + storeB.DeliveredTotal);
+        var exactRecovery = ObservationAckResolver.Resolve(
+            Ack(Series(true, 1, "[]", "[]", "[" + Id(rowE.SummaryUid, 2) + "]", "[]", null)),
+            Batch(Obs(rowE)), Binding());
+        Check("OA05-retry", storeB.ApplyAck(exactRecovery, T0.AddMinutes(4)).Stored
+            && storeB.EntryCount == 0 && storeB.DeliveredTotal == 2, "exact retry after high revision");
 
         var rowE1 = Row(Uid(35), revision: 2);
         var storeE1 = Store(NewDirectory());
@@ -475,7 +570,7 @@ internal static class MeasurementObservationAckTests
         storeMix.Capture(Candidate(rowMA));
         storeMix.Capture(Candidate(rowMC));
         var legacyPath = Path.Combine(dirMix, "measurement-outbox.json");
-        var legacyOutbox = new MeasurementOutbox(legacyPath);
+        var legacyOutbox = LegacyFixture.Open(legacyPath);
         string reason;
         if (!legacyOutbox.EnqueueLap(rowMB, out reason))
             throw new InvalidOperationException("legacy enqueue: " + reason);
@@ -486,19 +581,10 @@ internal static class MeasurementObservationAckTests
         var mixResolution = ObservationAckResolver.Resolve(mixJson, mixedBatch, Binding());
         var mixApply = storeMix.ApplyAck(mixResolution, T0.AddMinutes(3));
 
-        var fullOutboxBatch = new OutboxBatch();
-        foreach (var offered in mixedBatch.Rows)
-        {
-            fullOutboxBatch.Laps.Add(new OutboxEntry
-            {
-                Uid = offered.Uid,
-                Series = OutboxSeries.Laps,
-                RecordRevision = offered.RecordRevision,
-                RowJson = offered.RowJson,
-                EnqueuedAtUtc = T0
-            });
-        }
-        var legacyAck = MeasurementAckParser.Parse(mixJson, fullOutboxBatch);
+        var fullOutboxBatch = legacyOutbox.Due(T0, 0, 1);
+        // The resolver indexes the mixed wire array; the queue owns only its own rows.
+        var legacyAck = MeasurementAckParser.Parse(Ack(Series(true, 1, "[]", "[]", "[]",
+            "[" + Rejection(mixResolution.Rows[1].Uid, 0, "wear_after_contract") + "]", null)), fullOutboxBatch);
         var legacyOutcome = legacyOutbox.ApplyAck(legacyAck, T0.AddMinutes(3));
         Check("OA12 mixed [OBS,legacy,OBS]: index 1 raakt alleen de legacy-rij en de twee OBS-rijen worden apart afgeleverd",
             mixResolution.Rows.Count == 3
@@ -509,8 +595,8 @@ internal static class MeasurementObservationAckTests
             && mixApply.Status == ObservationAckApplyStatus.Applied
             && mixApply.DeliveredCount == 2 && mixApply.Stored
             && storeMix.EntryCount == 0 && storeMix.DeliveredTotal == 2
-            && !legacyOutbox.Contains(rowMB.SummaryUid)
-            && legacyOutcome.RejectedLaps == 1 && legacyOutcome.ConfirmedLaps == 0,
+            && legacyOutbox.Contains(rowMB.SummaryUid)
+            && legacyOutcome.RejectedLaps == 0 && legacyOutcome.ConfirmedLaps == 0,
             "obsDelivered=" + mixApply.DeliveredCount + " legacyRejected=" + legacyOutcome.RejectedLaps
             + " obsEntries=" + storeMix.EntryCount);
 
@@ -522,7 +608,7 @@ internal static class MeasurementObservationAckTests
         var rowNC = Row(Uid(23));
         storeMix2.Capture(Candidate(rowNA));
         storeMix2.Capture(Candidate(rowNC));
-        var outbox2 = new MeasurementOutbox(Path.Combine(dirMix2, "measurement-outbox.json"));
+        var outbox2 = LegacyFixture.Open(Path.Combine(dirMix2, "measurement-outbox.json"));
         if (!outbox2.EnqueueLap(rowNB, out reason))
             throw new InvalidOperationException("legacy enqueue2: " + reason);
         var batch2 = Batch(Obs(rowNA), Legacy(rowNB), Obs(rowNC));
@@ -532,16 +618,9 @@ internal static class MeasurementObservationAckTests
         var res2 = ObservationAckResolver.Resolve(json2, batch2, Binding());
         var apply2 = storeMix2.ApplyAck(res2, T0.AddMinutes(3));
         var quarantinedA = storeMix2.Find(rowNA.SummaryUid, 1);
-        var legacyBatch2 = new OutboxBatch();
-        foreach (var offered in batch2.Rows)
-        {
-            legacyBatch2.Laps.Add(new OutboxEntry
-            {
-                Uid = offered.Uid, Series = OutboxSeries.Laps, RecordRevision = offered.RecordRevision,
-                RowJson = offered.RowJson, EnqueuedAtUtc = T0
-            });
-        }
-        var legacyOutcome2 = outbox2.ApplyAck(MeasurementAckParser.Parse(json2, legacyBatch2),
+        var legacyBatch2 = outbox2.Due(T0, 0, 1);
+        var legacyOutcome2 = outbox2.ApplyAck(MeasurementAckParser.Parse(Ack(Series(true, 1,
+            "[" + Id(res2.Rows[1].Uid, 1) + "]", "[]", "[]", "[]", null)), legacyBatch2),
             T0.AddMinutes(3));
         Check("OA13 afwijzing op index 0 quarantineert alleen OBS_A; OBS_C en de gezonde legacy-rij gaan door",
             res2.Rows[0].Outcome == ObservationAckClass.Quarantined
@@ -749,6 +828,46 @@ internal static class MeasurementObservationAckTests
             && tempStore.Entries.All(x => x.State == ObservationLedgerState.Deferred),
             "deferred=" + tempApply.DeferredCount + " tokensOk=" + tempTokensOk);
 
+        foreach (var corrupt in new[] { false, true })
+        {
+            var shieldDir = NewDirectory();
+            var shield = Store(shieldDir);
+            foreach (var row in permanentRows.Concat(tempRows)) shield.Capture(Candidate(row));
+            var terminal = shield.ApplyAck(permanentRes, T0.AddMinutes(3));
+            Check("OA18 terminal fallback corrupt=" + corrupt,
+                File.ReadAllBytes(shield.Path).SequenceEqual(File.ReadAllBytes(shield.Path + ".bak")),
+                "terminal ACK alone protects all rows including pending siblings");
+            var deferred = shield.ApplyAck(tempRes, T0.AddMinutes(4));
+            var expectedBytes = File.ReadAllBytes(shield.Path);
+            if (corrupt) File.WriteAllText(shield.Path, "{");
+            else File.Delete(shield.Path);
+            var recovered = Store(shieldDir);
+            Check("OA19 recovery corrupt=" + corrupt,
+                terminal.Status == ObservationAckApplyStatus.Applied && deferred.Status == ObservationAckApplyStatus.Applied
+                && !recovered.IsFailedClosed && expectedBytes.SequenceEqual(File.ReadAllBytes(recovered.Path))
+                && (!corrupt || File.ReadAllText(recovered.PreservePath) == "{")
+                && recovered.QuarantineTotal == permanentRows.Count
+                && permanentRows.All(r => recovered.Find(r.SummaryUid, 1)?.State == ObservationLedgerState.Quarantine)
+                && tempRows.All(r => recovered.Find(r.SummaryUid, 1)?.Attempts == 1
+                    && recovered.Find(r.SummaryUid, 1).NextAttemptUtc == shield.Find(r.SummaryUid, 1).NextAttemptUtc),
+                "complete ACK, counters, siblings and deadlines survive primary loss");
+        }
+
+        foreach (var bulk in new[] { false, true })
+        {
+            var localDir = NewDirectory();
+            var local = Store(localDir);
+            var row = permanentRows[0];
+            local.Capture(Candidate(row));
+            var status = bulk ? local.QuarantineMany(local.Entries.ToArray(), ObservationLedgerReasons.ObservationInvalidTimestamp).Status
+                : local.Quarantine(row.SummaryUid, 1, ObservationLedgerReasons.ObservationInvalidTimestamp).Status;
+            File.Delete(local.Path);
+            var recovered = Store(localDir);
+            Check("OA19 local bulk=" + bulk, status == ObservationLedgerTransitionStatus.Committed
+                && recovered.QuarantineTotal == 1 && recovered.Find(row.SummaryUid, 1)?.State == ObservationLedgerState.Quarantine,
+                "local quarantine survives primary loss");
+        }
+
         var unknownRows = new List<MeasurementLapSummaryRecord>();
         var unknownOffered = new List<ObservationOfferedRow>();
         var unknownReasons = new[] { "observation_invalid_bogus", "weird_new_code" };
@@ -812,7 +931,7 @@ internal static class MeasurementObservationAckTests
         var epochObs = Row(Uid(74));
         var epochLegacy = Row(Uid(75), observation: false);
         epochStore.Capture(Candidate(epochObs));
-        var epochOutbox = new MeasurementOutbox(Path.Combine(dirLegacyEpoch, "measurement-outbox.json"));
+        var epochOutbox = LegacyFixture.Open(Path.Combine(dirLegacyEpoch, "measurement-outbox.json"));
         string epochReason;
         if (!epochOutbox.EnqueueLap(epochLegacy, out epochReason))
             throw new InvalidOperationException("legacy epoch enqueue: " + epochReason);
@@ -820,22 +939,18 @@ internal static class MeasurementObservationAckTests
         var epochJson = Ack(Series(true, 2,
             "[" + Id(epochLegacy.SummaryUid, 1) + "]", "[]", "[]", "[]", null));
         var epochRes = ObservationAckResolver.Resolve(epochJson, epochBatch, Binding());
+        var epochOutboxBatch = epochOutbox.Due(T0, 0, 1);
         epochFence.Rebind(Binding(generation: 8));
+        epochOutbox.Bind(() => MeasurementOutbox.BindingKey(epochFence.Current));
         var epochApply = epochStore.ApplyAck(epochRes, T0.AddMinutes(3));
-        var epochOutboxBatch = new OutboxBatch();
-        epochOutboxBatch.Laps.Add(new OutboxEntry
-        {
-            Uid = epochLegacy.SummaryUid, Series = OutboxSeries.Laps,
-            RecordRevision = 1, RowJson = epochLegacy.ToJson(), EnqueuedAtUtc = T0
-        });
         var epochLegacyApply = epochOutbox.ApplyAck(
             MeasurementAckParser.Parse(epochJson, epochOutboxBatch), T0.AddMinutes(3));
-        Check("OA21c een epochwissel blokkeert OBS maar niet de gezonde legacy-rij uit dezelfde batch",
+        Check("OA21c een epochwissel blokkeert beide delen van dezelfde batch",
             epochApply.Status == ObservationAckApplyStatus.RefusedStaleEpoch
             && epochStore.EntryCount == 1 && epochStore.DeliveredTotal == 0
             && epochRes.Rows[1].LegacyOutcome == ObservationLegacyAckClass.Accepted
-            && !epochOutbox.Contains(epochLegacy.SummaryUid)
-            && epochLegacyApply.ConfirmedLaps == 1,
+            && epochOutbox.Contains(epochLegacy.SummaryUid)
+            && epochLegacyApply.ConfirmedLaps == 0 && epochLegacyApply.BlockError == "stale_offer",
             "obs=" + epochApply.Status + " legacyConfirmed=" + epochLegacyApply.ConfirmedLaps);
 
         fence.Rebind(Binding());
@@ -954,6 +1069,89 @@ internal static class MeasurementObservationAckTests
             && raceStore.EntryCount == 1 && raceStore.DeliveredTotal == 0
             && Counter(raceStore, "deliveredTotal") == 0,
             "race=" + raceApply.Status + " entries=" + raceStore.EntryCount);
+
+        foreach (var mode in new[] { "throw", "rebind", "backup_loss" })
+        {
+            var interruptDir = NewDirectory();
+            var interruptFence = new ObservationBindingFence(Binding());
+            var hooks = new Faults();
+            var interrupted = Store(interruptDir, interruptFence, null, null, hooks);
+            interrupted.Capture(Candidate(rowY));
+            var before = File.ReadAllBytes(interrupted.Path);
+            int switches = 0;
+            hooks.OnBeforeSwitch = delegate
+            {
+                if (++switches != 2) return;
+                if (mode == "throw") throw new IOException("second switch");
+                if (mode == "backup_loss") File.Delete(interrupted.Path + ".bak");
+                else interruptFence.Rebind(Binding(generation: 9));
+            };
+            var result = interrupted.ApplyAck(raceRes, T0.AddMinutes(3));
+            var restarted = Store(interruptDir);
+            Check("OA28 interrupted " + mode, switches == 2 && result.Status == ObservationAckApplyStatus.Uncertain
+                && !result.Stored && result.DeliveredCount == 0 && interrupted.IsFailedClosed
+                && before.SequenceEqual(File.ReadAllBytes(interrupted.Path)) && restarted.EntryCount == 1
+                && restarted.DeliveredTotal == 0, "status=" + result.Status);
+        }
+
+        foreach (var bulk in new[] { false, true })
+        {
+            var hooks = new Faults();
+            var localDir = NewDirectory();
+            var local = Store(localDir, null, null, null, hooks);
+            local.Capture(Candidate(rowY));
+            int switches = 0;
+            hooks.OnBeforeSwitch = delegate { if (++switches == 2) throw new IOException("second switch"); };
+            var status = bulk ? local.QuarantineMany(local.Entries.ToArray(), ObservationLedgerReasons.ObservationInvalidTimestamp).Status
+                : local.Quarantine(rowY.SummaryUid, 1, ObservationLedgerReasons.ObservationInvalidTimestamp).Status;
+            var reopened = Store(localDir);
+            File.Delete(local.Path);
+            var fallback = Store(localDir);
+            Check("OA28 interrupted local bulk=" + bulk, switches == 2
+                && status == ObservationLedgerTransitionStatus.RefusedStoreFailedClosed && local.IsFailedClosed
+                && reopened.Find(rowY.SummaryUid, 1)?.State == ObservationLedgerState.Pending
+                && fallback.Find(rowY.SummaryUid, 1)?.State == ObservationLedgerState.Quarantine,
+                "partial publication is not a commit; primary precedes backup on restart");
+        }
+
+        // Prime with an actual ACK, retain a survivor and append an unproven row.
+        foreach (var target in new[] { "unchanged", "prefix", "suffix" })
+        foreach (var pass in new[] { 1, 2 })
+        {
+            var hooks = new Faults();
+            var folder = NewDirectory();
+            var ledger = Store(folder, faults: hooks);
+            var first = Row(Uid(711));
+            var survivor = Row(Uid(712));
+            var appended = Row(Uid(713));
+            ObservationAckResolution DeliverOne(MeasurementLapSummaryRecord row) =>
+                ObservationAckResolver.Resolve(Ack(Series(true, 1, "[" + Id(row.SummaryUid, 1) + "]",
+                    "[]", "[]", "[]", null)), Batch(Obs(row)), Binding());
+            if (!ledger.Capture(Candidate(first)).Captured || !ledger.Capture(Candidate(survivor)).Captured
+                || !ledger.ApplyAck(DeliverOne(first), T0.AddMinutes(3)).Stored
+                || !ledger.Capture(Candidate(appended)).Captured) throw new InvalidOperationException("prime");
+            var text = File.ReadAllText(ledger.Path);
+            var start = text.IndexOf("Test Driver", StringComparison.Ordinal);
+            var end = text.LastIndexOf("Test Driver", StringComparison.Ordinal);
+            if (start < 0 || end <= start) throw new InvalidOperationException("driver fixture");
+            int switches = 0;
+            hooks.OnBeforeSwitch = delegate
+            {
+                if (++switches != pass || target == "unchanged") return;
+                var stamp = File.GetLastWriteTimeUtc(ledger.Path);
+                var pos = target == "prefix" ? start : end;
+                File.WriteAllBytes(ledger.Path, Utf8.GetBytes(text.Remove(pos, 1).Insert(pos, "B")));
+                File.SetLastWriteTimeUtc(ledger.Path, stamp);
+            };
+            var receipt = ledger.ApplyAck(DeliverOne(survivor), T0.AddMinutes(4));
+            var restart = Store(folder);
+            Check("OA prefix ACK " + target + " read=" + pass, target == "unchanged"
+                ? switches == 2 && receipt.Stored && receipt.DeliveredCount == 1 && restart.DeliveredTotal == 2
+                    && restart.EntryCount == 1 && restart.Find(appended.SummaryUid, 1) != null
+                : switches == pass && ledger.IsFailedClosed && receipt.Status == ObservationAckApplyStatus.Uncertain
+                    && !receipt.Stored && receipt.DeliveredCount == 0 && restart.DeliveredTotal == 1
+                    && restart.EntryCount == 2, "receipt=" + receipt.Status);
+        }
 
         // ------------------------------------------------------- quota/counters
         var dirQuota = NewDirectory();

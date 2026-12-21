@@ -34,7 +34,9 @@ internal static class NormalObservationUpgradeTests
 
     private static ObservationProducerHost Host(ConnectorSettings settings, string path, ObservationReadinessCache cache, HttpClient http)
     {
-        return new ObservationProducerHost(new MeasurementOutbox(path + ".legacy"), new MeasurementIdFactory(),
+        var queue = new MeasurementOutbox(path + ".legacy");
+        queue.Load();
+        return new ObservationProducerHost(queue, new MeasurementIdFactory(),
             new ObservationProducerIdentity(Token, settings.ObservationBinding()), () => settings.ObservationOptIn,
             () => false, fence => new ObservationLedgerStore(path, fence),
             new ObservationReadinessTransportObserver(new HttpObservationSendTransport(http, 16384), cache),
@@ -89,19 +91,29 @@ internal static class NormalObservationUpgradeTests
         ok("fresh-and-missing-fields-default", absent.ObservationOptIn && legacy.ObservationOptIn && !explicitOff.ObservationOptIn
             && !absent.ObservationPairingGeneration.HasValue && !legacy.ObservationPairingGeneration.HasValue);
         var settings = Settings();
-        var cache = new ObservationReadinessCache(() => 1000);
-        var handler = new Handler { Body = Response };
+        var consent = new object();
+        var cache = new ObservationReadinessCache(() => 1000) { WearConsent = () => consent };
+        var handler = new Handler { Body = Response.Insert(1, "\"wearEvidenceV1\":true,") };
         using (var http = new HttpClient(handler))
         {
+            var staleQueue = new MeasurementOutbox(path + ".legacy");
+            staleQueue.Bind(() => Device + "/" + Owner + "/1");
+            ok("prior-epoch", staleQueue.EnqueueLap(MeasurementTransportTests.Lap(new MeasurementIdFactory(), 1), out _));
             using (var host = Host(settings, path, cache, http))
             {
                 var saves = 0;
                 ok("default-existing-implicit-false", !settings.ObservationEnabled && settings.ObservationOptIn && !host.Snapshot().Binding.IsComplete);
+                host.Observe(new TelemetrySample { ObservedAtUtc = T0.AddSeconds(-1), LapNumber = 1, OnPitRoad = true });
                 await Ingest(host, cache, http, Response, _ => Upgrade(settings, path, () => { saves++; File.WriteAllText(path + ".settings", MeasurementJson.Serialize(settings)); }));
+                host.EndSession("session_end");
+                staleQueue.Load();
+                ok("no-pre-upgrade-adoption", staleQueue.Due(T0, 3, 3).IsEmpty && staleQueue.DroppedLaps == 1
+                    && host.Pipeline.Status().QueuedLaps == 0 && host.Pipeline.Status().QueuedEvents == 0);
                 ok("authenticated-durable-upgrade", saves == 1 && settings.ObservationPairingGeneration == 1 && host.Snapshot().Binding.IsComplete && handler.Calls == 1);
                 ok("token-pairing-intact", host.Snapshot().Token == Token && settings.DeviceTokenProtected == "synthetic-protected" && settings.UseCentralRelay);
                 var sample = new TelemetrySample(); host.BindSample(sample, Context);
                 ok("v2-negotiated", sample.ObservationSchemaVersion == 2 && sample.ObservationPairingBinding != null);
+                ok("upgrade-not-wear-consent", cache.WearGrantFor(host.Snapshot().Binding) == null);
                 // Actual sampler -> capture -> durable ledger -> exact serializer bytes.
                 for (var i = 0; i < 4; i++) host.Observe(() =>
                 {
@@ -116,6 +128,7 @@ internal static class NormalObservationUpgradeTests
                 var before = settings.ObservationPairingGeneration;
                 await Ingest(host, cache, http, Response, _ => { throw new Exception("known epoch must not change"); });
                 ok("known-generation-unchanged", settings.ObservationPairingGeneration == before);
+                ok("fresh-bound-wear-consent", handler.Calls == 2 && cache.WearGrantFor(host.Snapshot().Binding) != null);
                 var stale = host.Snapshot(); var stamp = cache.BeginRequest(stale);
                 await host.TransitionAsync(_ => Task.FromResult(new ObservationProducerIdentity("rebound-token", new ObservationPairingBinding(Device, Owner, 3, true))), CancellationToken.None);
                 await host.ObserveIngestAsync(stale, stamp, 202, Response, _ => { saves++; return stale; }, CancellationToken.None);
@@ -172,6 +185,7 @@ internal static class NormalObservationUpgradeTests
         }
         CaptureCases(ok, root);
         await LeaseAndLifetime(ok, root);
+        await LegacyAck(ok, root, Response);
         var export = Environment.GetEnvironmentVariable("NORMAL_OBSERVATION_FIXTURES");
         if (!string.IsNullOrEmpty(export))
         {
@@ -179,6 +193,65 @@ internal static class NormalObservationUpgradeTests
             foreach (var file in Directory.GetFiles(root, "*.json")) File.Copy(file, Path.Combine(export, Path.GetFileName(file)), true);
         }
         return count;
+    }
+
+    private static async Task LegacyAck(Action<string, bool> ok, string root, string body)
+    {
+        long now = 1000;
+        var clockFault = false;
+        var cache = new ObservationReadinessCache(() => clockFault ? throw new Exception() : now);
+        var settings = Settings();
+        var path = Path.Combine(root, "ack.json");
+        using (var http = new HttpClient(new Handler()))
+        using (var host = Host(settings, path, cache, http))
+        {
+            var id = host.Snapshot();
+            var calls = 0;
+            foreach (var mode in new[] { "deny", "clock", "fail", "expired", "swapped-owner", "swapped-schema", "swapped-status" })
+            {
+                calls = 0;
+                var stamp = cache.BeginRequest(id);
+                var first = mode == "deny" ? "{}" : mode == "swapped-owner" ? body.Replace(Owner, Device)
+                    : mode == "swapped-schema" ? body.Replace("[1,2]", "[1]") : body;
+                clockFault = mode == "clock";
+                if (mode == "fail") cache.Fail(stamp, "transport_failure");
+                else cache.Publish(stamp, 202, first);
+                clockFault = false;
+                if (mode == "expired") now += 60000;
+                var before = cache.Snapshot();
+                await host.ObserveIngestAsync(id, stamp, mode == "swapped-status" ? 200 : 202, body,
+                    _ => { calls++; return null; }, CancellationToken.None);
+                var after = cache.Snapshot();
+                ok("ack-" + mode, calls == 0 && before.ReasonCode == after.ReasonCode
+                    && before.SchemaV2 == after.SchemaV2 && before.AcquiredAtMilliseconds == after.AcquiredAtMilliseconds);
+            }
+            var valid = cache.BeginRequest(id);
+            var received = now;
+            cache.Publish(valid, 202, body);
+            now += 59999;
+            await host.ObserveIngestAsync(id, valid, 202, body, _ => Upgrade(settings, path, () => { }), CancellationToken.None);
+            id = host.Snapshot();
+            ok("ack-fresh-upgrade", id.Binding.IsComplete && cache.IsReadyFor(id.Binding, true)
+                && cache.Snapshot().SchemaV2 && cache.Snapshot().AcquiredAtMilliseconds == received);
+            now++;
+            ok("ack-upgrade-original-deadline", !cache.IsReadyFor(id.Binding, true));
+            var next = cache.BeginRequest(id);
+            cache.Publish(next, 202, body);
+            var state = cache.Snapshot();
+            var claim = cache.CaptureEpoch;
+            now += 59999;
+            cache.Publish(next, 202, "{}");
+            await host.ObserveIngestAsync(id, next, 202, body, _ => throw new Exception(), CancellationToken.None);
+            ok("ack-complete-once", state.Ready && ReferenceEquals(state, cache.Snapshot()));
+            cache.Publish(cache.BeginRequest(id), 202, body);
+            ok("ack-fresh-continuous", cache.Snapshot().AcquiredAtMilliseconds == now
+                && cache.AllowsCapture(claim, id.Binding, ObservationWireLevel.V2));
+            var late = cache.BeginRequest(id);
+            cache.Publish(late, 202, body);
+            now += 60000;
+            await host.ObserveIngestAsync(id, late, 202, body, _ => throw new Exception(), CancellationToken.None);
+            ok("ack-complete-expired", !cache.IsReadyFor(id.Binding, true));
+        }
     }
 
     private static async Task LeaseAndLifetime(Action<string, bool> ok, string root)

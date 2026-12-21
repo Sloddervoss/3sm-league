@@ -63,6 +63,8 @@ namespace ThreeSM.EnduranceConnector
             _captureOwnerUserId = captureOwnerUserId;
             _pairingGeneration = pairingGeneration;
             _pairingGenerationKnown = pairingGenerationKnown;
+            IsComplete = _pairingGenerationKnown && _pairingGeneration >= 0
+                && ObservationRules.IsUuid(_captureDeviceId) && ObservationRules.IsUuid(_captureOwnerUserId);
         }
 
         public string CaptureDeviceId { get { return _captureDeviceId; } }
@@ -70,16 +72,7 @@ namespace ThreeSM.EnduranceConnector
         public long PairingGeneration { get { return _pairingGeneration; } }
         public bool PairingGenerationKnown { get { return _pairingGenerationKnown; } }
 
-        public bool IsComplete
-        {
-            get
-            {
-                return _pairingGenerationKnown
-                    && _pairingGeneration >= 0
-                    && ObservationRules.IsUuid(_captureDeviceId)
-                    && ObservationRules.IsUuid(_captureOwnerUserId);
-            }
-        }
+        public bool IsComplete { get; }
     }
 
     /// <summary>
@@ -189,6 +182,25 @@ namespace ThreeSM.EnduranceConnector
         public string Code { get { return _code; } }
         public string Detail { get { return _detail; } }
         public IReadOnlyList<string> OmittedGroups { get { return _omittedGroups; } }
+
+        internal ObservationCaptureResult WithLine(LapAggregate row, MeasurementLineV1Dto line,
+            MeasurementFuelQualityDto restrictedQuality = null)
+        {
+            var o = Observation;
+            if (o == null) return this;
+            var q = restrictedQuality ?? o.FuelQuality;
+            if (line == null && o.LineV1 == null && q == o.FuelQuality) return this;
+            if (line != null && (o.Version != 2 || o.Context == null || !o.Context.SessionUniqueId.HasValue
+                || !o.Context.SessionNumber.HasValue || q == null || q.DriverChanged != false
+                || q.PitRoad != false || q.ResetOrTow != false || q.Refuel == true
+                || row.DriverChanged == true || row.PitLap == true || row.FuelAddedLitresObserved > 0)) return this;
+            var dto = new MeasurementObservationV1Dto(o.Version, o.Capture, o.Interval, o.PitRoad,
+                o.Refuel, o.DriverNameContinuity, o.Context, q, line);
+            var json = MeasurementJson.Serialize(dto);
+            if (ObservationWireBudget.Utf8Bytes(json) > ObservationContract.MaxWireBytes)
+                return Refused(ObservationCaptureCodes.TooLarge, "observation te groot", _omittedGroups);
+            return new ObservationCaptureResult(dto, json, Code, Detail, _omittedGroups);
+        }
 
         public string ToJson()
         {
@@ -714,6 +726,7 @@ namespace ThreeSM.EnduranceConnector
         [DataMember(Name = "driverNameContinuity", Order = 6, EmitDefaultValue = false)] private readonly MeasurementObservationDriverNameContinuityV1Dto _continuity;
         [DataMember(Name = "context", Order = 7, EmitDefaultValue = false)] private readonly MeasurementObservationContextV1Dto _context;
         [DataMember(Name = "fuelQuality", Order = 8, EmitDefaultValue = false)] private readonly MeasurementFuelQualityDto _fuelQuality;
+        [DataMember(Name = "lineV1", Order = 9, EmitDefaultValue = false)] private readonly MeasurementLineV1Dto _lineV1;
 
         public MeasurementObservationV1Dto(int version,
             MeasurementObservationCaptureV1Dto capture,
@@ -721,7 +734,8 @@ namespace ThreeSM.EnduranceConnector
             MeasurementObservationPitRoadV1Dto pitRoad,
             MeasurementObservationRefuelV1Dto refuel,
             MeasurementObservationDriverNameContinuityV1Dto continuity,
-            MeasurementObservationContextV1Dto context, MeasurementFuelQualityDto fuelQuality = null)
+            MeasurementObservationContextV1Dto context, MeasurementFuelQualityDto fuelQuality = null,
+            MeasurementLineV1Dto lineV1 = null)
         {
             _version = version;
             _capture = capture;
@@ -731,6 +745,8 @@ namespace ThreeSM.EnduranceConnector
             _continuity = continuity;
             _context = context;
             _fuelQuality = fuelQuality;
+            if (version != 2 && lineV1 != null) throw new ArgumentException("line_requires_v2");
+            _lineV1 = lineV1;
         }
 
         public int Version { get { return _version; } }
@@ -741,6 +757,29 @@ namespace ThreeSM.EnduranceConnector
         public MeasurementObservationDriverNameContinuityV1Dto DriverNameContinuity { get { return _continuity; } }
         public MeasurementObservationContextV1Dto Context { get { return _context; } }
         public MeasurementFuelQualityDto FuelQuality { get { return _fuelQuality; } }
+        public MeasurementLineV1Dto LineV1 { get { return _lineV1; } }
+    }
+
+    [DataContract]
+    public sealed class MeasurementLineV1Dto
+    {
+        [DataMember(Name = "sessionType", Order = 1)] public string SessionType { get; private set; }
+        [DataMember(Name = "startMs", Order = 2)] public int StartMs { get; private set; }
+        [DataMember(Name = "endMs", Order = 3)] public int EndMs { get; private set; }
+        [DataMember(Name = "startGapMs", Order = 4)] public int StartGapMs { get; private set; }
+        [DataMember(Name = "endGapMs", Order = 5)] public int EndGapMs { get; private set; }
+        [DataMember(Name = "regime", Order = 6)] public string Regime { get; private set; }
+        [DataMember(Name = "startMl", Order = 7, EmitDefaultValue = false)] public int? StartMl { get; private set; }
+        [DataMember(Name = "endMl", Order = 8, EmitDefaultValue = false)] public int? EndMl { get; private set; }
+        [DataMember(Name = "coastMs", Order = 9, EmitDefaultValue = false)] public int? CoastMs { get; private set; }
+
+        public MeasurementLineV1Dto(string sessionType, int startMs, int endMs, int startGapMs,
+            int endGapMs, string regime, int? startMl, int? endMl, int? coastMs)
+        {
+            SessionType = sessionType; StartMs = startMs; EndMs = endMs;
+            StartGapMs = startGapMs; EndGapMs = endGapMs; Regime = regime;
+            StartMl = startMl; EndMl = endMl; CoastMs = coastMs;
+        }
     }
 
     [DataContract]

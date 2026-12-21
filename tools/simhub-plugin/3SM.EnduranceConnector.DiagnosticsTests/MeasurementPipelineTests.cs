@@ -19,7 +19,7 @@ internal static class MeasurementPipelineTests
 
     private static MeasurementPipeline Pipeline(out MeasurementOutbox outbox, string sessionId = "sessie-1")
     {
-        outbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        outbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var sequence = 1;
         var ids = new MeasurementIdFactory(() => new Guid(sequence++, 0, 0, new byte[8]));
         var pipeline = new MeasurementPipeline(outbox, ids);
@@ -27,7 +27,7 @@ internal static class MeasurementPipelineTests
         return pipeline;
     }
 
-    private static void Emit(MeasurementPipeline pipeline, double seconds, int lap, double fuel, bool onPitRoad,
+    private static void Emit(MeasurementPipeline pipeline, double seconds, int lap, double? fuel, bool onPitRoad,
         int? flags = null, double? wearFl = null, double? wearFr = null, double? wearRl = null, double? wearRr = null,
         int? setsUsed = null, string sessionId = null, long? tick = null)
     {
@@ -62,7 +62,8 @@ internal static class MeasurementPipelineTests
 
     public static int Run(Action<string, bool, string> check)
     {
-        var count = 0;
+        var count = LineMeasurementTests.Run(check);
+        count += LineWireTests.Run(check);
         void Check(string id, bool ok, string evidence)
         {
             check(id, ok, evidence);
@@ -147,12 +148,165 @@ internal static class MeasurementPipelineTests
         Check("L14", lapFive != null && lapSix != null && lapFive.PitVisitIds[0] == lapSix.PitVisitIds[0],
             "beide rondes verwijzen naar hetzelfde pitVisitId");
         var wearEvent = pitOutbox.Due(T0.AddSeconds(20), 20, 5).Events
-            .Select(e => e.RowJson).FirstOrDefault(json => json.Contains("wear_refresh_confirmed"));
-        Check("L15", wearEvent != null && wearEvent.Contains("\"fl\":1") && wearEvent.Contains("\"fr\":0"),
-            "de nieuwe linkervoorband is bevestigd en de setgeneratie telt alleen FL");
+            .Select(e => e.RowJson).SingleOrDefault(json => json.Contains("wear_value_changed") && json.Contains("\"fl\":100"));
+        Check("L15", wearEvent != null && wearEvent.Contains("\"fl\":0") && wearEvent.Contains("\"fr\":0")
+            && saved.All(e => !e.RowJson.Contains("wear_refresh_confirmed")),
+            "FL increase retained without claiming a fitted tyre from pit intent and total counter");
         Check("L16", lapSix != null && lapSix.WearObservationIds != null
             && lapSix.WearObservationIds.Any(uid => wearEvent != null && wearEvent.Contains(uid)),
             "de ronde verwijst naar die wear-waarneming");
+
+        void FuelWire(string id, double? exit, double? expected, bool interrupt = false, bool thin = false)
+        {
+            var meter = Pipeline(out var box);
+            for (int i = 0; i < 40; i++)
+                Emit(meter, i * .05, 5, i < 30 ? 40 : 42, i >= 20, PitServiceFlags.FuelFill, wearFl: 90);
+            if (interrupt) meter.Observe(null);
+            Emit(meter, thin ? 1.97 : 2, 6, exit, false, PitServiceFlags.FuelFill, wearFl: 90, tick: 40);
+            for (int i = 41; i < 80; i++) Emit(meter, i * .05, 6, 70, false, wearFl: 90);
+            meter.End("test");
+            var rows = box.Due(T0.AddSeconds(20), 20, 5).Laps.Select(Summary).OrderBy(x => x.LapNumber).ToArray();
+            var json = new MeasurementSender(box, null, null, null).BuildBody("{}", 2, T0.AddSeconds(20), out var batch);
+            Check("PF-wire-" + id, rows.Length == 2 && rows[0].FuelAddedLitresObserved == null
+                && rows[1].FuelAddedLitresObserved == expected && rows[1].PitLap == true
+                && rows[0].PitVisitIds.Single() == rows[1].PitVisitIds.Single()
+                && json != null && batch.Batch.Laps.Count == 2 && !json.Contains("pit_service_completed")
+                && json.Split("\"fuelAddedLitresObserved\"").Length == (expected.HasValue ? 2 : 1),
+                "uitrit op finish: alleen netto op ronde 6, geen uitgevoerde service uit aanvraag");
+        }
+        FuelWire("missing", null, null);
+        FuelWire("negative", 39, null);
+        FuelWire("zero", 40, 0);
+        FuelWire("positive", 43.0015, 3.002);
+        FuelWire("interrupt", 45, null, interrupt: true);
+        FuelWire("thin", 45, 5, thin: true);
+
+        MeasurementLapSummaryDto[] Replay(string mode)
+        {
+            var meter = Pipeline(out var box, "sim-sub11-s3");
+            bool two = mode.StartsWith("two");
+            bool delayed = mode.StartsWith("delay");
+            for (int i = 0; i < 100; i++)
+            {
+                double seconds = i * .05;
+                var s = new TelemetrySample {
+                    ObservedAtUtc = T0.AddSeconds(mode == "thinEntry" && i == 20 ? .97 : seconds),
+                    ObservedSessionId = "sim-sub11-s3", SdkTick = i, SessionTimeSeconds = 100 + seconds,
+                    LapNumber = two || i < (mode == "thinEntry" ? 20 : delayed ? 41 : 40) ? 5 : 6,
+                    OnPitRoad = i >= 20 && i < 40 || two && i >= 60 && (i < 80 || mode == "twoOpen"),
+                    FuelLitres = i < 40 || mode == "twoUnknown" ? 40 : i >= 80 ? 48 : 45,
+                    ResetOrTow = false, CurrentDriverId = "a"
+                };
+                if (delayed && mode != "delay")
+                {
+                    s.ResetSourceLap = i < 40 ? 5 : 6;
+                    s.ResetSourceTime = mode == "delayStale" && i == 40 ? 50 : s.SessionTimeSeconds;
+                    if (mode == "delayLate" && i == 41) s.LapNumber = 5;
+                    if (mode == "delaySwap" && i >= 41) s.CurrentDriverId = "b";
+                }
+                if (i == 80 && (mode == "twoUnknown" || mode == "twoPartial") || i == 40 && mode == "twoFirstUnknown") s.FuelLitres = null;
+                if (mode == "gap" && i == 30 || mode == "missingInside" && i == 39 || mode == "missingOutside" && i == 19) s.SessionTimeSeconds = null;
+                if (mode == "gap" && i > 30 || mode == "gapEntry" && i >= 20) s.SessionTimeSeconds += 20;
+                if (mode == "clockExit" && i == 40 || mode == "clockEntry" && i == 20) s.SessionTimeSeconds = 100 + (i - 1) * .05;
+                if (mode == "delayDupLate" && i == 41) s.LapNumber = 5;
+                if (mode == "delayDupExpired" && i >= 41) s.ObservedAtUtc = s.ObservedAtUtc.AddMilliseconds(210);
+                meter.Observe(s);
+                if (i != 40 || !mode.StartsWith("delayDup")) continue;
+                int repeats = mode == "delayDupLimit" ? 16 : mode == "delayDupOverflow" ? 17 : 1;
+                for (int j = 0; j < repeats; j++)
+                {
+                    var copy = s.At(s.ObservedAtUtc.AddMilliseconds(10 + j));
+                    if (mode == "delayDupConflict") copy.FuelLitres = 0;
+                    if (mode == "delayDupSwap") copy.CurrentDriverId = "b";
+                    if (mode == "delayDupClock") copy.ResetSourceTime += .001;
+                    if (mode == "delayDupRollback") copy.ObservedAtUtc = s.ObservedAtUtc.AddMilliseconds(60);
+                    if (mode == "delayDupPosition") copy.Line = new LineSignals { Distance = .01 };
+                    if (mode == "delayDupOptOut")
+                    {
+                        var binding = box.ActiveBinding;
+                        box.Bind(() => null);
+                        meter.Observe(copy);
+                        box.Bind(() => binding);
+                    }
+                    else meter.Observe(copy);
+                }
+            }
+            meter.End("test");
+            return box.Due(T0.AddSeconds(20), 20, 5).Laps.Select(Summary).OrderBy(x => x.LapNumber).ToArray();
+        }
+        foreach (var mode in new[] { "gap", "gapEntry", "clockEntry", "clockExit", "missingInside", "missingOutside" })
+        {
+            var pair = Replay(mode);
+            Check("PM-" + mode, pair.Length == 2 && pair.All(x => x.PitLap == true && x.FuelAddedLitresObserved == null),
+                "geen peilverschil over onbewezen klokflanken");
+        }
+        foreach (var mode in new[] { "twoUnknown", "twoPartial", "twoFirstUnknown", "twoPlus" })
+        {
+            var row = Replay(mode).Single();
+            Check("PM-" + mode, row.PitVisitIds?.Distinct().Count() == 2 && row.FuelAddedLitresObserved == (mode == "twoPlus" ? 8 : (double?)null),
+                "twee vertrekken: volledig totaal of onbekend");
+        }
+        var openTail = Replay("twoOpen").Single();
+        Check("PM-twoOpen", openTail.PitVisitIds?.Length == 2 && openTail.FuelAddedLitresObserved == 5,
+            "sessie-einde is geen tweede vertrek");
+        var thinRows = Replay("thinEntry");
+        Check("PM-thinEntry", thinRows.Length == 2 && thinRows[0].PitLap != true && thinRows[0].PitVisitIds == null
+            && thinRows[1].PitVisitIds?.Length == 1 && thinRows[1].FuelAddedLitresObserved == 5, "geen bezoek op vorige ronde");
+        foreach (var mode in new[] { "delay", "delaySdk", "delayStale", "delayLate", "delaySwap" })
+        {
+            var pair = Replay(mode);
+            bool sdk = mode == "delaySdk";
+            Check("PM-" + mode, pair.Length == 2 && pair[0].PitLap == true && (pair[1].PitLap == true) == sdk
+                && pair[0].FuelAddedLitresObserved == (mode == "delay" ? 5 : (double?)null)
+                && pair[1].FuelAddedLitresObserved == (sdk ? 5 : (double?)null), "correctie alleen met verse SDK-stap én tellerbevestiging");
+        }
+
+        foreach (var mode in new[] { "delayDup", "delayDupLimit" })
+        {
+            var pair = Replay(mode);
+            Check("PM-" + mode, pair.Length == 2 && pair[0].LapNumber == 5 && pair[1].LapNumber == 6
+                && pair.All(x => x.PitLap == true && x.PitVisitIds?.Length == 1)
+                && pair[0].PitVisitIds[0] == pair[1].PitVisitIds[0]
+                && pair[0].FuelAddedLitresObserved == null && pair[1].FuelAddedLitresObserved == 5,
+                "herhaalde uitrittick: hetzelfde bezoek, alleen vertrekronde +5");
+        }
+        foreach (var mode in new[] { "delayDupConflict", "delayDupSwap", "delayDupClock", "delayDupLate",
+            "delayDupExpired", "delayDupOverflow", "delayDupOptOut", "delayDupRollback", "delayDupPosition" })
+        {
+            var rejected = Replay(mode);
+            Check("PM-" + mode, rejected.All(x => x.FuelAddedLitresObserved == null)
+                && rejected.Any(x => x.LapNumber == 6 && x.PitLap != true && x.PitVisitIds == null),
+                "geen overgedragen uitrit bij conflict, verlopen bevestiging of intrekking");
+        }
+
+        // A complete, measured crossing followed by a pit entry 20 ms later.
+        var lineRows = new List<LapAggregate>();
+        var lineMeter = new MeasurementPipeline(LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json")),
+            new MeasurementIdFactory(), new SamplerOptions { ObservationCaptureEnabled = true },
+            lap => { lineRows.Add(lap); return true; });
+        var pairing = new ObservationPairingBinding("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "11111111-2222-4333-8444-555555555555", 7, true);
+        for (int ms = 9900; ms <= 21000; ms += ms == 20000 ? 20 : 50)
+        {
+            bool pit = ms > 20000 && ms < 20500;
+            var sample = new TelemetrySample {
+                ObservedAtUtc = T0.AddMilliseconds(ms), SdkTick = ms, SessionTimeSeconds = ms / 1000d,
+                LapNumber = 1 + ms / 10000, CurrentDriverId = "a", CurrentDriverName = "Driver",
+                ObservationSchemaVersion = 2, ObservationPairingBinding = pairing, LineV1Enabled = true,
+                ObservationLapContext = new ObservationLapContext("car", 4, "Track", "GP", 42, 3),
+                ObservedSessionId = "sim-sub11-s3", OnPitRoad = pit, InPitStall = false,
+                FuelLitres = 60 - ms * .0003, AirTempC = 20, TrackTempC = 30, LatAccelG = 1, LongAccelG = 0
+            };
+            IrSdkImage.PopulateResetEvidence(sample, LineMeasurementTests.Image(ms, sample.LapNumber.Value, pit ? "pit" : ""));
+            if (!pit) sample.Line = new LineSignals { SessionType = "Race", Distance = ms % 10000 / 10000d,
+                Flags = 4, Traffic = false, Fuel = sample.FuelLitres };
+            lineMeter.Observe(sample);
+        }
+        lineMeter.End("test");
+        var clean = lineRows.Single(x => x.LapNumber == 2);
+        var passage = clean.ObservationResult?.Observation?.LineV1;
+        Check("PM-line", clean.PitLap != true && clean.PitVisitIds == null && passage?.StartMs == 10000
+            && passage.EndMs == 20000 && passage.StartMl == 57000 && passage.EndMl == 54000
+            && lineRows.Single(x => x.LapNumber == 3).PitLap == true, "voltooide lineV1 blijft intact vóór uitgedunde inrit");
 
         // -------------------------------------------------- sessiewissel zonder restart
         pipeline = Pipeline(out var switchOutbox);
@@ -265,6 +419,236 @@ internal static class MeasurementPipelineTests
         Check("L33", batch.Laps.Select(Summary).Any(x => x.SegmentId == gap
             && x.ObservedSessionId == null && x.FuelStartLitres == 60),
             "recovering the Race ID does not backfill the anonymous lap");
+        IdentityGaps(Check);
+        HostFallbacks(Check);
         return count;
+    }
+
+    private static void HostFallbacks(Action<string, bool, string> check)
+    {
+        const string sub = "sim-sub11-s1";
+        using var client = new System.Net.Http.HttpClient();
+        ObservationProducerHost Host(out MeasurementOutbox box)
+        {
+            box = new MeasurementOutbox(Path.Combine(NewDirectory(), "q"));
+            var binding = new ObservationPairingBinding("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                "11111111-2222-4333-8444-555555555555", 7, true);
+            return new ObservationProducerHost(box, new MeasurementIdFactory(),
+                new ObservationProducerIdentity("synthetic", binding), () => false, () => false,
+                _ => throw new InvalidOperationException(), new HttpObservationSendTransport(client, 16384),
+                () => "{}", null, () => T0);
+        }
+        string Tick(ObservationProducerHost host, int i, string id, int? uid = 42, string car = "car")
+        {
+            var sample = new TelemetrySample { ObservedAtUtc = T0.AddMilliseconds(i*50), SdkTick = i,
+                SessionTimeSeconds = i*.05, LapNumber = i < 220 ? 1 : i < 2200 ? 2 : 3,
+                ObservedSessionId = id, FuelLitres = 50-i*.001, CurrentDriverId = "driver",
+                TrackTempC = 30, LatAccelG = 1, OnPitRoad = false };
+            host.BindSample(sample, new ObservationLapContext(car, 123, "Track", "GP", uid,
+                id.EndsWith("-s1") ? 1 : (int?)null));
+            host.Observe(sample);
+            return sample.SegmentId;
+        }
+
+        foreach (var alt in new[] { "sim-event99-s1", "sim-uid42-s1", "sim-event99", "sim-uid42", "sim-sub11" })
+        {
+            using var host = Host(out var box);
+            var first = Tick(host, 0, sub);
+            bool isolated = true;
+            for (int i = 1; i < 200; i++)
+            {
+                var segment = Tick(host, i, i%10 == 9 ? alt : sub);
+                if (i >= 9 && segment != null) isolated = false;
+            }
+            check("L42-" + alt, first != null && isolated && box.LapCount == 0 && box.DroppedLaps == 0,
+                $"fallback {alt}: queued={box.LapCount} dropped={box.DroppedLaps}");
+            for (int i = 200; i <= 2200; i++) Tick(host, i, sub);
+            var rows = box.Due(T0.AddHours(1), 5, 32).Laps.Select(Summary).ToList();
+            check("L43-" + alt, rows.Count == 1 && rows[0].Complete == true && rows[0].LapNumber == 2
+                && rows[0].ObservedSessionId == sub && rows[0].SegmentId != first
+                && rows[0].FuelStartLitres == 49.78 && box.DroppedLaps == 0,
+                $"99s intact after {alt}: queued={box.LapCount} dropped={box.DroppedLaps}");
+        }
+        foreach (var id in new[] { "sim-event99-s1", "sim-uid42-s1" })
+        {
+            using var host = Host(out var box);
+            var first = Tick(host, 0, id);
+            for (int i = 1; i <= 220; i++) Tick(host, i, id);
+            var rows = box.Due(T0.AddHours(1), 5, 5).Laps.Select(Summary).ToList();
+            check("L44-" + id, first != null && rows.Count == 1 && rows[0].Complete == true
+                && rows[0].SegmentId == first && rows[0].ObservedSessionId == id,
+                "stable fallback remains measurable");
+            using var switched = Host(out var history);
+            var old = Tick(switched, 218, sub);
+            Tick(switched, 219, id);
+            for (int i = 220; i <= 2200; i++) Tick(switched, i, id);
+            var recovered = history.Due(T0.AddHours(1), 5, 5).Laps.Select(Summary).ToList();
+            check("L46-" + id, recovered.Count == 1 && recovered[0].Complete == true
+                && recovered[0].SegmentId != old && recovered[0].ObservedSessionId == id
+                && recovered[0].LapNumber == 2 && recovered[0].FuelStartLitres == 49.78,
+                "stable fallback across the line starts its own clean lap");
+        }
+        using (var host = Host(out _))
+        {
+            var first = Tick(host, 0, sub);
+            var gap = Tick(host, 1, "sim-event99-s1");
+            var changed = Tick(host, 2, "sim-event100-s1");
+            check("L47", gap == null && changed != null && changed != first,
+                "contradictory event during quarantine is a hard boundary");
+        }
+        foreach (var change in new[] { "number", "uid", "car", "return" })
+        {
+            using var host = Host(out _);
+            var first = Tick(host, 0, sub);
+            if (change == "return") Tick(host, 1, "sim-event99", null);
+            var next = Tick(host, 2, change == "number" ? "sim-event99-s2" : change == "return" ? sub : "sim-event99-s1",
+                change == "uid" || change == "return" ? 43 : 42, change == "car" ? "other" : "car");
+            check("L45-" + change, next != null && next != first, "hard context boundary: " + change);
+        }
+    }
+
+    private static void IdentityGaps(Action<string, bool, string> check)
+    {
+        const string strong = "sim-sub11-s1";
+        // transport/Probe.cs: one open lap, 20 Hz. Use the authorized fixture so
+        // that an unbound outbox cannot make a broken pipeline look green.
+        foreach (var gap in new[] { false, true })
+        {
+            var pipe = Pipeline(out var queue, strong);
+            for (int i = 0; i < 200; i++)
+                pipe.Observe(new TelemetrySample { ObservedAtUtc = T0.AddMilliseconds(50*i),
+                    SessionTimeSeconds = i*.05, SdkTick = i, LapNumber = 1,
+                    ObservedSessionId = gap && i%10 == 5 ? "sim-s1" : strong, FuelLitres = 40 });
+            check(gap ? "L35" : "L34", queue.LapCount == 0 && queue.DroppedLaps == 0
+                && (gap || pipe.Sampler.AcceptedCount == 200),
+                $"one lap open idDrop={gap} queued={queue.LapCount} dropped={queue.DroppedLaps}");
+        }
+
+        TelemetrySample Tick(int i, string id, int lap = 1) => new TelemetrySample {
+            ObservedAtUtc = T0.AddMilliseconds(i*50), SessionTimeSeconds = 10 + i*.05,
+            SdkTick = 100+i, LapNumber = lap, ObservedSessionId = id,
+            ObservationLapContext = new ObservationLapContext("car", 1, "track", "gp", 11, 1),
+            CurrentDriverId = "driver", FuelLitres = 60-i*.1, TrackTempC = 30, LatAccelG = 1,
+            Wear = new WearReading(90, 90, 90, 90), OnPitRoad = false };
+        foreach (var weak in new[] { "sim-s1", "sim-sub11", null })
+        {
+            var pipe = Pipeline(out var queue, strong);
+            pipe.Observe(Tick(0, strong));
+            var original = pipe.SegmentId;
+            var lost = Tick(1, weak);
+            lost.SegmentId = original;
+            lost.OnPitRoad = true;
+            lost.FuelLitres = 99;
+            pipe.Observe(lost);
+            check("L36-" + weak, lost.SegmentId == null && pipe.ObservedSessionId != strong,
+                "no visit segment or inherited identity while uncertain");
+            for (int i = 2; i < 100; ++i) pipe.Observe(Tick(i, strong, i < 40 ? 1 : 2));
+            pipe.Observe(Tick(100, strong, 3));
+            var rows = queue.Due(T0.AddMinutes(1), 20, 10);
+            var clean = rows.Laps.Select(Summary).SingleOrDefault(x => x.LapNumber == 2);
+            check("L37-" + weak, pipe.SegmentId != original && rows.Laps.Count == 1
+                && clean != null && clean.Complete == true && clean.FuelStartLitres == 56
+                && rows.Events.All(e => e.RowJson.Contains("session_start")),
+                "no delta across gap; next intact lap still complete");
+        }
+
+        var persistent = Pipeline(out var history, strong);
+        persistent.Observe(Tick(0, strong));
+        for (int i = 1; i < 60; i++) persistent.Observe(Tick(i, "sim-s1"));
+        var anonymous = persistent.SegmentId;
+        var partial = Tick(60, "sim-s1", 2);
+        persistent.Observe(partial);
+        persistent.Observe(Tick(61, "sim-sub22-s1", 2));
+        check("L38", anonymous != null && partial.SegmentId == null && persistent.SegmentId != anonymous
+            && persistent.ObservedSessionId == "sim-sub22-s1"
+            && history.Due(T0.AddMinutes(1), 20, 10).Laps.Select(Summary)
+                .Any(x => x.SegmentId == anonymous && x.ObservedSessionId == "sim-s1" && x.Complete == false),
+            "sustained partial identity gets own segment, never relabelled");
+
+        foreach (var change in new[] { "clock", "tick", "lap", "car", "track", "layout", "driver", "strong" })
+        {
+            var pipe = Pipeline(out _, strong);
+            pipe.Observe(Tick(0, strong, 2));
+            var old = pipe.SegmentId;
+            pipe.Observe(Tick(1, "sim-s1", 2));
+            var next = Tick(2, change == "strong" ? "sim-sub22-s1" : strong, 2);
+            if (change == "clock") next.SessionTimeSeconds = 1;
+            if (change == "tick") next.SdkTick = 1;
+            if (change == "lap") next.LapNumber = 1;
+            if (change == "car") next.ObservationLapContext = new ObservationLapContext("other", 1, "track", "gp", 11, 1);
+            if (change == "track") next.ObservationLapContext = new ObservationLapContext("car", 2, "track", "gp", 11, 1);
+            if (change == "layout") next.ObservationLapContext = new ObservationLapContext("car", 1, "track", "short", 11, 1);
+            if (change == "driver") next.CurrentDriverId = "other";
+            pipe.Observe(next);
+            check("L39-" + change, next.SegmentId != null && next.SegmentId != old
+                && next.SegmentId == pipe.SegmentId, "hard boundary during loss: " + change);
+        }
+
+        // At 20 Hz the 21st fallback tick restarts the trackers. Returning to
+        // the original identity must not grant the remaining tail a fresh lap.
+        foreach (var pair in new[] { (strong, "sim-event99-s1"), (strong, "sim-uid42-s1"),
+            ("sim-event99-s1", "sim-uid42-s1"), (strong, "sim-s1") })
+        foreach (var span in new[] { 21, 30 })
+        {
+            var pipe = Pipeline(out var queue, pair.Item1);
+            for (int i = 0; i <= 160; i++)
+            {
+                var id = i >= 10 && i < 10 + span ? pair.Item2 : pair.Item1;
+                pipe.Observe(Tick(i, id, i < 80 ? 1 : i < 160 ? 2 : 3));
+            }
+            var laps = queue.Due(T0.AddMinutes(1), 20, 10).Laps.Select(Summary).ToList();
+            check($"L48-{pair.Item1}-{pair.Item2}-{span}", laps.Count == 1 && laps[0].LapNumber == 2
+                && laps[0].Complete == true && laps[0].ObservedSessionId == pair.Item1
+                && laps[0].FuelStartLitres == 52 && queue.DroppedLaps == 0,
+                $"only the intact next lap after {span} ticks; queued={laps.Count}");
+        }
+
+        foreach (var mode in new[] { "missing", "repeat", "nested", "line", "switch", "event", "rollback" })
+        {
+            var pipe = Pipeline(out _, strong);
+            pipe.Observe(Tick(0, strong));
+            for (int i = 1; i <= 50; i++)
+            {
+                var id = "sim-event99-s1";
+                if (mode == "repeat" && i > 21 && i < 25) id = strong;
+                if (mode == "nested" && i > 21) id = "sim-uid42-s1";
+                var s = Tick(i, id);
+                if (mode == "missing" || mode == "line") s.LapNumber = null;
+                pipe.Observe(s);
+            }
+            var key = mode == "switch" ? "sim-sub22-s1" : mode == "event" ? "sim-event100-s1" : strong;
+            var recovery = Tick(51, key, mode == "line" ? 2 : 1);
+            if (mode == "missing") recovery.LapNumber = null;
+            if (mode == "rollback") recovery.SessionTimeSeconds = 1;
+            pipe.Observe(recovery);
+            bool fresh = mode == "line" || mode == "switch" || mode == "event" || mode == "rollback";
+            check("L49-" + mode, (pipe.Sampler.Current != null) == fresh && recovery.SegmentId != null,
+                "only a hard change or lap boundary admits a new lap: " + mode);
+            if (!fresh)
+            {
+                pipe.Observe(Tick(52, strong, 2));
+                check("L50-" + mode, pipe.Sampler.Current?.LapNumber == 2,
+                    "first indexed crossing releases the veto: " + mode);
+            }
+        }
+
+        var stopped = Pipeline(out var stoppedQueue, strong);
+        stopped.Observe(Tick(0, strong));
+        var before = stopped.SegmentId;
+        stopped.Observe(Tick(1, null));
+        stopped.End("signal_lost");
+        var restart = Tick(2, strong);
+        stopped.Observe(restart);
+        check("L40", stoppedQueue.LapCount == 0 && restart.SegmentId != null
+            && restart.SegmentId != before && stopped.Sampler.Current != null,
+            "signal loss cancels pending recovery; same ID restarts fresh");
+
+        var boundary = Pipeline(out var boundaryQueue, strong);
+        boundary.Observe(Tick(0, strong));
+        boundary.Observe(Tick(1, "sim-s1", 2));
+        for (int i = 2; i < 80; i++) boundary.Observe(Tick(i, strong, 2));
+        boundary.Observe(Tick(80, strong, 3));
+        check("L41", boundaryQueue.LapCount == 0 && boundary.Sampler.Current.LapNumber == 3,
+            "weak crossing cannot promote a partial tail");
     }
 }

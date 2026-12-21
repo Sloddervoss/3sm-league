@@ -25,8 +25,8 @@ export const LapTimeLimits = {
   sessionKeyLength: 96,
 } as const;
 
-const carIdPattern = /^[A-Za-z0-9 ._\-]{1,64}$/;
-const sessionKeyPattern = /^[A-Za-z0-9:._\-]{1,96}$/;
+const carIdPattern = /^[A-Za-z0-9 ._-]{1,64}$/;
+const sessionKeyPattern = /^[A-Za-z0-9:._-]{1,96}$/;
 
 const object = (x: unknown): Record<string, unknown> => {
   if (!x || typeof x !== "object" || Array.isArray(x)) throw Error("lap_times_object");

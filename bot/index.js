@@ -9,9 +9,11 @@ import {
 } from 'discord.js';
 import { createClient } from '@supabase/supabase-js';
 import cron from 'node-cron';
+import { createCalendarMessageUpdater } from './calendarMessage.js';
 import { createGuardedRunner, formatDuration, withTimeout } from './cronGuard.js';
 import { beslisRollback, publiceerCorrectie } from './corrections.js';
 import { createSupabaseStep } from './supabaseStep.js';
+import { createRecovery } from './botRecovery.js';
 import {
   Afgebroken,
   alleenAlsActief,
@@ -261,6 +263,7 @@ async function markeerCorrectieVerzonden(penaltyId, label) {
 // transporttermijn, niet eronder: een tunnelhik van ~16 s is meetbaar normaal en
 // mag geen fout opleveren. Alle buitenste wrappers liggen hier boven.
 const SUPABASE_STEP_TIMEOUT_MS = SUPABASE_FETCH_TIMEOUT_MS;
+const recovery = createRecovery({ ms: SUPABASE_STEP_TIMEOUT_MS, health: networkHealth });
 const supabaseStep = createSupabaseStep({
   ms: SUPABASE_STEP_TIMEOUT_MS,
   log: throttledBotLog,
@@ -614,12 +617,6 @@ async function getStewardChannel() {
   const channelId = cfg.steward_channel_id;
   if (!channelId) return null;
   return client.channels.fetch(channelId).catch(() => null);
-}
-
-async function getCalendarChannel() {
-  const cfg = loadConfig();
-  if (!cfg.kalender_channel_id) return null;
-  return client.channels.fetch(cfg.kalender_channel_id).catch(() => null);
 }
 
 // `gooiFout: true` laat een netwerkfout door naar de aanroeper. De team-sync
@@ -1002,26 +999,12 @@ async function buildCalendarEmbed() {
     .setTimestamp();
 }
 
-async function updateCalendarEmbed() {
-  const ch = await getCalendarChannel();
-  if (!ch) return;
-
-  const cfg = loadConfig();
-  const embed = await buildCalendarEmbed();
-
-  if (cfg.kalender_message_id) {
-    try {
-      const msg = await ch.messages.fetch(cfg.kalender_message_id);
-      await msg.edit({ embeds: [embed] });
-      return;
-    } catch {
-      // bericht bestaat niet meer, maak nieuw aan
-    }
-  }
-
-  const msg = await ch.send({ embeds: [embed] });
-  saveConfig({ kalender_message_id: msg.id });
-}
+const updateCalendarEmbed = createCalendarMessageUpdater({
+  loadConfig,
+  saveConfig,
+  fetchChannel: id => client.channels.fetch(id),
+  buildEmbed: buildCalendarEmbed,
+});
 
 // ── Cron: upcoming (24h/1h/15m) ──────────────────────────────────────────────
 async function checkUpcoming() {
@@ -2268,12 +2251,12 @@ async function syncTeamRoles(ctx = {}) {
 
       // Sync Discord-rollen voor alle gekoppelde leden
       setStep('profiles ophalen uit Supabase');
-      const { data: profiles, error: profilesError } = await supabaseStep(
-        '[syncTeamRoles] profiles',
+      const { data: profiles, error: profilesError } = await recovery.read('profiles',
         (signal) => supabase
           .from('profiles').select('user_id, discord_id, iracing_name, display_name')
           .not('discord_id', 'is', null)
-          .abortSignal(signal)
+          .abortSignal(signal),
+        assertActive
       );
       if (profilesError) {
         return markeer(`profiles ophalen: ${describeError(profilesError)}`);
@@ -2283,21 +2266,21 @@ async function syncTeamRoles(ctx = {}) {
       stats.profiles = profiles.length;
 
       setStep('team memberships ophalen uit Supabase');
-      const { data: memberships, error: membershipsError } = await supabaseStep(
-        '[syncTeamRoles] memberships',
-        (signal) => supabase.from('team_memberships').select('user_id, team_id').abortSignal(signal)
+      const { data: memberships, error: membershipsError } = await recovery.read('memberships',
+        (signal) => supabase.from('team_memberships').select('user_id, team_id').abortSignal(signal),
+        assertActive
       );
       if (membershipsError) {
         return markeer(`memberships ophalen: ${describeError(membershipsError)}`);
       }
 
       setStep('admin/steward rollen ophalen uit Supabase');
-      const { data: adminRoles, error: adminRolesError } = await supabaseStep(
-        '[syncTeamRoles] user_roles',
+      const { data: adminRoles, error: adminRolesError } = await recovery.read('user_roles',
         (signal) => supabase
           .from('user_roles').select('user_id, role')
           .in('role', ['admin', 'super_admin', 'moderator'])
-          .abortSignal(signal)
+          .abortSignal(signal),
+        assertActive
       );
       if (adminRolesError) {
         return markeer(`user_roles ophalen: ${describeError(adminRolesError)}`);
@@ -3172,16 +3155,12 @@ client.once('clientReady', async () => {
   scheduleGuarded('*/5 * * * *', 'syncTeamRoles', syncTeamRoles);
   scheduleGuarded('15 */5 * * * *', 'reconcileMerchOrders', reconcileCommunitySupportMerchOrders);
   // Elk uur: kalender update + token cleanup
-  scheduleGuarded('0 * * * *', 'hourlyMaintenance', async () => {
+  scheduleGuarded('0 * * * *', 'hourlyMaintenance', async (ctx) => {
     await updateCalendarEmbed().catch(e => botLog(`[cron:kalender] ${describeError(e)}`));
-    try {
-      const { error } = await supabase.from('discord_link_tokens')
-        .delete()
-        .or(`used.eq.true,expires_at.lt.${new Date().toISOString()}`);
-      if (error) botLog(`❌ Token cleanup fout: ${describeError(error)}`);
-    } catch (e) {
-      botLog(`❌ Token cleanup fout: ${describeError(e)}`);
-    }
+    if (ctx.isStale()) return;
+    ctx.setStep('token cleanup');
+    const { error } = await recovery.cleanup(supabase, () => !ctx.isStale());
+    if (error && !ctx.isStale()) await botLog(`❌ Token cleanup niet bevestigd: ${error.message}`);
   });
 
   runGuarded('checkRaces', checkRaces);

@@ -1,6 +1,10 @@
-import { useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
+import { deviceHealthLost, useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
 import { sourceInputFromV3, useSourceIdentity } from "@/features/endurance/pitwall/sourceIdentity";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { WheelReports } from "@/features/personal-pitwall/WheelReports";
+import { LanguageContext } from "@/i18n/languageContextCore";
+import { UpdateNotice } from "@/features/control-room/connectors/ConnectorUpdates";
+import { ingestDenied, updatePaused, useOwnUpdates, type DeviceUpdate } from "@/features/control-room/connectors/updatePolicy";
 import { Navigate, Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -92,6 +96,8 @@ const shareBlockedText = (reason?: MyPitwallDevice["shareable_reason"]): string 
   }
 };
 
+type PersonalDevice = MyPitwallDevice & { update?: DeviceUpdate; paused: boolean };
+
 function PersonalDeviceDock({
   rows,
   selectedId,
@@ -99,12 +105,13 @@ function PersonalDeviceDock({
   loading,
   focusEntry,
 }: {
-  rows: MyPitwallDevice[];
+  rows: PersonalDevice[];
   selectedId: string | null;
   onSelect: (id: string) => void;
   loading: boolean;
   focusEntry?: React.ReactNode;
 }) {
+  const en = useContext(LanguageContext)?.language === "en";
   return (
     <section className="ptp-dock" aria-label="Mijn SimHub-connectors">
       <div className="ptp-dock-head">
@@ -129,6 +136,8 @@ function PersonalDeviceDock({
           {rows.map((row) => {
             const selected = row.id === selectedId;
             const online = isDeviceOnline(row);
+            const notice = row.update?.state === "required" ? (en ? "Update required" : "Update verplicht")
+              : row.paused ? (en ? "Status unknown" : "Status onbekend") : null;
             return (
               <button
                 key={row.id}
@@ -137,17 +146,18 @@ function PersonalDeviceDock({
                 onClick={() => onSelect(row.id)}
                 className="ptp-device"
                 data-selected={selected ? "true" : undefined}
-                title={`${row.name} · ${row.track_name ?? "geen sessie"}`}
+                title={`${row.name} · ${notice ?? row.track_name ?? "geen sessie"}`}
               >
                 <span className="ptp-device-line">
                   <span className={row.fresh ? "ptp-device-dot is-on" : online ? "ptp-device-dot is-stale" : "ptp-device-dot"} aria-hidden />
                   <span className="ptp-device-name">{row.name}</span>
-                  <span className="ptp-device-version">{row.fresh ? "LIVE" : online ? "ONLINE" : "OFFLINE"}</span>
+                  {notice ? <span className="shrink-0 text-xs text-red-300">{notice}</span>
+                    : <span className="ptp-device-version">{row.fresh ? "LIVE" : online ? "ONLINE" : "OFFLINE"}</span>}
                 </span>
-                <span className="ptp-device-meta">
+                {!row.paused && <span className="ptp-device-meta">
                   <span className="ptp-device-track">{row.track_name ?? "geen sessie"}</span>
                   <span className="ptp-device-presence">{row.share_active ? "delen actief" : row.session_state ?? "—"}</span>
-                </span>
+                </span>}
               </button>
             );
           })}
@@ -237,7 +247,7 @@ function ShareBar({
         </div>
       )}
 
-      {active && !shareUrl && (
+      {active && !shareUrl && device.shareable && (
         <p className="pp-share-hint">
           Deze race wordt al gedeeld. De oude link is niet opnieuw te tonen; maak een nieuwe link om opnieuw te delen.
         </p>
@@ -273,7 +283,13 @@ export default function PersonalPitwallPage() {
     refetchInterval: 5_000,
   });
 
-  const devices = useMemo(() => devicesQuery.data?.devices ?? [], [devicesQuery.data]);
+  const updates = useOwnUpdates(user?.id);
+  // Apply the owner policy before selection, polling and rendering cached frames.
+  const devices = useMemo(() => (devicesQuery.data?.devices ?? []).map((device) => {
+    const update = updates?.get(device.id);
+    const paused = updatePaused(update);
+    return { ...device, update, paused, fresh: device.fresh && !paused, shareable: device.shareable && !paused };
+  }), [devicesQuery.data, updates]);
   const fresh = useMemo(() => devices.filter((d) => d.fresh), [devices]);
 
   useEffect(() => {
@@ -299,7 +315,7 @@ export default function PersonalPitwallPage() {
   const selected = devices.find((d) => d.id === deviceId) ?? null;
 
   const detailQuery = useQuery({
-    queryKey: ["personal-pitwall", "detail", deviceId, user?.id],
+    queryKey: ["personal-pitwall", "detail", deviceId, user?.id, selected?.paused],
     enabled: Boolean(user) && Boolean(deviceId) && Boolean(selected?.fresh),
     queryFn: () => loadOwnerDeviceDetail(deviceId!),
     refetchInterval: 1_000,
@@ -344,14 +360,23 @@ export default function PersonalPitwallPage() {
     driver: tele?.current_driver_id ?? null,
   }));
   const contextKey = source.key;
+  const health = detail?.health;
+  const interrupted = deviceHealthLost(health, tele?.received_at) ||
+    ingestDenied(health?.diagnostic_code, health?.client_last_ingest_http_status, health?.received_at, tele?.received_at);
   const freshness = useTelemetryState({
     scope: JSON.stringify(["personal", user?.id ?? "", deviceId ?? ""]), identity: contextKey, received:tele?.received_at,
     captured:v3?.capturedAt ?? tele?.captured_at,
-    failed:Boolean(detailQuery.error),wrongSource:Boolean(detail?.device?.id && detail.device.id !== deviceId),
+    failed: Boolean(detailQuery.error) || interrupted, failedAt: interrupted ? health?.received_at : null,
+    wrongSource: Boolean((detail?.device?.id && detail.device.id !== deviceId) || (tele?.device_id && tele.device_id !== deviceId)),
   });
   const live = Boolean(detail) && freshness.canDisplay;
   const canAdvise = live && freshness.canAdvise;
   const online = isHealthOnline(detail?.health?.received_at);
+  // owner_device_detail_v2 verifies the owner but omits the column in its projection.
+  const pitReady = canAdvise && online && health?.game_connected === true && health.telemetry_available === true &&
+    !detail.device.revoked_at && detail.device.device_status !== "revoked" && tele != null && tele.device_id === deviceId;
+  const lossScope = pitReady
+    ? pitLossScope(user?.id, tele.owner_user_id === undefined ? user?.id : tele.owner_user_id, v3, contextKey) : null;
 
   const eventId = ((detail?.endurance_event ?? {}) as Record<string, unknown>)["id"] as string | undefined;
   const teamId = ((detail?.endurance_team ?? {}) as Record<string, unknown>)["id"] as string | undefined;
@@ -595,16 +620,18 @@ export default function PersonalPitwallPage() {
             <section className="pp-waiting" role="status">
               <span className="pp-state-icon"><Radio aria-hidden size={24} /></span>
               <p className="ptp-kicker">{selected.name}</p>
-              <h1>Wachten op live telemetrie</h1>
-              <p>
-                De connector is gekoppeld maar stuurt nu geen verse racegegevens.
-                {selected.telemetry_received_at ? ` Laatste frame ${relTime(selected.telemetry_received_at)}.` : " Nog geen frame ontvangen."}
-              </p>
-              <p className="pp-waiting-hint">Zodra je in de auto zit, verschijnt de premium Pitwall hier vanzelf.</p>
-              {selected.share_active && (
+              {selected.paused ? <UpdateNotice personal update={selected.update} /> : <>
+                <h1>Wachten op live telemetrie</h1>
+                <p>
+                  De connector is gekoppeld maar stuurt nu geen verse racegegevens.
+                  {selected.telemetry_received_at ? ` Laatste frame ${relTime(selected.telemetry_received_at)}.` : " Nog geen frame ontvangen."}
+                </p>
+                <p className="pp-waiting-hint">Zodra je in de auto zit, verschijnt de premium Pitwall hier vanzelf.</p>
+              </>}
+              {selected.share_active && !shareRevokedHere && (
                 <ShareBar
-                  device={shareRevokedHere ? { ...selected, share_active: false } : selected}
-                  shareUrl={shareUrl}
+                  device={selected}
+                  shareUrl={selected.paused ? null : shareUrl}
                   busy={shareBusy}
                   error={shareError}
                   onShare={() => void handleShare()}
@@ -665,16 +692,14 @@ export default function PersonalPitwallPage() {
                 lastSeen={relTime(detail.health?.received_at)}
                 tag="MIJN PITWALL"
                 pitDuration={<>
-                  <PitDurationPanel deviceId={deviceId} enabled={live} load={readPersonalPitVisits} contextKey={contextKey} />
-                  {/* owner_device_detail_v2 controleert t.owner_user_id = auth.uid() en projecteert die kolom niet. */}
-                  <PersonalPitLoss scope={canAdvise && tele && tele.device_id === deviceId
-                    ? pitLossScope(user.id, tele.owner_user_id === undefined ? user.id : tele.owner_user_id, v3, contextKey) : null} />
+                  <PitDurationPanel deviceId={deviceId} enabled={pitReady} load={readPersonalPitVisits} contextKey={contextKey} />
+                  <PersonalPitLoss scope={lossScope} />
                 </>}
               />
             </>
           )}
 
-          {detailQuery.error && selected && (
+          {detailQuery.error && selected?.fresh && (
             <p role="alert" className="ptp-empty-state">
               <Lock aria-hidden size={18} /> Live data van deze connector kon niet worden geladen.
             </p>
@@ -713,6 +738,10 @@ export default function PersonalPitwallPage() {
               )}
             </section>
           )}
+          {import.meta.env.VITE_TYRE_WHEEL_REPORTS === "true" && !focusActive && !devicesQuery.error &&
+            selected?.id && selected.status !== "revoked" && (
+              <WheelReports key={JSON.stringify([user.id, selected.id, selected.session_key])} deviceId={selected.id} />
+            )}
         </div>
       </main>
       {!focusActive && <Footer />}

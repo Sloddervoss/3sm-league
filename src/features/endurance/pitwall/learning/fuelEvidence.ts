@@ -2,6 +2,9 @@ import type { FuelExample } from "./fuelCandidate";
 
 /** This envelope is created by the restricted SQL worker RPC, never by a browser. */
 export interface VisibleFuelRevision {
+  /** SQL delivery witness; older offline replay fixtures have neither field. */
+  route?: "legacy11" | "v2";
+  sessionType?: string;
   id: string;
   owner: string;
   device: string;
@@ -53,12 +56,17 @@ function instant(v: unknown): number {
 
 /** Old P1 revisions stay immutable/non-training. This is a separate prospective qualification. */
 export function qualifyFuelRevision(source: VisibleFuelRevision): QualifiedFuelObservation | null {
-  if (!source.allowed || source.superseded || !uuid(source.id) || !uuid(source.owner) || !uuid(source.device)
+  if (source.allowed !== true || source.superseded !== false || !uuid(source.id) || !uuid(source.owner) || !uuid(source.device)
+    || (source.route !== undefined && source.route !== "v2")
+    || (source.sessionType !== undefined && source.sessionType !== "Race")
     || !Number.isSafeInteger(source.policyVersion) || source.policyVersion < 1
     || !Number.isFinite(source.knownAt) || !Number.isFinite(source.collectionStartedAt)) return null;
   const p = source.payload;
+  if (!object(p)) return null;
   const o = p.observation;
-  if (!object(o) || o.version !== 2 || !object(o.capture) || !object(o.interval)
+  if (!object(o) || "lineV1" in o || "pitRoad" in o || "refuel" in o
+    || ("driverNameContinuity" in o && (!object(o.driverNameContinuity) || o.driverNameContinuity.value !== "unchanged"))
+    || o.version !== 2 || !object(o.capture) || !object(o.interval)
     || !object(o.context) || !object(o.fuelQuality)) return null;
   const q = o.fuelQuality, c = o.context, cov = o.interval;
   if (o.capture.deviceId !== source.device || q.pitRoad !== false || q.refuel !== false
@@ -95,6 +103,7 @@ export function qualifyFuelRevision(source: VisibleFuelRevision): QualifiedFuelO
     context: JSON.stringify([source.owner, source.device, scope.driver, scope.car, scope.track, scope.layout]),
     scope, session: JSON.stringify([c.sessionUniqueId, c.sessionNumber]), lap: p.lap_number,
     startedAt: start, endedAt: end, knownAt: source.knownAt, usedLitres: used,
+    ...(source.sessionType === "Race" ? { sessionType: source.sessionType } : {}),
   };
 }
 

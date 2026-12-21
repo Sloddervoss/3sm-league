@@ -87,7 +87,7 @@ namespace ThreeSM.EnduranceConnector
     {
         public double? FuelBeforeLitres { get; set; }
         public double? FuelAfterLitres { get; set; }
-        /// <summary>Waargenomen toename; 0 = wel gemeten en niets bijgetankt.</summary>
+        /// <summary>Netto peiltoename; 0 = binnen de meetmarge, geen uitspraak over geleverde liters.</summary>
         public double? FuelAddedLitresObserved { get; set; }
         public bool? InPitStall { get; set; }
         public bool? ServiceFlagsSeen { get; set; }
@@ -143,6 +143,8 @@ namespace ThreeSM.EnduranceConnector
         public string SegmentId { get; set; }
         public int? EnterLap { get; set; }
         public int? ExitLap { get; set; }
+        internal TelemetrySample PendingLapEvidence;
+        internal bool ExplicitExit;
         public DateTime EnteredAtUtc { get; set; }
         public DateTime? ExitedAtUtc { get; set; }
         public double? EnterSessionTimeSeconds { get; set; }
@@ -223,11 +225,24 @@ namespace ThreeSM.EnduranceConnector
             return copy;
         }
 
+        internal void Interrupt()
+        {
+            if (_current != null) _current.PitFlagUnknown = true;
+            _sawExplicitNotInPit = false;
+        }
+
         /// <summary>Eén tick. De flank van de ruwe <c>OnPitRoad</c> opent en sluit een bezoek.</summary>
         public void Update(TelemetrySample sample)
         {
-            if (sample == null || sample.ObservedAtUtc == default(DateTime)) return;
+            if (sample == null || sample.ObservedAtUtc == default(DateTime))
+            {
+                Interrupt();
+                return;
+            }
+            var previous = _lastSample;
             _lastSample = sample;
+            if (_current != null && previous != null && previous.ObservedSessionId != sample.ObservedSessionId)
+                _current.Problems.Add("session_changed");
 
             if (DifferentSession(sample))
             {
@@ -247,16 +262,43 @@ namespace ThreeSM.EnduranceConnector
             }
             var onPitRoad = sample.OnPitRoad.Value;
 
-            if (onPitRoad && !_onPitRoad) Open(sample);
+            if (onPitRoad && !_onPitRoad)
+            {
+                // Pipeline clears the caller's SegmentId after admission for weak sessions.
+                var previousSegment = _segmentId;
+                Open(sample);
+                if (!ContinuousEdge(previous, sample) || previous.OnPitRoad != false || previousSegment != sample.SegmentId
+                    || previous.ObservedSessionId != sample.ObservedSessionId || previous.ResetOrTow == true)
+                    _current.Problems.Add("fuel_entry_unconfirmed");
+            }
             else if (!onPitRoad && _onPitRoad)
             {
                 // De tick waarin de auto de pitstraat verlaat hoort nog bij het bezoek:
                 // daar staan de uitgangsronde, het uittijdstip en de laatste brandstof in.
+                if (_current != null && sample.SdkTick == _current.ExitSdkTick)
+                    _current.Problems.Add("fuel_exit_duplicate_tick");
+                if (_current != null && (!ContinuousEdge(previous, sample) || previous.OnPitRoad != true))
+                    _current.Problems.Add("fuel_exit_unconfirmed");
                 Observe(sample);
+                if (_current != null && sample.ResetSourceLap.HasValue && sample.ResetSourceLap != sample.LapNumber)
+                {
+                    // SDK Lap can lead the completed-laps counter. Do not relabel the
+                    // raw edge. Only a fresh step is eligible for later confirmation.
+                    if (previous != null && previous.OnPitRoad == true && previous.LapNumber == sample.LapNumber
+                        && previous.ResetSourceLap == previous.LapNumber && sample.ResetSourceLap == sample.LapNumber + 1
+                        && FreshStep(previous, sample))
+                        _current.PendingLapEvidence = sample.LineSnapshot();
+                    else _current.Problems.Add("fuel_exit_lap_conflict");
+                }
+                if (_current != null) _current.Result.FuelAfterLitres = CaptureValueRules.FuelLitres(sample.FuelLitres);
                 CloseCurrent(sample.ObservedAtUtc, null, true);
             }
             _onPitRoad = onPitRoad;
-            if (!onPitRoad) _sawExplicitNotInPit = true;
+            if (!onPitRoad)
+            {
+                _sawExplicitNotInPit = true;
+                _segmentId = sample.SegmentId;
+            }
 
             if (_current != null) Observe(sample);
         }
@@ -296,6 +338,29 @@ namespace ThreeSM.EnduranceConnector
             return false;
         }
 
+        internal static bool FreshStep(TelemetrySample a, TelemetrySample b)
+        {
+            return ContinuousEdge(a, b) && (b.ObservedAtUtc - a.ObservedAtUtc).TotalSeconds <= .25
+                && b.SessionTimeSeconds - a.SessionTimeSeconds <= .25
+                && a.ResetOrTow == false && b.ResetOrTow == false && a.ResetSourceTime >= 0
+                && b.ResetSourceTime > a.ResetSourceTime && b.ResetSourceTime - a.ResetSourceTime <= .25
+                && Math.Abs(a.ResetSourceTime.Value - a.SessionTimeSeconds.Value) <= .25
+                && Math.Abs(b.ResetSourceTime.Value - b.SessionTimeSeconds.Value) <= .25
+                && !string.IsNullOrWhiteSpace(a.CurrentDriverId) && a.CurrentDriverId == b.CurrentDriverId
+                && a.CurrentDriverName == b.CurrentDriverName && a.SegmentId != null && a.SegmentId == b.SegmentId
+                && a.ObservedSessionId == b.ObservedSessionId;
+        }
+
+        private static bool ContinuousEdge(TelemetrySample previous, TelemetrySample sample)
+        {
+            if (previous == null) return false;
+            var elapsed = sample.SessionTimeSeconds - previous.SessionTimeSeconds;
+            return previous.SessionTimeSeconds >= 0 && elapsed > 0 && elapsed <= MaxEdgeTelemetryGapSeconds
+                && previous.SdkTick >= 0 && sample.SdkTick > previous.SdkTick
+                && sample.ObservedAtUtc > previous.ObservedAtUtc
+                && (sample.ObservedAtUtc - previous.ObservedAtUtc).TotalSeconds <= MaxEdgeTelemetryGapSeconds;
+        }
+
         private void Open(TelemetrySample sample)
         {
             _visitCounter++;
@@ -312,9 +377,8 @@ namespace ThreeSM.EnduranceConnector
                 LastSampleAtUtc = sample.ObservedAtUtc,
                 LastSessionTimeSeconds = sample.SessionTimeSeconds
             };
-            visit.Result.FuelBeforeLitres = sample.FuelLitres;
+            if (visit.EntryConfirmed) visit.Result.FuelBeforeLitres = CaptureValueRules.FuelLitres(sample.FuelLitres);
             _current = visit;
-            Observe(sample);
             if (visit.EntryConfirmed) EmitEntry(visit, sample);
         }
 
@@ -333,11 +397,14 @@ namespace ThreeSM.EnduranceConnector
                 if (visit.MaxSampleGapSeconds == null || between > visit.MaxSampleGapSeconds.Value)
                     visit.MaxSampleGapSeconds = between;
             }
-            if (visit.LastSessionTimeSeconds.HasValue && sample.SessionTimeSeconds.HasValue
-                && sample.SessionTimeSeconds.Value < visit.LastSessionTimeSeconds.Value - 0.001)
+            if (sample.SessionTimeSeconds < visit.LastSessionTimeSeconds)
                 visit.Problems.Add("session_clock_rewound");
+            if (sample.SessionTimeSeconds - visit.LastSessionTimeSeconds > MaxEdgeTelemetryGapSeconds)
+                visit.Problems.Add("fuel_session_gap");
             visit.LastSampleAtUtc = sample.ObservedAtUtc;
-            visit.LastSessionTimeSeconds = sample.SessionTimeSeconds;
+            // Only a veto baseline. Never substitute it for either edge's own clock.
+            if (sample.SessionTimeSeconds >= 0 && sample.SessionTimeSeconds <= 604800)
+                visit.LastSessionTimeSeconds = sample.SessionTimeSeconds;
 
             if (sample.ResetOrTow == true) visit.ResetOrTowObserved = true;
             else if (!sample.ResetOrTow.HasValue) visit.ResetOrTowUnknown = true;
@@ -365,13 +432,12 @@ namespace ThreeSM.EnduranceConnector
             {
                 visit.Result.InPitStall = sample.InPitStall.Value || visit.Result.InPitStall == true;
             }
-            if (sample.FuelLitres.HasValue && !double.IsNaN(sample.FuelLitres.Value) && !double.IsInfinity(sample.FuelLitres.Value))
-            {
-                visit.Result.FuelAfterLitres = sample.FuelLitres.Value;
-            }
-            if (sample.LapNumber.HasValue) visit.ExitLap = sample.LapNumber;
-            visit.ExitSessionTimeSeconds = sample.SessionTimeSeconds ?? visit.ExitSessionTimeSeconds;
-            visit.ExitSdkTick = sample.SdkTick ?? visit.ExitSdkTick;
+            if (sample.SdkTick < visit.ExitSdkTick) visit.Problems.Add("sdk_tick_rewound");
+            if (sample.LapNumber < visit.ExitLap) visit.Problems.Add("lap_number_reset_in_visit");
+            // Never backfill missing exit evidence with an earlier in-lane sample.
+            visit.ExitLap = sample.LapNumber;
+            visit.ExitSessionTimeSeconds = sample.SessionTimeSeconds;
+            visit.ExitSdkTick = sample.SdkTick;
         }
 
         private void EmitEntry(PitVisit visit, TelemetrySample sample)
@@ -443,9 +509,10 @@ namespace ThreeSM.EnduranceConnector
             if (visit == null) return;
             visit.ExitedAtUtc = atUtc < visit.EnteredAtUtc ? visit.EnteredAtUtc : atUtc;
             if (!string.IsNullOrEmpty(reason)) visit.Problems.Add(reason);
-            ComputeFuelDelta(visit);
-            if (visit.ExitLap.HasValue && visit.EnterLap.HasValue && visit.ExitLap.Value < visit.EnterLap.Value)
+            if (visit.ExitLap < visit.EnterLap && !visit.Problems.Contains("lap_number_reset_in_visit"))
                 visit.Problems.Add("lap_number_reset_in_visit");
+            visit.ExplicitExit = explicitExit;
+            ComputeFuelDelta(visit);
             if (explicitExit) EmitExit(visit);
             _completed.Add(visit);
             _current = null;
@@ -455,15 +522,21 @@ namespace ThreeSM.EnduranceConnector
         {
             var before = visit.Result.FuelBeforeLitres;
             var after = visit.Result.FuelAfterLitres;
-            if (!before.HasValue || !after.HasValue)
+            if (!before.HasValue || !after.HasValue || !visit.EntryConfirmed || visit.PitFlagUnknown
+                || visit.ResetOrTowObserved || visit.Problems.Count != 0
+                || visit.MaxSampleGapSeconds > MaxEdgeTelemetryGapSeconds
+                || !(visit.ExitedAtUtc > visit.EnteredAtUtc) || !(visit.ExitSdkTick > visit.EnterSdkTick)
+                || !(visit.ExitSessionTimeSeconds > visit.EnterSessionTimeSeconds)
+                || visit.EnterSessionTimeSeconds < 0 || visit.ExitSessionTimeSeconds > 604800)
             {
                 // Geen twee waarnemingen = geen delta. Niet 0, want 0 is een meting.
                 visit.Result.FuelAddedLitresObserved = null;
                 visit.Problems.Add("fuel_delta_unobserved");
                 return;
             }
-            var delta = after.Value - before.Value;
-            if (delta < -FuelDeltaToleranceLitres)
+            // Subtract decimal levels before rounding: 20.01 - 20 in binary can exceed 10 ml.
+            var delta = (decimal)after.Value - (decimal)before.Value;
+            if (delta < -(decimal)FuelDeltaToleranceLitres)
             {
                 // Niveau daalde tijdens het bezoek: dan is "after" niet het resultaat
                 // van tanken (bijv. een verbruiksmeter of een sessiewissel).
@@ -471,9 +544,9 @@ namespace ThreeSM.EnduranceConnector
                 visit.Problems.Add("fuel_decreased_on_pit_road");
                 return;
             }
-            visit.Result.FuelAddedLitresObserved = delta <= FuelDeltaToleranceLitres
+            visit.Result.FuelAddedLitresObserved = delta <= (decimal)FuelDeltaToleranceLitres
                 ? 0.0
-                : Math.Round(delta, 3, MidpointRounding.AwayFromZero);
+                : (double)Math.Round(delta, 3, MidpointRounding.AwayFromZero);
         }
     }
 }

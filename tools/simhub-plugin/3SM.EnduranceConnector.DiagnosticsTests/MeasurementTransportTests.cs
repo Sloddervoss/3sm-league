@@ -24,12 +24,37 @@ internal static class MeasurementTransportTests
         public HttpStatusCode Status = HttpStatusCode.OK;
         public string ResponseBody = "{\"accepted\":true}";
         public int Calls;
+        public Stream ResponseStream;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Calls++;
             Bodies.Add(await request.Content.ReadAsStringAsync());
-            return new HttpResponseMessage(Status) { Content = new StringContent(ResponseBody) };
+            return new HttpResponseMessage(Status) { Content = ResponseStream == null
+                ? (HttpContent)new StringContent(ResponseBody) : new StreamContent(ResponseStream) };
+        }
+    }
+
+    // Unknown length. Even disposal and cancellation cannot complete the pending EOF read.
+    private sealed class BodyStream : MemoryStream
+    {
+        public override bool CanSeek => false;
+        public int Bytes;
+        public bool Closed;
+        public readonly TaskCompletionSource<int> Eof = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        public BodyStream(byte[] data, bool stall = false) : base(data) { if (!stall) Eof.SetResult(0); }
+        protected override void Dispose(bool disposing) { Closed = true; base.Dispose(disposing); }
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
+        {
+            int n = base.Read(buffer, offset, count);
+            Bytes += n;
+            return n == 0 ? Eof.Task : Task.FromResult(n);
+        }
+        public override async Task CopyToAsync(Stream output, int size, CancellationToken token)
+        {
+            var chunk = new byte[8192];
+            int n;
+            while ((n = await ReadAsync(chunk, 0, chunk.Length, token)) > 0) output.Write(chunk, 0, n);
         }
     }
 
@@ -140,7 +165,7 @@ internal static class MeasurementTransportTests
 
         var ids = new MeasurementIdFactory();
         var limits = MeasurementLimits.Default();
-        var outbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var outbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var sender = new MeasurementSender(outbox, new HttpClient(new FakeRelay()),
             () => "{\"revision\":1,\"supported\":{\"lapSummary\":1,\"measurementEvents\":1}}", limits);
 
@@ -170,7 +195,7 @@ internal static class MeasurementTransportTests
         Check("F07", outbox.EventCount == 30 && outbox.LapCount == 6, "plannen verwijdert niets uit de wachtrij");
 
         // Grote rijen: uitstellen, niet afkappen en niet opblazen.
-        var bigOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var bigOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         for (var index = 0; index < 3; index++) bigOutbox.EnqueueLap(Lap(ids, index + 1, 32), out string _);
         for (var index = 0; index < 20; index++)
             bigOutbox.Enqueue(Event(ids, "wear_value_changed", 90, new string('n', 200) + index), out string _);
@@ -185,7 +210,7 @@ internal static class MeasurementTransportTests
             + bigPlan.MeasurementBytes + " B reeks, " + Encoding.UTF8.GetByteCount(bigBody) + " B body)");
 
         // ------------------------------------------------------------- zenden
-        var sendOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var sendOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         var relay = new FakeRelay();
         var sendSender = new MeasurementSender(sendOutbox, new HttpClient(relay),
             () => "{\"revision\":1,\"supported\":{\"measurementEvents\":1}}", limits);
@@ -224,7 +249,7 @@ internal static class MeasurementTransportTests
 
         // ------------------------------------------------------------ reconnect
         var reconnectPath = Path.Combine(NewDirectory(), "outbox.json");
-        var reconnectOutbox = new MeasurementOutbox(reconnectPath);
+        var reconnectOutbox = LegacyFixture.Open(reconnectPath);
         var relay2 = new FakeRelay { Status = HttpStatusCode.InternalServerError, ResponseBody = "{}" };
         var reconnectSender = new MeasurementSender(reconnectOutbox, new HttpClient(relay2), () => null, limits);
         var reconnected = Event(ids, "wear_value_changed", 98);
@@ -232,7 +257,7 @@ internal static class MeasurementTransportTests
         reconnectSender.SendAsync(new Uri("https://example.test/ingest"), "token", Core, T0, CancellationToken.None)
             .GetAwaiter().GetResult();
 
-        var afterRestart = new MeasurementOutbox(reconnectPath);
+        var afterRestart = LegacyFixture.Open(reconnectPath);
         afterRestart.Load();
         Check("F14", afterRestart.EventCount == 1
             && afterRestart.Due(T0.AddSeconds(5), 20, 3).Events[0].Uid == reconnected.EventUid,
@@ -297,7 +322,7 @@ internal static class MeasurementTransportTests
         // keer in schuiven. Twee keer dezelfde sleutel in één object is geen geldige JSON.
         const string declaringCore = "{\"protocolVersion\":3,\"sequence\":7,\"schemaRevision\":1,"
             + "\"capabilities\":{\"revision\":1,\"measurementEvents\":1}}";
-        var declaredOutbox = new MeasurementOutbox(Path.Combine(NewDirectory(), "outbox.json"));
+        var declaredOutbox = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
         declaredOutbox.Enqueue(Event(ids, "wear_value_changed", 80), out string _);
         var declaredSender = new MeasurementSender(declaredOutbox, new HttpClient(new FakeRelay()), () => null, limits);
         MeasurementBatchPlan declaredPlan;
@@ -308,6 +333,72 @@ internal static class MeasurementTransportTests
             "draagt de kern de vaste leden al, dan komen ze er niet een tweede keer in ("
             + Count(declaredBody, "\"schemaRevision\"") + "/" + Count(declaredBody, "\"capabilities\"") + " keer)");
 
+        var wire = new FakeRelay { Status = HttpStatusCode.Forbidden };
+        using (var http = new HttpClient(wire))
+        {
+            var uri = new Uri("https://example.test/ingest");
+            var huge = new BodyStream(new byte[1024 * 1024]);
+            wire.ResponseStream = huge;
+            using (var request = new HttpRequestMessage(HttpMethod.Post, uri))
+            using (var response = MeasurementSender.LaunchLegacyV3(http, request, new WearLaunchGate(), null,
+                () => Core, x => x, 24576, T0, CancellationToken.None, out _).GetAwaiter().GetResult())
+            {
+                var required = HttpObservationSendTransport.RequiresUpdateAsync(response, CancellationToken.None).GetAwaiter().GetResult();
+                Check("F22", !required && huge.Bytes == 4097, "403 unknown length: bytes read=" + huge.Bytes);
+            }
+            var row = Event(ids, "wear_value_changed", 80);
+            var queue = LegacyFixture.Open(Path.Combine(NewDirectory(), "outbox.json"));
+            queue.Enqueue(row, out _);
+            var transport = new MeasurementSender(queue, http, () => null, limits);
+            wire.Status = HttpStatusCode.Accepted;
+            var ackBytes = Encoding.UTF8.GetBytes(Ack(Series(true, accepted: Id(row.EventUid, 1)), EmptySeries()));
+            var stuck = new BodyStream(ackBytes, true);
+            wire.ResponseStream = stuck;
+            var attempt = transport.SendAsync(uri, "token", Core, T0, CancellationToken.None);
+            bool finished = attempt.Wait(5500);
+            Check("F23", finished && stuck.Closed && stuck.Bytes == ackBytes.Length && !attempt.Result.Stored
+                && queue.Contains(row.EventUid) && queue.Due(T0, 20, 3).Events.Count == 0,
+                "202 valid ACK without EOF: timeout=" + finished + ", disposed=" + stuck.Closed + ", retained with backoff");
+            stuck.Eof.SetResult(0);
+            attempt.GetAwaiter().GetResult();
+            var oversized = new BodyStream(Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(ackBytes).PadRight(65536)));
+            wire.ResponseStream = oversized;
+            var large = transport.SendAsync(uri, "token", Core, T0.AddMinutes(1), CancellationToken.None).GetAwaiter().GetResult();
+            Check("F24", !large.Stored && oversized.Bytes == 16385 && queue.Contains(row.EventUid),
+                "oversized valid ACK ignored; bytes read=" + oversized.Bytes);
+            wire.ResponseStream = new BodyStream(ackBytes);
+            var retry = transport.SendAsync(uri, "token", Core, T0.AddMinutes(5), CancellationToken.None).GetAwaiter().GetResult();
+            Check("F25", retry.Stored && queue.EventCount == 0 && wire.Calls == 4 && wire.Bodies[3].Contains(row.EventUid),
+                "retry only removes the confirmed row after complete 202");
+
+            wire.Status = HttpStatusCode.Forbidden;
+            var error = Encoding.UTF8.GetBytes("{\"error\":\"connector_update_required\"}".PadRight(4096));
+            foreach (bool stall in new[] { true, false })
+            {
+                var stream = new BodyStream(error, stall);
+                wire.ResponseStream = stream;
+                using (var request = new HttpRequestMessage(HttpMethod.Post, uri))
+                {
+                    var pending = MeasurementSender.LaunchLegacyV3(http, request, new WearLaunchGate(), null,
+                        () => Core, x => x, 24576, T0, CancellationToken.None, out _);
+                    bool timely = pending.Wait(3500);
+                    stream.Eof.TrySetResult(0);
+                    using (var response = pending.GetAwaiter().GetResult())
+                    {
+                        bool required = HttpObservationSendTransport.RequiresUpdateAsync(response, CancellationToken.None).GetAwaiter().GetResult();
+                        Check(stall ? "F26" : "F27", timely && stream.Closed && stream.Bytes == 4096
+                            && response.StatusCode == HttpStatusCode.Forbidden && required == !stall,
+                            "403 at byte limit: stall=" + stall + ", required=" + required + ", timely=" + timely);
+                    }
+                }
+            }
+        }
+        var plugin = File.ReadAllText(Path.Combine(AppContext.BaseDirectory,
+            "../../../../3SM.EnduranceConnector/EnduranceConnectorPlugin.cs"));
+        Check("F28", plugin.Contains("await ReadBoundedResponseAsync(response.Content, 8192, cancellationToken)")
+            && plugin.Contains("await BoundedResponse.ReadAsync(content, maxBytes, TimeSpan.FromSeconds(4), cancellationToken)")
+            && plugin.Contains("await BoundedResponse.ReadAsync(response.Content, maxBytes, client.Timeout, cancellationToken)"),
+            "manifest and staged download use the same hard body deadline as the tested transport");
         return count;
     }
 

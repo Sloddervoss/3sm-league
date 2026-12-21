@@ -130,18 +130,16 @@ describe("beslissend = false stuurt de beslissing niet", () => {
     expect(experimenteel.tyreFuel?.fuel.laps).not.toBeNull();
   });
 
-  it("zet in de beslissingsband tekst in plaats van rondes", () => {
+  it("behoudt de brandstofactie zonder experimentele bandenrij of invultekst", () => {
     const advies = advise(raceSnapshot(naarTyreEstimate(schatting(EXPERIMENTEEL))));
     const view = render(<DecisionBand advice={advies} />);
 
-    const regel = view.container.querySelector("[data-pitwall-tyre-line]")!;
-    expect(regel).toHaveAttribute("data-pitwall-tyre-line", "experimenteel");
-    expect(regel).toHaveTextContent("geen advies · experimenteel bereik");
-    // Geen enkel getal uit het bereik in de band: het bereik was 8–12 rondes.
-    expect(regel.textContent).not.toMatch(/\d/);
-    // En dus ook geen groene bandenregel: de banden zijn geen advies.
-    expect(view.container.querySelector('[data-pitwall-tyre-action="NO_ADVICE"]')).not.toBeNull();
-    expect(view.container.querySelector('[data-pitwall-tyre-action="NO_CHANGE"]')).toBeNull();
+    const actie = screen.getByRole("status");
+    expect(actie).toBeVisible();
+    expect(actie).toHaveTextContent(/^PIT OVER 8 RONDES · Brandstof$/);
+    expect(advies.lapsUntilPit).toBe(advise(raceSnapshot(null)).lapsUntilPit);
+    expect(view.container.querySelector("[data-pitwall-tyre-line], [data-pitwall-tyre-action], [data-pitwall-tyre-fuel]")).toBeNull();
+    expect(view.container).not.toHaveTextContent(/8\s*[–-]\s*12|experimenteel|geen advies/i);
   });
 });
 

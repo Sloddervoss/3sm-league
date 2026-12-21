@@ -127,7 +127,7 @@ internal static class MeasurementObservationPipelineTests
     {
         var directory = Path.Combine(Path.GetTempPath(), "3sm-obs-pipeline-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
-        outbox = new MeasurementOutbox(Path.Combine(directory, "outbox.json"));
+        outbox = LegacyFixture.Open(Path.Combine(directory, "outbox.json"));
         var sequence = 1;
         var ids = new MeasurementIdFactory(() => new Guid(sequence++, 0, 0, new byte[8]));
         var pipeline = new MeasurementPipeline(outbox, ids, options);

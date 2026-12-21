@@ -34,10 +34,11 @@ interface Props {
  */
 export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStints = [], fuelSamples = [], tankCapacityLitres = null }: Props) => {
   const english = useContext(LanguageContext)?.language === "en";
-  if (!strategy) {
+  const title = english ? "Fuel & stint" : "Brandstof & stint";
+  if (!strategy || advice?.reasonCode === "stale_telemetry") {
     return (
-      <PitwallPanel title="Brandstof & stint" slot="fuel">
-        <p className="text-[12px] text-slate-500">Geen data</p>
+      <PitwallPanel title={title} slot="fuel">
+        <p className="text-[12px] text-slate-500">—</p>
       </PitwallPanel>
     );
   }
@@ -46,8 +47,9 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
   const samples = advice ? advice.fuel.samples : strategy.valid_fuel_sample_count;
   const isLowSample = advice ? advice.confidence === "low" : strategy.strategy_status === "low_sample" || samples < 5;
   const isInsufficient = advice ? advice.decision === "NO_ADVICE" : strategy.strategy_status === "insufficient_data";
-  const fuel = advice?.fuel.tankLitres !== undefined ? advice.fuel.tankLitres
+  const reading = advice?.fuel.tankLitres !== undefined ? advice.fuel.tankLitres
     : currentLitres !== undefined ? currentLitres : strategy.current_fuel_litres;
+  const fuel = finiteNonNegative(reading) ? reading : null;
   const laps = advice ? isInsufficient ? null : advice.lapsOnFuel : strategy.fuel_laps_remaining;
   const perLap = advice ? isInsufficient ? null : advice.fuel.perLap : strategy.fuel_per_lap_litres;
   const average = strategy.race_fuel_per_lap_litres;
@@ -61,7 +63,11 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
   const validWindow = pitWindow && finiteNonNegative(pitWindow.earliestLap) && finiteNonNegative(pitWindow.latestLap) && pitWindow.latestLap >= pitWindow.earliestLap ? pitWindow : null;
   const windowPosition = validWindow && finiteNonNegative(pitLap) ? Math.max(0, Math.min(100, (pitLap - validWindow.earliestLap) / Math.max(1, validWindow.latestLap - validWindow.earliestLap) * 100)) : null;
   const consumptionDelta = finiteNonNegative(perLap) && perLap > 0 && finiteNonNegative(raceAvg) && raceAvg > 0 ? perLap - raceAvg : null;
-  const status = advice ? {label: isInsufficient ? "Geen advies" : isLowSample ? "Voorlopig" : "Adviesbasis"} : strategyStatusInfo(strategy.strategy_status);
+  const status = advice?.reasonCode === "pit_lane" && fuel == null ? (english ? "Pit lane" : "Pitstraat")
+    : advice?.reasonCode === "finish_pending" ? (english ? "Own finish not yet confirmed" : "Eigen finish nog niet bevestigd")
+    : advice?.reasonCode === "race_finished" ? (english ? "Finished" : "Finish bereikt")
+    : !advice ? strategyStatusInfo(strategy.strategy_status).label
+    : !isInsufficient && isLowSample ? (english ? "Provisional" : "Voorlopig") : null;
   // De finishbehoefte is in liters bekend; het aantal rondes volgt daaruit, zodat
   // de scenario's met dezelfde invoer rekenen als de rest van het paneel.
   const lapsToFinish = advice ? (isInsufficient ? null : advice.lapsToFinish) : toFinish != null && perLap != null && perLap > 0 ? toFinish / perLap : null;
@@ -73,28 +79,23 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
   const teamEstimate = estimateFuelPerLap(comparisons.map(row => row.used));
   const history = comparisons.slice(0, 3);
 
-  if (isInsufficient && fuel == null) {
-    return (
-      <PitwallPanel title="Brandstof & stint" slot="fuel" meta={status.label}>
-        <p className="text-[12px] text-slate-500">{advice?.reasonCode === "finish_pending" || advice?.reasonCode === "race_finished"
-          ? advice.reason : "Geen live telemetrie"}</p>
-      </PitwallPanel>
-    );
-  }
+  const tankLabel = advice?.reasonCode === "pit_lane" && fuel != null ? (english ? "Pit lane fuel level" : "Tankstand tijdens de stop")
+    : advice?.reasonCode === "no_consumption" && fuel != null ? (english ? "Tank level only" : "Alleen tankinhoud")
+    : english ? "In tank" : "In de tank";
 
   return (
     <PitwallPanel
-      title="Brandstof & stint"
+      title={title}
       slot="fuel"
-      meta={<span className={isLowSample ? "text-amber-300" : undefined}>{status.label}</span>}
+      meta={status && <span className={isLowSample ? "text-amber-300" : undefined}>{status}</span>}
     >
       <div className="flex items-end justify-between gap-3">
         <div>
-          <p className="text-[12px] font-semibold uppercase tracking-[0.12em] text-slate-500"><Fuel className="mr-1 inline h-3 w-3" aria-hidden />In de tank</p>
+          <p className="text-[12px] font-semibold uppercase tracking-[0.12em] text-slate-500"><Fuel className="mr-1 inline h-3 w-3" aria-hidden />{tankLabel}</p>
           <p className="mt-1 font-mono text-[32px] font-bold leading-none tabular-nums text-white" data-pitwall-fuel-value="true">
             {fuel != null ? formatFuel(fuel) : "—"}
-            {fuel != null && tankCapacityLitres != null && tankCapacityLitres > 0 && (
-              <span className="ml-1 text-[13px] font-normal text-slate-500">van {formatFuel(tankCapacityLitres)}</span>
+            {fuel != null && finiteNonNegative(tankCapacityLitres) && tankCapacityLitres > 0 && tankCapacityLitres >= fuel && (
+              <span className="ml-1 text-[13px] font-normal text-slate-500">{english ? "of" : "van"} {formatFuel(tankCapacityLitres)}</span>
             )}
           </p>
         </div>
@@ -188,17 +189,13 @@ export const FuelPanel = ({ strategy, advice, currentLitres, window, plannedStin
           {plannedStints.map((stint, i) => <li key={stint.id} className="flex justify-between gap-2 border-t border-white/5"><span>{i + 1}. {stint.driver_id}{stint.status === 'in_car' ? ' (huidig)' : ' (gepland)'}</span><span className="whitespace-nowrap font-mono">{stint.expected_laps} r</span></li>)}
         </ol>
       </div>}
-      <p className={`mt-1 text-[11px] ${isLowSample ? "text-amber-300/90" : "text-slate-500"}`} data-pitwall-fuel-basis="true">
-        {advice?.reasonCode === "pit_lane" ? "Tankstand tijdens de stop. Nieuw advies na het uitrijden."
-          : advice?.reasonCode === "finish_pending" ? advice.reason
-          : advice?.reasonCode === "race_finished" ? "Finish bereikt. Geen nieuw stopadvies."
-          : isInsufficient
-          ? advice ? "Alleen tankinhoud; nog geen betrouwbaar verbruik of bereik." : "Alleen tankinhoud; verbruik en bereik vereisen een gebonden race."
+      {(!isInsufficient || (!advice && fuel != null)) && <p className={`mt-1 text-[11px] ${isLowSample ? "text-amber-300/90" : "text-slate-500"}`} data-pitwall-fuel-basis="true">
+        {isInsufficient ? "Alleen tankinhoud; verbruik en bereik vereisen een gebonden race."
           : advice?.fuel.basis === "learned" ? `Persoonlijke bovengrens · ${advice.fuel.modelVersion ?? "voorzichtigere schatting"} · ${samples} eigen rondes${advice.fuel.sigma == null ? " · spreiding onbekend" : ""}`
           : advice?.fuel.source === "prior" ? `Voorlopige schatting · ${advice.fuel.basis === "connector" ? "connector" : advice.fuel.basis === "team" ? "teamverbruik" : "startwaarde"} · geen eigen meetreeks · 0 eigen rondes · spreiding onbekend`
           : `Meetbasis: ${samples} geldige samples${isLowSample ? " — weinig data" : ""}`}
         {!isInsufficient && advice?.fuel.source === "measured" && advice.fuel.sigma != null && ` · spreiding ${advice.fuel.sigma.toFixed(3)} L/ronde`}
-      </p>
+      </p>}
     </PitwallPanel>
   );
 };

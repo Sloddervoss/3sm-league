@@ -304,10 +304,12 @@ test('de tijdsgrenzen in index.js zijn begrensd en zinvol', () => {
   assert.ok(taakgrens, 'JOB_MAX_RUNTIME_MS moet bestaan');
   assert.ok(discordgrens, 'DISCORD_CALL_TIMEOUT_MS moet bestaan');
 
-  // eslint-disable-next-line no-eval
-  const taakMs = eval(taakgrens[1]);
-  // eslint-disable-next-line no-eval
-  const discordMs = eval(discordgrens[1]);
+  const milliseconds = (expression) => {
+    assert.match(expression, /^\s*\d+(?:\s*\*\s*\d+)*\s*$/);
+    return expression.split('*').reduce((total, factor) => total * Number(factor), 1);
+  };
+  const taakMs = milliseconds(taakgrens[1]);
+  const discordMs = milliseconds(discordgrens[1]);
 
   // Zowel onder- als bovengrens: 1 seconde of 1 milliseconde breekt elke taak
   // of elke Discord-aanroep af, en is net zo fout als een grens van een jaar.

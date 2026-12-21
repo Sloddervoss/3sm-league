@@ -1,3 +1,5 @@
+import { PolicyForm, UpdateNotice } from "./ConnectorUpdates";
+import { ingestDenied, updatePaused, useFleetUpdates, useUpdatePolicy, type DeviceUpdate } from "./updatePolicy";
 import { useEffect, useState } from "react";
 import { latestSeen, sitePairing, telemetryValues } from "./connectorState";
 import { useQuery } from "@tanstack/react-query";
@@ -64,18 +66,25 @@ const diagnosticLabel = (code: string | null): string =>
 
 /* ───── Health status helpers ───── */
 
+type ReadRpc = (name: string, params?: Record<string, unknown>) => PromiseLike<{ data: unknown; error: unknown }>;
+
 const healthStatus = (row: SimHubFleetRow): HealthStatus => {
   const ts = latestSeen(row);
   if (!ts) return "unknown";
   const age = Date.now() - Date.parse(ts);
+  if (age < 0) return "unknown";
   if (age < 5 * 60_000) return "online";
   return "offline";
 };
 
-const telemetryStatus = (row: SimHubFleetRow): TelemetryStatus => {
+const telemetryStatus = (row: SimHubFleetRow, update?: DeviceUpdate): TelemetryStatus => {
+  if (row.revoked_at || row.device_status === "revoked") return "none";
+  if (update?.state === "required" || ingestDenied(row.diagnostic_code, null, row.health_received_at, row.telemetry_received_at)) return "none";
+  if (updatePaused(update)) return "unknown";
   const ts = row.telemetry_received_at;
   if (!ts) return "none";
   const age = Date.now() - Date.parse(ts);
+  if (!Number.isFinite(age) || age < 0) return "unknown";
   if (age < 30_000) return "live";
   if (age < 5 * 60_000) return "stale";
   return "none";
@@ -83,7 +92,7 @@ const telemetryStatus = (row: SimHubFleetRow): TelemetryStatus => {
 
 const diagnosticStatus = (code: string | null): DiagnosticStatus => {
   if (!code) return "unknown";
-  if (code === "OK") return "ok";
+  if (code.toUpperCase() === "OK") return "ok";
   // Missing binding is NOT a telemetry fault — it is informational/warning only.
   // Per Vincent's device-scoped ingest decision: binding controls routing, not acceptance.
   if (code === "DEVICE_UNBOUND") return "warning";
@@ -101,30 +110,14 @@ const gameStatus = (connected: boolean | null): GameStatus => {
   return connected ? "connected" : "disconnected";
 };
 
-/**
- * Bepaal de updater status, case-insensitive.
- * "success" / "SUCCESS" / "OK" / "UP_TO_DATE" all count as success.
- */
-const updaterStatus = (
-  installed: string | null,
-  updaterState: string | null,
-  lastResult: string | null,
-): UpdaterStatus => {
-  if (!installed && !updaterState) return "unknown";
-
-  const state = (updaterState ?? "").toUpperCase();
-  const result = (lastResult ?? "").toUpperCase();
-
-  if (state === "DOWNLOADING" || state === "INSTALLING" || state === "WAITING_FOR_RESTART") return "updating";
-  if (state === "FAILED") return "failed";
-
-  // Historical failed result is NOT a current failure if the installed version is healthy
-  // and updater state is IDLE/SUCCESS.
-  if (result && !["SUCCESS", "OK", "UP_TO_DATE", "NONE", ""].includes(result)) {
-    return "failed";
+const updaterStatus = (updaterState: string | null): UpdaterStatus => {
+  switch (updaterState?.toUpperCase()) {
+    case "UPDATE_AVAILABLE": return "update_available";
+    case "CHECKING": case "DOWNLOADING": case "STAGED": case "INSTALLING": case "WAITING_FOR_RESTART": return "updating";
+    case "FAILED": return "failed";
+    case "IDLE": case "SUCCESS": case "UP_TO_DATE": return "current";
+    default: return "unknown";
   }
-
-  return "current";
 };
 
 /* ───── Styled status badges ───── */
@@ -145,7 +138,7 @@ const DiagOkBadge = () => <StatusBadge label="OK" color="bg-emerald-400/15 text-
 const DiagWarningBadge = () => <StatusBadge label="Waarschuwing" color="bg-amber-400/15 text-amber-300 ring-1 ring-amber-400/25" />;
 const DiagErrorBadge = () => <StatusBadge label="Fout" color="bg-red-400/15 text-red-300 ring-1 ring-red-400/25" />;
 const DiagUnknownBadge = () => <StatusBadge label="Onbekend" color="bg-gray-500/10 text-gray-400 ring-1 ring-gray-500/15" />;
-const UpToDateBadge = () => <StatusBadge label="Geïnstalleerd" color="bg-emerald-400/15 text-emerald-300 ring-1 ring-emerald-400/25" />;
+const UpToDateBadge = () => <StatusBadge label="Idle" color="bg-emerald-400/15 text-emerald-300 ring-1 ring-emerald-400/25" />;
 const UpdateAvailableBadge = () => <StatusBadge label="Update beschikbaar" color="bg-amber-400/15 text-amber-300 ring-1 ring-amber-400/25" />;
 const UpdateBusyBadge = () => <StatusBadge label="Update bezig" color="bg-blue-400/15 text-blue-300 ring-1 ring-blue-400/25" />;
 const UpdateFailedBadge = () => <StatusBadge label="Update mislukt" color="bg-red-400/15 text-red-300 ring-1 ring-red-400/25" />;
@@ -198,6 +191,7 @@ const healthBadge = (status: HealthStatus) => {
 
 const telemetryBadge = (status: TelemetryStatus) => {
   switch (status) {
+    case "unknown": return <UnknownBadge />;
     case "live": return <LiveBadge />;
     case "stale": return <StaleBadge />;
     default: return <NoneBadge />;
@@ -225,12 +219,12 @@ const diagBadge = (status: DiagnosticStatus) => {
 
 /* ───── Fleet overview row ───── */
 
-const FleetRow = ({ row, onClick }: { row: SimHubFleetRow; onClick: () => void }) => {
+const FleetRow = ({ row, onClick, update }: { update?: DeviceUpdate; row: SimHubFleetRow; onClick: () => void }) => {
   const hStatus = healthStatus(row);
-  const tStatus = telemetryStatus(row);
+  const tStatus = telemetryStatus(row, update);
   const dStatus = diagnosticStatus(row.diagnostic_code);
   const gStatus = gameStatus(hStatus === "online" ? row.game_connected : null);
-  const uStatus = updaterStatus(row.connector_version, row.updater_state, row.last_update_result);
+  const uStatus = updaterStatus(row.updater_state);
   const isOnline = hStatus === "online";
   const hasBinding = !!(row.endurance_event_name || row.endurance_event_id);
 
@@ -250,7 +244,8 @@ const FleetRow = ({ row, onClick }: { row: SimHubFleetRow; onClick: () => void }
 
       {/* Version */}
       <span className="self-center font-mono text-xs text-gray-300">
-        {row.connector_version ?? "—"}
+        {update?.installed ?? row.connector_version ?? "—"}
+        {!row.revoked_at && row.device_status !== "revoked" && <UpdateNotice compact update={update} />}
       </span>
 
       {/* Last seen */}
@@ -296,12 +291,14 @@ const FleetRow = ({ row, onClick }: { row: SimHubFleetRow; onClick: () => void }
 const FleetOverview = ({ onSelect }: { onSelect: (id: string) => void }) => {
   const { user, isAdmin, isSuperAdmin } = useAuth();
   const staff = Boolean(isAdmin || isSuperAdmin);
+  const policy = useUpdatePolicy(isSuperAdmin ? user?.id : undefined);
+  const updates = useFleetUpdates(staff ? user?.id : undefined);
 
   const { data: fleet = [], isFetching, error } = useQuery({
-    queryKey: ["simhub", "fleet"],
+    queryKey: ["simhub", "fleet", user?.id],
     enabled: !!user && staff,
     queryFn: async (): Promise<SimHubFleetRow[]> => {
-      const { data, error } = await (supabase.rpc as any)("get_simhub_fleet");
+      const { data, error } = await (supabase.rpc as unknown as ReadRpc)("get_simhub_fleet");
       if (error) throw error;
       return (data ?? []) as SimHubFleetRow[];
     },
@@ -317,11 +314,12 @@ const FleetOverview = ({ onSelect }: { onSelect: (id: string) => void }) => {
 
     for (const row of fleet) {
       if (healthStatus(row) === "online") online++;
-      else offline++;
-      if (telemetryStatus(row) === "live") telemetryLive++;
+      else if (healthStatus(row) === "offline") offline++;
+      const update = updates?.get(row.device_id);
+      if (telemetryStatus(row, update) === "live") telemetryLive++;
       // Only count CURRENT warnings visible in the row
-      if ((diagnosticStatus(row.diagnostic_code) !== "ok" && row.diagnostic_code !== null) ||
-        updaterStatus(row.connector_version, row.updater_state, row.last_update_result) === "failed") warnings++;
+      if (update?.state === "required" || (diagnosticStatus(row.diagnostic_code) !== "ok" && row.diagnostic_code !== null) ||
+        updaterStatus(row.updater_state) === "failed") warnings++;
     }
 
     return { total, online, offline, telemetryLive, warnings };
@@ -344,8 +342,9 @@ const FleetOverview = ({ onSelect }: { onSelect: (id: string) => void }) => {
         </div>
       </section>
 
+      {isSuperAdmin && user && <PolicyForm key={user.id} policy={policy} />}
       {/* Summary metrics — compact */}
-      <section className="grid gap-2.5 grid-cols-5">
+      <section className="grid gap-2.5 grid-cols-2 sm:grid-cols-5">
         {[
           [String(summary.total), "Totaal", "text-white"],
           [String(summary.online), "Online", "text-emerald-300"],
@@ -354,14 +353,15 @@ const FleetOverview = ({ onSelect }: { onSelect: (id: string) => void }) => {
           [String(summary.warnings), "Waarschuwingen", summary.warnings > 0 ? "text-amber-300" : "text-gray-400"],
         ].map(([value, label, color]) => (
           <div className="rounded-xl border border-white/[0.06] bg-white/[0.025] px-4 py-3" key={label}>
-            <p className={`font-heading text-xl font-black ${color}`}>{value}</p>
+            <p className={`font-heading text-xl font-black ${color}`}>{error || (isFetching && !fleet.length) || (!updates && label === "Telemetrie live") ? "—" : value}</p>
             <p className="text-[11px] text-gray-400/80">{label}</p>
           </div>
         ))}
       </section>
 
       {/* Fleet table */}
-      <section className="overflow-hidden rounded-2xl border border-white/[0.07] bg-white/[0.025]">
+      <section className="overflow-x-auto rounded-2xl border border-white/[0.07] bg-white/[0.025]">
+        <div className="min-w-[900px]">
         {/* Column headers */}
         <div className="grid grid-cols-[1.35fr_.9fr_.9fr_.9fr_.75fr_.75fr_1.1fr_1fr] gap-3 bg-white/[0.035] px-5 py-2.5 text-[10px] font-black uppercase tracking-wider text-gray-400/70">
           <span>Device</span>
@@ -382,9 +382,10 @@ const FleetOverview = ({ onSelect }: { onSelect: (id: string) => void }) => {
             <p>Geen connectoren gevonden</p>
           </div>
         )}
-        {fleet.map((row) => (
-          <FleetRow key={row.device_id} row={row} onClick={() => onSelect(row.device_id)} />
+        {!error && fleet.map((row) => (
+          <FleetRow update={updates?.get(row.device_id)} key={row.device_id} row={row} onClick={() => onSelect(row.device_id)} />
         ))}
+        </div>
       </section>
     </div>
   );
@@ -395,13 +396,14 @@ const FleetOverview = ({ onSelect }: { onSelect: (id: string) => void }) => {
 const DeviceDetail = ({ deviceId, onBack }: { deviceId: string; onBack: () => void }) => {
   const { user, isAdmin, isSuperAdmin } = useAuth();
   const staff = Boolean(isAdmin || isSuperAdmin);
+  const update = useFleetUpdates(staff ? user?.id : undefined)?.get(deviceId);
   const [showAllEvents, setShowAllEvents] = useState(false);
 
   const { data: detail, isFetching, error } = useQuery({
-    queryKey: ["simhub", "device-detail", deviceId],
+    queryKey: ["simhub", "device-detail", deviceId, user?.id],
     enabled: !!user && staff && !!deviceId,
     queryFn: async (): Promise<SimHubDeviceDetail> => {
-      const { data, error } = await (supabase.rpc as any)("get_simhub_device_details", { p_device_id: deviceId });
+      const { data, error } = await (supabase.rpc as unknown as ReadRpc)("get_simhub_device_details", { p_device_id: deviceId });
       if (error) throw error;
       return data as SimHubDeviceDetail;
     },
@@ -416,7 +418,7 @@ const DeviceDetail = ({ deviceId, onBack }: { deviceId: string; onBack: () => vo
     );
   }
 
-  if (!detail) {
+  if (error || !detail) {
     return (
       <div className="flex flex-col items-center gap-3 py-20 text-gray-500">
         <CircleX className="h-7 w-7 text-gray-600" />
@@ -428,7 +430,9 @@ const DeviceDetail = ({ deviceId, onBack }: { deviceId: string; onBack: () => vo
 
   const device = detail.device;
   const health = detail.health;
-  const tele = detail.telemetry;
+
+  const denied = ingestDenied(health?.diagnostic_code, health?.client_last_ingest_http_status, health?.received_at, detail.telemetry?.received_at);
+  const tele = denied || updatePaused(update) || device.revoked_at ? null : detail.telemetry;
   const evt = detail.endurance_event as Record<string, unknown> | null;
   const team = detail.endurance_team as Record<string, unknown> | null;
 
@@ -464,9 +468,9 @@ const DeviceDetail = ({ deviceId, onBack }: { deviceId: string; onBack: () => vo
 
   const hStatus = healthStatus(fleetProxy);
   const isOnline = hStatus === "online";
-  const tStatus = telemetryStatus(fleetProxy);
+  const tStatus = telemetryStatus(fleetProxy, update);
   const gStatus = gameStatus(isOnline ? health?.game_connected ?? null : null);
-  const uStatus = updaterStatus(health?.connector_version ?? null, health?.updater_state ?? null, health?.last_update_result ?? null);
+  const uStatus = updaterStatus(health?.updater_state ?? null);
 
   const DetailCard = ({ icon: Icon, title, subtitle, children }: { icon: typeof Activity; title: string; subtitle?: string; children: React.ReactNode }) => (
     <section className="rounded-2xl border border-white/[0.07] bg-white/[0.025] p-4">
@@ -509,7 +513,7 @@ const DeviceDetail = ({ deviceId, onBack }: { deviceId: string; onBack: () => vo
           <div>
             <h2 className="font-heading text-xl font-black text-white">{device.device_name}</h2>
             <div className="mt-0.5 flex flex-wrap items-center gap-2">
-              <span className="font-mono text-xs text-gray-400">{health?.connector_version ?? "—"}</span>
+              <span className="font-mono text-xs text-gray-400">{update?.installed ?? health?.connector_version ?? "—"}</span>
               {deviceRoleLabel(device.device_role)}
               <span className="text-[11px] text-gray-400/70">{relativeTime(device.last_seen_at)}</span>
             </div>
@@ -550,6 +554,7 @@ const DeviceDetail = ({ deviceId, onBack }: { deviceId: string; onBack: () => vo
           <InfoRow label="Sitekoppeling" value={sitePairing(fleetProxy)} />
           <InfoRow label="Racetoewijzing" value={
             device.device_status === "active_binding" ? <StatusBadge label="Actief" color="bg-emerald-400/15 text-emerald-300 ring-1 ring-emerald-400/25" /> :
+            device.device_status === "active_unbound" ? <UnboundBadge /> :
             device.device_status === "inactive" ? <StatusBadge label="Inactief" color="bg-gray-500/10 text-gray-400 ring-1 ring-gray-500/15" /> :
             <StatusBadge label="Ingetrokken" color="bg-red-400/15 text-red-300 ring-1 ring-red-400/25" />
           } />
@@ -562,7 +567,7 @@ const DeviceDetail = ({ deviceId, onBack }: { deviceId: string; onBack: () => vo
 
         {/* Updates — use corrected updater logic */}
         <DetailCard icon={RefreshCw} title="Updates">
-          <InfoRow label="Geïnstalleerd" value={<span className="font-mono text-gray-300">{health?.updater_current_version ?? health?.connector_version ?? "—"}</span>} />
+          {!device.revoked_at && <UpdateNotice update={update} />}
           <InfoRow label="Updater status" value={
             uStatus === "current" ? <UpToDateBadge /> :
             uStatus === "updating" ? <UpdateBusyBadge /> :

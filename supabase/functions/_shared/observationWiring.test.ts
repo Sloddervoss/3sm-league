@@ -7,7 +7,6 @@
  * moet exact het oude gedrag houden.
  */
 
-// deno-lint-ignore-file no-explicit-any -- fixtures zijn bewust mutabele JSON-objecten
 
 import { parseLapSummariesReport } from "./simhubExtensions.ts";
 import { parseTelemetryV3Envelope } from "./simhub.ts";
@@ -45,7 +44,7 @@ function assertEqual(actual: unknown, expected: unknown, label = ""): void {
 }
 
 /** Volledig positief, consistent blok; dezelfde vorm als het goedgekeurde contract. */
-function validObservation(): Record<string, any> {
+function validObservation() {
   return {
     version: 1,
     capture: { deviceId: UUID_A },

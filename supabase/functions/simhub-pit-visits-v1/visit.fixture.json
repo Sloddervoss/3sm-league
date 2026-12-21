@@ -1,0 +1,36 @@
+{
+  "visitUid": "18a9a9ee-1b7c-4c7f-8d21-e97800cb72c1",
+  "revision": 1,
+  "transportSessionId": "simhub-0123456789abcdef0123456789abcdef",
+  "observedSessionId": "sim-sub12345-s2",
+  "segmentId": "seg-0123456789ab",
+  "currentDriverId": "user-example",
+  "carId": "car-mercedes-gt3",
+  "trackId": 42,
+  "trackConfig": "Full Course",
+  "playerCarIdx": 1,
+  "connectorVersion": "0.7.6.11",
+  "policyVersion": 1,
+  "policyUpdatedAt": "2026-10-30T00:00:00.123456Z",
+  "sessionType": "Race",
+  "sessionState": "racing",
+  "isInCar": true,
+  "isStartSequence": false,
+  "entry": {
+    "capturedAt": "2026-10-31T09:14:10.000000Z",
+    "sessionTimeSeconds": 591,
+    "lapDistancePct": 0.905,
+    "onPitRoad": true
+  },
+  "exit": {
+    "capturedAt": "2026-10-31T09:15:00.000000Z",
+    "sessionTimeSeconds": 641,
+    "lapDistancePct": 0.065,
+    "onPitRoad": false
+  },
+  "laneSeconds": 50,
+  "standingSeconds": 10,
+  "stretchSeconds": 16,
+  "jumped": false,
+  "skipped": null
+}

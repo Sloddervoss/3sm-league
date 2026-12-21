@@ -72,6 +72,55 @@ internal static class MeasurementObservationCaptureTests
             + " unknown=" + Number(interval, "unknownSeconds").ToString(CultureInfo.InvariantCulture);
     }
 
+    private static void CheckLapKeys(Action<string, bool, string> check)
+    {
+        // Observe the key retained by the real consumer, not a cache implementation detail.
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var capture = typeof(ObservationLapCapture).GetField("_capture", flags);
+        var quality = typeof(ObservationCapture).GetField("_qualityContext", flags);
+        ObservationLapContext C(string car = "Car", int? track = 42, string config = "é;=", int? uid = 1, int? number = 3, string name = "Track")
+            => new ObservationLapContext(car, track, name, config, uid, number);
+        var limit = new string('é', ObservationContract.MaxCarIdBytes / 2);
+        var contexts = new[] {
+            C(), C("car"), C(""), C(null), C(limit), C(limit + "x"), C(track: null), C(track: int.MaxValue),
+            C(config: null), C(config: ""), C(config: "É;="), C(uid: null), C(uid: int.MinValue),
+            C(number: null), C(number: int.MaxValue), C(name: null), null
+        };
+        var canonical = true;
+        var reused = true;
+        string previousLap = null;
+        foreach (var frozen in contexts)
+        foreach (var session in new[] { "s", "s2", null, "" })
+        foreach (var segment in new[] { "a", "a", "b", null, "" })
+        {
+            var lap = new ObservationLapCapture(true, Binding(), frozen, session, segment);
+            var consumer = capture.GetValue(lap);
+            var tick = 0;
+            string Accept(ObservationLapContext current)
+            {
+                lap.AddAccepted(new TelemetrySample { ObservedAtUtc = At(tick++ * 100), ObservationLapContext = current }, true);
+                var actual = (string)quality.GetValue(consumer);
+                canonical &= actual == ObservationContextKey.Build(frozen, current, session, segment);
+                return actual;
+            }
+            Accept(C("other"));
+            var first = Accept(frozen);
+            foreach (var changed in contexts)
+            {
+                Accept(changed);
+                reused &= ReferenceEquals(first, Accept(frozen));
+            }
+            if (ObservationContextKey.Build(frozen, frozen, session, segment) == null) continue;
+            var equivalent = C(new string(frozen.CarId.ToCharArray()), frozen.TrackId, frozen.TrackConfig,
+                frozen.SessionUniqueId, frozen.SessionNumber, "Other track name");
+            reused &= ReferenceEquals(first, Accept(equivalent));
+            reused &= !ReferenceEquals(first, previousLap);
+            previousLap = first;
+        }
+        check("OBS-KEY-CANONICAL", canonical, "AddAccepted vs Build across changes, nulls and returns");
+        check("OBS-KEY-REUSE", reused && previousLap != null, "reuse only within the lap, including equal distinct contexts");
+    }
+
     public static int Run(Action<string, bool, string> check)
     {
         var count = 0;
@@ -80,6 +129,8 @@ internal static class MeasurementObservationCaptureTests
             check(id, ok, evidence);
             count++;
         }
+
+        CheckLapKeys(Check);
 
         // OB01 — één sample zonder feiten levert geen observation.
         var ob01 = ObservationCapture.Build(Binding(), null,

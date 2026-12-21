@@ -35,7 +35,7 @@ internal static class MeasurementPitEdgeTests
     {
         var directory = Path.Combine(Path.GetTempPath(), "3sm-pit-edge-export-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
-        var outbox = new MeasurementOutbox(Path.Combine(directory, "outbox.json"));
+        var outbox = LegacyFixture.Open(Path.Combine(directory, "outbox.json"));
         var pipeline = new MeasurementPipeline(outbox, new MeasurementIdFactory());
         pipeline.BeginSession("sim-fixture-1");
         var t = new DateTime(2026, 11, 21, 12, 0, 0, DateTimeKind.Utc);
@@ -150,7 +150,7 @@ internal static class MeasurementPitEdgeTests
         // bron-tijdstempels bevatten, anders kan de database nooit paren.
         var directory = Path.Combine(Path.GetTempPath(), "3sm-pit-edge-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
-        var outbox = new MeasurementOutbox(Path.Combine(directory, "outbox.json"));
+        var outbox = LegacyFixture.Open(Path.Combine(directory, "outbox.json"));
         var ids = new MeasurementIdFactory();
         var pipeline = new MeasurementPipeline(outbox, ids);
         pipeline.BeginSession("sim-42-s1");

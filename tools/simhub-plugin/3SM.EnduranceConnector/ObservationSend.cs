@@ -226,6 +226,7 @@ namespace ThreeSM.EnduranceConnector
         public int HttpStatus { get; private set; }
         public string Body { get; private set; }
         public bool BodyTruncated { get; private set; }
+        internal bool UpdateRequired { get; set; }
         public string Diagnostic { get; private set; }
 
         internal static ObservationTransportResponse Response(int status, string body)
@@ -303,7 +304,11 @@ namespace ThreeSM.EnduranceConnector
                 {
                     var status = (int)response.StatusCode;
                     if (!response.IsSuccessStatusCode)
-                        return ObservationTransportResponse.Response(status, null);
+                    {
+                        var rejected = ObservationTransportResponse.Response(status, null);
+                        rejected.UpdateRequired = await RequiresUpdateAsync(response, cancellationToken).ConfigureAwait(false);
+                        return rejected;
+                    }
 
                     var body = await ReadBoundedAsync(response.Content, _maxResponseBytes,
                         cancellationToken).ConfigureAwait(false);
@@ -311,6 +316,24 @@ namespace ThreeSM.EnduranceConnector
                     return ObservationTransportResponse.Response(status, body);
                 }
             }
+        }
+
+        // Never feed an error body to either ACK parser or retain it in a diagnostic.
+        internal static async Task<bool> RequiresUpdateAsync(HttpResponseMessage response, CancellationToken token)
+        {
+            if ((int)response.StatusCode != 403) return false;
+            try
+            {
+                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    timeout.CancelAfter(2000);
+                    var body = await ReadBoundedAsync(response.Content, 4096, timeout.Token).ConfigureAwait(false);
+                    object error;
+                    return body != null && MeasurementJson.DeserializeDictionary(body).TryGetValue("error", out error)
+                        && string.Equals(error as string, "connector_update_required", StringComparison.Ordinal);
+                }
+            }
+            catch (Exception) when (!token.IsCancellationRequested) { return false; }
         }
 
         private static async Task<string> ReadBoundedAsync(HttpContent content, int maximum,
@@ -427,7 +450,7 @@ namespace ThreeSM.EnduranceConnector
         private const int HardMaxLaps = 3;
         private const int HardMaxEvents = 20;
         private const int HardMaxMeasurementBytes = 16384;
-        private const int HardMaxBodyBytes = 24576;
+        private const int HardMaxBodyBytes = MeasurementFramePlanner.MaxFrameBodyBytes;
 
         public static MeasurementLimits ClampLimits(MeasurementLimits limits)
         {
@@ -449,8 +472,31 @@ namespace ThreeSM.EnduranceConnector
         {
             if (legacyDue == null) legacyDue = new OutboxBatch();
             var clamped = ClampLimits(limits);
+            if (legacyDue.Schedule != null && legacyDue.Schedule.HasPartitions)
+            {
+                var empty = new string[0];
+                var observationBytes = Math.Min(clamped.MaxMeasurementBatchBytes - MeasurementJson.Bytes(MeasurementJson.Batch(empty, empty)),
+                    clamped.MaxFrameBodyBytes - MeasurementJson.Bytes(BuildBody(coreBodyJson, empty, empty, capabilitiesJson)));
+                legacyDue = legacyDue.Schedule.Select(legacyDue, ref observationDue,
+                    MeasurementFramePlanner.RowBudget(capabilitiesJson, coreBodyBytes, clamped), observationBytes);
+            }
+            var legacyLimits = ClampLimits(clamped);
+            if (legacyDue.Schedule?.Turn == 2 && observationDue != null && observationDue.Count > 0)
+            {
+                // Reserve one lap slot and its actual wire cost on the observation turn.
+                var reservedLap = new[] { observationDue[0].RowJson };
+                if (MeasurementJson.Bytes(MeasurementJson.Batch(new string[0], reservedLap)) <= clamped.MaxMeasurementBatchBytes
+                    && MeasurementJson.Bytes(BuildBody(coreBodyJson, new string[0], reservedLap, capabilitiesJson)) <= clamped.MaxFrameBodyBytes)
+                {
+                    var reserve = MeasurementJson.Bytes(reservedLap[0]) + 1;
+                    legacyLimits.MaxLapsPerFrame--;
+                    legacyLimits.MaxMeasurementBatchBytes -= reserve;
+                    legacyLimits.MaxFrameBodyBytes -= reserve;
+                }
+            }
             var legacyPlan = MeasurementFramePlanner.Plan(legacyDue, capabilitiesJson,
-                coreBodyBytes, clamped);
+                coreBodyBytes, legacyLimits);
+            legacyPlan.Batch.ObservationWaiting = observationDue != null && observationDue.Count > 0;
 
             var bindingChanged = new List<ObservationLedgerEntry>();
             var refused = new List<ObservationSendRefusedRow>();
@@ -555,7 +601,7 @@ namespace ThreeSM.EnduranceConnector
                     {
                         lapRows.RemoveAt(lapRows.Count - 1);
                         deferred++;
-                        break;
+                        continue;
                     }
 
                     offered.Add(row);
@@ -680,6 +726,7 @@ namespace ThreeSM.EnduranceConnector
         // Explicit local pre-transport proof; Posted=false alone never authorizes fallback.
         public bool SafeToBypass { get; internal set; }
         public int HttpStatus { get; internal set; }
+        internal bool UpdateRequired { get; set; }
         public int BodyBytes { get; internal set; }
         public ObservationPairingBinding Binding { get; internal set; }
         public ObservationOfferedBatch Offered { get; internal set; }
@@ -824,9 +871,32 @@ namespace ThreeSM.EnduranceConnector
             _limits = ObservationSendPlanner.ClampLimits(limits);
         }
 
-        // Called only under this coordinator's lease. A bad provider is terminal for
-        // this instance: never invoke a second constructor/Load after ambiguous IO.
-        private bool EnsureLedgerUnderLease()
+        // Host capture does not take the async send lease. This short gate protects
+        // lazy publication, first snapshot and exclusion of pairing callbacks.
+        // Never acquire host/launch/outbox under admission; provider is local IO only.
+        private readonly object _admission = new object();
+        private bool _pairing;
+        private Action _retireAtPairEnd;
+
+        private void FinishPair()
+        {
+            try
+            {
+                lock (_admission)
+                {
+                    _pairing = false;
+                    // Both terminal paths have now processed any late fence. Finish
+                    // the already admitted Stop receipt before releasing this lease.
+                    var retire = _retireAtPairEnd;
+                    _retireAtPairEnd = null;
+                    retire?.Invoke();
+                }
+            }
+            finally { ReleaseLease(); }
+        }
+
+        // Under admission. Never invoke a second constructor/Load after ambiguous IO.
+        private bool EnsureLedgerLocal()
         {
             if (_ledger != null) return true;
             if (_initializationAttempted) return false;
@@ -853,17 +923,84 @@ namespace ThreeSM.EnduranceConnector
         public bool TryCapture(ObservationLedgerCandidate candidate,
             out ObservationLedgerCaptureResult result, Func<bool> eligible = null)
         {
+            return CaptureLocal(candidate, out result, eligible, null, null, out _);
+        }
+
+        internal bool CaptureFromHost(ObservationProducerHost host, ObservationLedgerCandidate candidate,
+            object consent, out ObservationLedgerCaptureResult result)
+        {
+            return CaptureFromHost(host, candidate, consent, out result, out _);
+        }
+
+        internal bool CaptureFromHost(ObservationProducerHost host, ObservationLedgerCandidate candidate,
+            object consent, out ObservationLedgerCaptureResult result, out bool pairingBusy)
+        {
+            if (host == null) throw new ArgumentNullException("host");
+            return CaptureLocal(candidate, out result, null, host, consent, out pairingBusy);
+        }
+
+        internal bool RetireRevokedClaim(ObservationLedgerCandidate candidate, ObservationLedgerCaptureResult decision,
+            bool stopping, out Task<bool> deferred)
+        {
+            deferred = null;
+            if (Monitor.IsEntered(_admission) || !TryBeginOperation()) return false;
+            try
+            {
+                lock (_admission)
+                {
+                    if (IsDisposed || _ledger == null) return false;
+                    if (!_pairing) return _ledger.RetireRevokedClaim(candidate, decision);
+                    if (!stopping || _retireAtPairEnd != null) return false;
+
+                    // Registration and FinishPair share admission. The active pair owns
+                    // this work through disposal; never call back into host under admission.
+                    var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    deferred = completion.Task;
+                    _retireAtPairEnd = () =>
+                    {
+                        try { completion.TrySetResult(_ledger.RetireRevokedClaim(candidate, decision)); }
+                        catch (Exception) { completion.TrySetResult(false); }
+                    };
+                    return false;
+                }
+            }
+            finally { EndOperation(); }
+        }
+
+        private bool CaptureLocal(ObservationLedgerCandidate candidate,
+            out ObservationLedgerCaptureResult result, Func<bool> eligible, ObservationProducerHost host, object consent,
+            out bool pairingBusy)
+        {
             result = null;
-            if (!_enabled || candidate == null || !_bindingFence.IsCurrent(candidate.Binding)) return false;
-            if (!TryBeginOperation()) return false;
+            pairingBusy = false;
+            if (!_enabled || candidate == null || Monitor.IsEntered(_admission)
+                || !TryBeginOperation()) return false;
             var acquired = false;
             try
             {
-                acquired = _lease.Wait(0);
-                if (!acquired || IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)
-                    || (eligible != null && !eligible()) || !EnsureLedgerUnderLease()) return false;
-                result = _ledger.Capture(candidate);
-                return true;
+                if (host == null && !(acquired = _lease.Wait(0))) return false;
+                if (IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)
+                    || (host != null && !host.CaptureAllowed(this, candidate, consent))
+                    || (eligible != null && !eligible())) return false;
+                lock (_admission)
+                {
+                    if (IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)) return false;
+                    if (_pairing) { pairingBusy = true; return false; }
+                    if (!EnsureLedgerLocal()) return false;
+                }
+                // Recheck local providers after lazy initialization, never under
+                // the writer. Pair may have started while admission was released.
+                if (host != null && !host.CaptureAllowed(this, candidate, consent)) return false;
+                lock (_admission)
+                {
+                    if (IsDisposed || !_bindingFence.IsCurrent(candidate.Binding)) return false;
+                    if (_pairing) { pairingBusy = true; return false; }
+                    // Store.Capture serializes with ACK, defer and quarantine on its own
+                    // monitor and rechecks the live binding under the publication fence.
+                    result = host == null ? _ledger.Capture(candidate)
+                        : _ledger.CaptureChecked(candidate, host, consent);
+                    return result != null;
+                }
             }
             finally
             {
@@ -979,6 +1116,12 @@ namespace ThreeSM.EnduranceConnector
                     Task<ObservationPairCommit> task;
                     try
                     {
+                        lock (_admission) _pairing = true;
+                        if (linked.IsCancellationRequested || IsDisposed)
+                            return new ObservationPairTransitionResult(cancellationToken.IsCancellationRequested
+                                ? ObservationPairTransitionStatus.Canceled : IsDisposed
+                                    ? ObservationPairTransitionStatus.Refused : ObservationPairTransitionStatus.TimedOut,
+                                false, null, "pair_not_started");
                         task = commit(linked.Token);
                     }
                     catch (OperationCanceledException)
@@ -1066,7 +1209,7 @@ namespace ThreeSM.EnduranceConnector
                     if (!ownershipHandedOff)
                     {
                         linked.Dispose();
-                        ReleaseLease();
+                        FinishPair();
                     }
                 }
             }
@@ -1111,7 +1254,7 @@ namespace ThreeSM.EnduranceConnector
                 {
                     try { linked.Dispose(); }
                     catch (ObjectDisposedException) { }
-                    ReleaseLease();
+                    FinishPair();
                     EndOperation();
                 }
             }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
@@ -1140,7 +1283,8 @@ namespace ThreeSM.EnduranceConnector
 
         internal async Task<ObservationSendAttemptResult> SendOnceAsync(string coreBodyJson,
             Uri endpoint, DateTime nowUtc, CancellationToken cancellationToken,
-            Func<bool> eligible, Func<string, string> finalizeBody, WearLaunchGate.Permit permit)
+            Func<bool> eligible, Func<string, string> finalizeBody, WearLaunchGate.Permit permit,
+            ObservationWireLevel level = ObservationWireLevel.V1)
         {
             if (!TryBeginOperation())
                 throw new ObjectDisposedException("ObservationSendCoordinator");
@@ -1213,7 +1357,7 @@ namespace ThreeSM.EnduranceConnector
                     try
                     {
                         var result = await SendUnderLeaseAsync(coreBodyJson, coreBytes, endpoint, nowUtc,
-                            attemptId, cancellationToken, eligible, finalizeBody, permit).ConfigureAwait(false);
+                            attemptId, cancellationToken, eligible, finalizeBody, permit, level).ConfigureAwait(false);
                         result.SafeToBypass = result.Status == ObservationSendStatus.PermissionChanged
                             || Interlocked.Read(ref _transportInvocationAttempt) != attemptId;
                         return result;
@@ -1244,19 +1388,27 @@ namespace ThreeSM.EnduranceConnector
         private async Task<ObservationSendAttemptResult> SendUnderLeaseAsync(
             string coreBodyJson, int coreBodyBytes, Uri endpoint, DateTime nowUtc,
             long attemptId, CancellationToken cancellationToken, Func<bool> eligible,
-            Func<string, string> finalizeBody, WearLaunchGate.Permit permit)
+            Func<string, string> finalizeBody, WearLaunchGate.Permit permit, ObservationWireLevel level)
         {
             if (eligible != null && !eligible())
                 return new ObservationSendAttemptResult(ObservationSendStatus.Disabled, attemptId, "host_not_eligible");
             var current = _bindingFence.Current;
-            if (_ledgerProvider != null && (current == null || !current.IsComplete))
+            if (current == null || !current.IsComplete)
                 return new ObservationSendAttemptResult(ObservationSendStatus.Refused, attemptId, "binding_incomplete");
-            if (!EnsureLedgerUnderLease())
-                return new ObservationSendAttemptResult(ObservationSendStatus.Refused, attemptId, _initializationFailure);
-            if (_ledgerProvider != null && _ledger.IsFailedClosed)
-                return new ObservationSendAttemptResult(ObservationSendStatus.Refused, attemptId, "ledger_failed_closed");
+            List<ObservationLedgerEntry> observationDue;
+            lock (_admission)
+            {
+                if (!EnsureLedgerLocal())
+                    return new ObservationSendAttemptResult(ObservationSendStatus.Refused, attemptId, _initializationFailure);
+                if (_ledgerProvider != null && _ledger.IsFailedClosed)
+                    return new ObservationSendAttemptResult(ObservationSendStatus.Refused, attemptId, "ledger_failed_closed");
+                observationDue = DueObservation(nowUtc);
+            }
             var legacyDue = _legacy.Due(nowUtc, int.MaxValue, int.MaxValue);
-            var observationDue = DueObservation(nowUtc);
+            // Hold unsupported rows unchanged, without blocking compatible rows behind them.
+            // Foreign generations still take the planner's regular quarantine path.
+            observationDue.RemoveAll(entry => ObservationBindingFence.SameBinding(entry.Binding, current)
+                && entry.Requirement > level);
 
             ObservationSendPlan plan;
             try
@@ -1340,6 +1492,7 @@ namespace ThreeSM.EnduranceConnector
             try
             {
                 var finalBody = finalizeBody == null ? plan.Body : finalizeBody(plan.Body);
+
                 if (Encoding.UTF8.GetByteCount(finalBody) > _limits.MaxFrameBodyBytes)
                     throw new InvalidOperationException("final_body_too_large");
                 envelope = SendEnvelope.Create(token, endpoint, current, plan.Offered, finalBody,
@@ -1383,6 +1536,7 @@ namespace ThreeSM.EnduranceConnector
                 || outcome.Completion == TransportCompletion.TimedOut)
             {
                 var defer = DeferOffered(envelope, nowUtc);
+                _legacy.TryApplyFeedback(_bindingFence, envelope.Binding, () => MarkLegacyFailed(plan, nowUtc));
                 var result = new ObservationSendAttemptResult(
                     outcome.Completion == TransportCompletion.Canceled
                         ? ObservationSendStatus.Canceled : ObservationSendStatus.TimedOut,
@@ -1401,7 +1555,7 @@ namespace ThreeSM.EnduranceConnector
             if (outcome.Completion == TransportCompletion.Failed)
             {
                 var defer = DeferOffered(envelope, nowUtc);
-                MarkLegacyFailed(plan, nowUtc);
+                _legacy.TryApplyFeedback(_bindingFence, envelope.Binding, () => MarkLegacyFailed(plan, nowUtc));
                 var failed = new ObservationSendAttemptResult(ObservationSendStatus.TransportFailed,
                     attemptId, outcome.Diagnostic);
                 failed.Posted = outcome.TaskObtained;
@@ -1444,11 +1598,12 @@ namespace ThreeSM.EnduranceConnector
             if (response.HttpStatus < 200 || response.HttpStatus >= 300)
             {
                 var defer = DeferOffered(envelope, nowUtc);
-                MarkLegacyFailed(plan, nowUtc);
+                _legacy.TryApplyFeedback(_bindingFence, envelope.Binding, () => MarkLegacyFailed(plan, nowUtc));
                 var http = new ObservationSendAttemptResult(ObservationSendStatus.Deferred,
                     attemptId, "http_" + response.HttpStatus.ToString(CultureInfo.InvariantCulture));
                 http.Posted = true;
                 http.HttpStatus = response.HttpStatus;
+                http.UpdateRequired = response.UpdateRequired;
                 http.Offered = envelope.Batch;
                 http.Binding = envelope.Binding;
                 http.BodyBytes = envelope.BodyBytes;
@@ -1497,6 +1652,14 @@ namespace ThreeSM.EnduranceConnector
                 }
             }
 
+            if (envelope.Batch.ObservationCount > 0)
+            {
+                plan.LegacyBatch.MixedFeedback = true;
+                var receipt = MeasurementAckParser.Parse(response.Body, plan.LegacyBatch);
+                var ledger = _ledger.Entries;
+                _legacy.TryApplyFeedback(_bindingFence, envelope.Binding, () =>
+                    _legacy.ScheduleMixed(receipt, envelope.Binding, ObservationRows(envelope), ledger));
+            }
             if (resolution != null && envelope.Batch.ObservationCount > 0)
             {
                 try
@@ -1515,8 +1678,10 @@ namespace ThreeSM.EnduranceConnector
             {
                 try
                 {
-                    legacyOutcome = ApplyLegacyAck(plan, resolution, response.Body, nowUtc);
-                    legacyApplied = true;
+                    legacyApplied = _legacy.TryApplyFeedback(_bindingFence, envelope.Binding, delegate
+                    {
+                        legacyOutcome = ApplyLegacyAck(plan, resolution, response.Body, nowUtc);
+                    });
                 }
                 catch (Exception error)
                 {
@@ -1552,7 +1717,8 @@ namespace ThreeSM.EnduranceConnector
                 }
                 if (applied.Stored)
                 {
-                    result.Status = ObservationSendStatus.Delivered;
+                    result.Status = plan.LegacyRows == 0 || (legacyApplied && legacyOutcome.Stored)
+                        ? ObservationSendStatus.Delivered : ObservationSendStatus.PartiallyDelivered;
                     return result;
                 }
                 if (applied.DeliveredCount > 0)
@@ -1573,12 +1739,12 @@ namespace ThreeSM.EnduranceConnector
 
             if (envelope.Batch.ObservationCount == 0 && legacyApplied
                 && legacyOutcome != null && legacyOutcome.Stored
-                && legacyOutcome.Removed == plan.LegacyRows)
+                && legacyOutcome.Delivered == plan.LegacyRows)
             {
                 result.Status = ObservationSendStatus.Delivered;
                 return result;
             }
-            if (legacyApplied && legacyOutcome != null && legacyOutcome.Removed > 0)
+            if (legacyApplied && legacyOutcome != null && legacyOutcome.Delivered > 0)
             {
                 result.Status = ObservationSendStatus.PartiallyDelivered;
                 return result;
@@ -1590,10 +1756,10 @@ namespace ThreeSM.EnduranceConnector
             ObservationAckResolution resolution, string responseBody, DateTime nowUtc)
         {
             MeasurementAckReport report;
-            if (resolution != null && plan.Offered != null && plan.Offered.ObservationCount > 0)
+            if (plan.Offered != null && plan.Offered.ObservationCount > 0)
             {
                 var parsed = MeasurementAckParser.Parse(responseBody, plan.LegacyBatch);
-                var laps = BuildLegacyLapReport(resolution, plan.Offered);
+                var laps = resolution == null ? new AckSeriesReport() : BuildLegacyLapReport(resolution, plan.Offered);
                 report = new MeasurementAckReport();
                 report.Events = parsed.Events;
                 report.Laps = laps;
@@ -1634,7 +1800,7 @@ namespace ThreeSM.EnduranceConnector
             {
                 var row = resolution.Rows[index];
                 if (row.Lane != ObservationAckLane.Legacy) continue;
-                var id = new AckId { Uid = row.Uid, RecordRevision = row.RecordRevision };
+                var id = new AckId { Uid = row.Uid, RecordRevision = row.AcknowledgedRevision };
                 if (row.LegacyOutcome == ObservationLegacyAckClass.Accepted)
                     report.Accepted.Add(id);
                 else if (row.LegacyOutcome == ObservationLegacyAckClass.Duplicate)
@@ -1646,6 +1812,7 @@ namespace ThreeSM.EnduranceConnector
                     report.Rejected.Add(new AckRejection
                     {
                         Uid = row.Uid,
+                        Revision = row.AcknowledgedRevision,
                         Reason = string.IsNullOrEmpty(row.ReasonCode) ? "unknown" : row.ReasonCode
                     });
                 }

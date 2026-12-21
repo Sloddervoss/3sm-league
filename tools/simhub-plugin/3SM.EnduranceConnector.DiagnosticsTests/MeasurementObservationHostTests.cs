@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -33,6 +34,7 @@ internal static class MeasurementObservationHostTests
         public Func<string, string> Reply;
         public TaskCompletionSource<bool> Entered;
         public TaskCompletionSource<bool> Release;
+        public Task LaunchBarrier;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
         {
             Calls++;
@@ -40,6 +42,7 @@ internal static class MeasurementObservationHostTests
             Authorization = request.Headers.Authorization.ToString();
             ContentType = request.Content.Headers.ContentType.ToString();
             if (Entered != null) Entered.TrySetResult(true);
+            if (LaunchBarrier != null && !LaunchBarrier.Wait(10000)) throw new TimeoutException();
             if (Release != null) await Release.Task; // intentionally ignore cancellation: real late settlement test
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Reply == null ? Response : Reply(Body)) };
         }
@@ -49,8 +52,13 @@ internal static class MeasurementObservationHostTests
     {
         var count = 0;
         Action<string, bool, string> counted = (name, ok, evidence) => { count++; check(name, ok, evidence); };
+        MixedLockOrder(counted, false).GetAwaiter().GetResult();
+        MixedLockOrder(counted, true).GetAwaiter().GetResult();
+        LegacyBinding(counted).GetAwaiter().GetResult();
         QualityBoundaries(counted).GetAwaiter().GetResult();
         LazyLease(counted).GetAwaiter().GetResult();
+        BusyCapture(counted).GetAwaiter().GetResult();
+        ColdCapture(counted).GetAwaiter().GetResult();
         LazyFailures(counted).GetAwaiter().GetResult();
         DefaultOff(counted).GetAwaiter().GetResult();
         WearAtLaunch(counted).GetAwaiter().GetResult();
@@ -60,6 +68,9 @@ internal static class MeasurementObservationHostTests
         Concurrency(counted).GetAwaiter().GetResult();
         FinalBudgetAndKillRestart(counted).GetAwaiter().GetResult();
         StorageFaults(counted);
+        RetryDuringPair(counted).GetAwaiter().GetResult();
+        SessionEndBeforeDispatch(counted).GetAwaiter().GetResult();
+        StopDuringPair(counted).GetAwaiter().GetResult();
         GoldenOff(counted);
         Epochs(counted);
         PairMetadata(counted);
@@ -105,7 +116,7 @@ internal static class MeasurementObservationHostTests
         });
     }
 
-    private static string AckAll(string body)
+    internal static string AckAll(string body)
     {
         var json = MeasurementJson.DeserializeDictionary(body);
         Func<string, string> series = key =>
@@ -125,10 +136,188 @@ internal static class MeasurementObservationHostTests
         return "{\"measurements\":{\"events\":" + series("measurementEvents") + ",\"laps\":" + series("lapSummaries") + "}}";
     }
 
+    private static async Task MixedLockOrder(Action<string, bool, string> check, bool rebind)
+    {
+        var dir = DirectoryFor("mixed-lock");
+        var box = LegacyFixture.Open(Path.Combine(dir, "legacy.json"));
+        var seed = new MeasurementPipeline(box, new MeasurementIdFactory());
+        seed.Observe(new TelemetrySample { ObservedAtUtc = T0, LapNumber = 1, SessionTimeSeconds = 0 });
+        seed.Observe(new TelemetrySample { ObservedAtUtc = T0.AddSeconds(1), LapNumber = 1, SessionTimeSeconds = 1 });
+        seed.End("session_end");
+        var uid = box.Due(T0.AddHours(1), 5, 5).Laps[0].Uid;
+        var gate = typeof(MeasurementOutbox).GetField("_gate",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(box);
+        var inside = Barrier(); var resume = Barrier(); var replying = Barrier();
+        Thread observer = null, sender = null;
+        object fenceGate = null;
+        var fencedReads = 0; var unfencedReads = 0;
+        var handler = new Handler { Entered = Barrier(), Reply = body =>
+        {
+            var ack = AckAll(body);
+            if (!inside.Task.Wait(5000)) throw new TimeoutException("tick did not enter outbox");
+            sender = Thread.CurrentThread;
+            replying.SetResult(true);
+            return ack;
+        } };
+        using var http = new HttpClient(handler);
+        var transport = new HttpObservationSendTransport(http, 16384);
+        ObservationLedgerStore ledger = null;
+        var host = new ObservationProducerHost(box, new MeasurementIdFactory(), Identity(), () => true, () => true,
+            fence => ledger = new ObservationLedgerStore(Path.Combine(dir, "obs.json"), fence),
+            transport, () => "{}", null, () => T0.AddMinutes(1), central: id =>
+            {
+                if (Thread.CurrentThread == sender && Monitor.IsEntered(gate))
+                {
+                    if (Monitor.IsEntered(fenceGate)) fencedReads++; else unfencedReads++;
+                }
+                if (Thread.CurrentThread == observer && Monitor.IsEntered(gate))
+                {
+                    inside.TrySetResult(true);
+                    if (!resume.Task.Wait(10000)) throw new TimeoutException("tick not released");
+                }
+                return true;
+            });
+        Tick(host, 0, 1); Tick(host, 1, 1); Tick(host, 2, 2); Tick(host, 3, 2); host.EndSession("session_end");
+        var offered = ledger.Entries;
+        fenceGate = typeof(ObservationBindingFence).GetField("_gate",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(ledger.BindingFence);
+        // Use the same stores and fence, but launch directly so the synchronous HTTP
+        // handler can rendezvous with Observe without holding OwnedTransport's host lock.
+        var coordinator = new ObservationSendCoordinator(ledger, box, transport, () => Identity().Token,
+            () => "{}", new ObservationSendOptions { Enabled = true }, null);
+        var send = Task.Factory.StartNew(() => coordinator.SendOnceAsync("{}", Endpoint, T0.AddMinutes(2),
+            CancellationToken.None), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+        await Bounded(handler.Entered.Task);
+        var tick = Task.Run(() => { observer = Thread.CurrentThread; Tick(host, 4, 3); });
+        try
+        {
+            await Bounded(replying.Task);
+            // No sleeps: the in-memory HTTP reply runs inline until ACK contends for the outbox.
+            if (!SpinWait.SpinUntil(() => (sender.ThreadState & ThreadState.WaitSleepJoin) != 0, 5000))
+                throw new TimeoutException("ACK did not contend");
+            if (rebind) await Bounded(Task.Run(() => ledger.BindingFence.Rebind(Identity(8).Binding)));
+        }
+        finally { resume.TrySetResult(true); }
+        // Do not Dispose on timeout: Stop itself needs the deadlocked host monitor.
+        var both = Task.WhenAll(tick, send);
+        if (await Task.WhenAny(both, Task.Delay(5000)) != both)
+            throw new TimeoutException("mixed ACK/tick after release: send=" + send.Status + " tick=" + tick.Status);
+        await both;
+        var result = await send;
+        sender = null; // This continuation may run inline on the sender; Stop is not ACK feedback.
+        coordinator.Dispose(); host.Stop(); await Bounded(host.Settlement);
+        var disk = LegacyFixture.Open(box.Path); disk.Load();
+        var durable = new ObservationLedgerStore(Path.Combine(dir, "obs.json"), ledger.BindingFence);
+        // Stop flushes the concurrent tick only if its generation is still current.
+        var retained = 0;
+        foreach (var row in durable.Entries)
+            foreach (var original in offered) if (row.Uid == original.Uid) retained++;
+        check("QMIX-lock-" + rebind, handler.Body.Contains(uid) && result.OfferedObservationRows == 2 && unfencedReads == 0
+            && (rebind ? fencedReads == 0 && !result.LegacyCleanupApplied && durable.DeliveredTotal == 0 && durable.EntryCount == 2 && retained == 2
+                && box.Contains(uid) && disk.Contains(uid)
+                : fencedReads >= 2 && result.Status == ObservationSendStatus.Delivered && durable.DeliveredTotal == 2
+                && durable.EntryCount == 1 && retained == 0 && !box.Contains(uid) && !disk.Contains(uid)),
+            "status=" + result.Status + " durable=" + durable.EntryCount + " legacy=" + disk.LapCount
+            + " fenced=" + fencedReads + " unfenced=" + unfencedReads + " retained=" + retained);
+    }
+
+    private static async Task LegacyBinding(Action<string, bool, string> check)
+    {
+        var dir = DirectoryFor("legacy-binding");
+        var path = Path.Combine(dir, "queue.json");
+        var handler = new Handler();
+        using var http = new HttpClient(handler);
+        var now = T0.AddMinutes(2);
+        var box = new MeasurementOutbox(path);
+        var central = true;
+        ObservationProducerHost Open(ObservationProducerIdentity id)
+        {
+            box.Load();
+            return new ObservationProducerHost(box, new MeasurementIdFactory(), id, () => false, () => false,
+                _ => throw new Exception("observation disabled"), new HttpObservationSendTransport(http, 16384), () => "{}", null, () => now,
+                central: _ => central);
+        }
+        async Task Post(ObservationProducerHost host)
+        {
+            var id = host.Snapshot();
+            var before = handler.Calls;
+            await host.SendAsync(() => "{}", Endpoint, id, now, null, async () => {
+                using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint);
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", id.Token);
+                using var response = await MeasurementSender.LaunchLegacyV3(http, request, new WearLaunchGate(),
+                    new MeasurementSender(box, http, () => "{}", null), () => "{\"fuel\":42}", body => body,
+                    24576, now, CancellationToken.None, out _);
+            }, CancellationToken.None);
+            check("binding-core", handler.Calls == before + 1 && handler.Body.Contains("fuel"), "real core launch");
+        }
+        using (var h = Open(null))
+        {
+            Tick(h, 0, 1); Tick(h, 1, 1); Tick(h, 2, 2);
+            check("binding-local", !File.Exists(path) && box.Due(now, 10, 10).IsEmpty, "no persistent intake before pair");
+            await h.TransitionAsync(_ => Task.FromResult(Identity()), CancellationToken.None);
+            h.EndSession("session_end");
+            await Post(h);
+            check("binding-local-B", handler.Body == "{\"fuel\":42}", "no pre-pair rows at flush or launch");
+            Tick(h, 3, 3); Tick(h, 4, 3); Tick(h, 5, 4);
+            await Post(h);
+            check("binding-positive", handler.Body.Contains("lapSummaries") && !File.ReadAllText(path).Contains(Identity().Token), "regular rows without observations");
+        }
+        foreach (var other in new[] { new ObservationPairingBinding(Device, Device, 7, true),
+            new ObservationPairingBinding(Owner, Owner, 7, true), new ObservationPairingBinding(Device, Owner, 8, true) })
+        {
+            box = new MeasurementOutbox(path);
+            using var foreign = Open(new ObservationProducerIdentity("synthetic-other", other));
+            await Post(foreign);
+            check("binding-foreign-restart", handler.Body == "{\"fuel\":42}" && box.Due(now, 10, 10).IsEmpty,
+                "restart with different owner, device or generation never posts the stored rows");
+        }
+        box = new MeasurementOutbox(path);
+        using (var h = Open(Identity()))
+        {
+            h.ChangeSettings(() => central = false);
+            var before = handler.Calls;
+            var intake = false;
+            h.Observe(() => { intake = true; return new TelemetrySample(); });
+            await h.SendAsync(() => "{}", Endpoint, h.Snapshot(), now, null,
+                () => throw new Exception("local mode cannot launch"), CancellationToken.None);
+            check("binding-local-mode", !intake && handler.Calls == before && box.Due(now, 10, 10).IsEmpty,
+                "central switch gates intake, selection and HTTP");
+            h.ChangeSettings(() => central = true);
+            await Post(h);
+            var batch = box.Due(now, 10, 10);
+            var ack = MeasurementAckParser.Parse(AckAll(handler.Body), batch);
+            check("binding-restart", batch.Laps.Count > 0 && handler.Body.Contains(batch.Laps[0].Uid), "same epoch replays");
+            Tick(h, 6, 5);
+            handler.Entered = Barrier(); handler.Release = Barrier();
+            var pending = Post(h);
+            await Bounded(handler.Entered.Task);
+            await h.TransitionAsync(_ => Task.FromResult(Identity(8)), CancellationToken.None);
+            handler.Release.SetResult(true);
+            await Bounded(pending);
+            h.EndSession("session_end");
+            await Post(h);
+            box.MarkAttempt(batch.Laps, now, true);
+            check("binding-generation", handler.Body == "{\"fuel\":42}" && box.ApplyAck(ack, now).Removed == 0, "no old rows or late ACK after rebind");
+            check("binding-stale-attempt", batch.Laps[0].Attempts == 0, "no stale backoff");
+            Tick(h, 7, 6); Tick(h, 8, 7);
+            await Post(h);
+            check("binding-new-generation", handler.Body.Contains("lapSummaries") && !handler.Body.Contains(batch.Laps[0].Uid)
+                && box.DroppedLaps >= batch.Laps.Count, "fresh authorized rows replace retired generation with accounting");
+            var changed = new ObservationProducerIdentity("synthetic-other", new ObservationPairingBinding(Owner, Device, 9, true));
+            await h.TransitionAsync(_ => Task.FromResult(changed), CancellationToken.None);
+            await Post(h);
+            check("binding-owner-change", handler.Body == "{\"fuel\":42}", "no rows of A under B");
+            Tick(h, 9, 8); Tick(h, 10, 9);
+            await h.TransitionAsync(_ => Task.FromResult<ObservationProducerIdentity>(null), CancellationToken.None);
+            h.EndSession("session_end");
+            check("binding-failed", box.Due(now, 10, 10).IsEmpty, "unknown outcome revokes authorization");
+        }
+    }
+
     private static async Task WearAtLaunch(Action<string, bool, string> check)
     {
         var dir = DirectoryFor("wear-launch");
-        var box = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+        var box = LegacyFixture.Open(Path.Combine(dir, "legacy.json"));
         var settings = new ConnectorSettings { TyreTelemetryEnabled = true };
         box.WearLaunch = new WearLaunchGate();
         box.WearSharingEnabled = () => settings.TyreTelemetryEnabled;
@@ -228,7 +417,7 @@ internal static class MeasurementObservationHostTests
                     }, CancellationToken.None);
                 check("OH10-" + mode, calls == 0 && builds == 0 && oldCalls == 1 && handler.Calls == 1
                     && handler.Authorization == "Bearer synthetic-token" && handler.ContentType == "application/json; charset=utf-8"
-                    && outbox.LapCount > 0, "real ticks/end use legacy; no OBS provider/plan; exact synthetic old HTTP header/body");
+                    && (mode == "incomplete" ? outbox.LapCount == 0 : outbox.LapCount > 0), "core independent; only a known generation may persist legacy");
                 host.Stop();
                 await Bounded(host.Settlement);
             }
@@ -301,6 +490,8 @@ internal static class MeasurementObservationHostTests
             }
             var before = new ObservationLedgerStore(path, new ObservationBindingFence(Identity().Binding));
             var expectedRows = before.EntryCount;
+            legacy = LegacyFixture.Open(legacy.Path);
+            legacy.Load();
             var oldPipeline = new MeasurementPipeline(legacy, new MeasurementIdFactory());
             oldPipeline.Observe(new TelemetrySample { ObservedAtUtc = T0, LapNumber = 1, SessionTimeSeconds = 0, OnPitRoad = true });
             oldPipeline.Observe(new TelemetrySample { ObservedAtUtc = T0.AddSeconds(1), LapNumber = 1, SessionTimeSeconds = 1, OnPitRoad = false });
@@ -339,8 +530,100 @@ internal static class MeasurementObservationHostTests
         }
     }
 
+    private static async Task CanceledLaunch(Action<string, bool, string> check)
+    {
+        var dir = DirectoryFor("canceled-launch");
+        using var cancel = new CancellationTokenSource();
+        using var http = new HttpClient(new Handler());
+        var box = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+        using var host = new ObservationProducerHost(box,
+            new MeasurementIdFactory(), Identity(), () => true, () => false, fence => throw new InvalidOperationException(),
+            new HttpObservationSendTransport(http, 16384), () => "{}", null, () => T0);
+        var started = Barrier(); var release = Barrier();
+        var old = host.Snapshot();
+        var send = Task.Run(() => host.SendAsync(() => "{}", Endpoint, old, T0, null, () =>
+        {
+            started.TrySetResult(true);
+            if (!release.Task.Wait(10000)) throw new TimeoutException("legacy launch");
+            return Task.CompletedTask;
+        }, CancellationToken.None));
+        await Bounded(started.Task);
+        int calls = 0;
+        var pair = Task.Run(() => host.TransitionAsync(token =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult(Identity(8));
+        }, cancel.Token));
+        try
+        {
+            var pairing = typeof(ObservationSendCoordinator).GetField("_pairing",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            if (!SpinWait.SpinUntil(() => (bool)pairing.GetValue(host.Coordinator), 5000)) throw new TimeoutException("pair admission");
+            cancel.Cancel();
+        }
+        finally { release.TrySetResult(true); }
+        await Bounded(Task.WhenAll(pair, send));
+        check("OH-launch-cancel", pair.Result.Status == ObservationPairTransitionStatus.Canceled
+            && !pair.Result.CallbackInvoked && calls == 0 && ReferenceEquals(old, host.Snapshot())
+            && !host.Coordinator.LeaseHeld, "cancellation behind legacy launch never dispatched core or revoked identity");
+        // Hold the worker at the host gate until after cancellation. A queued task
+        // is not a started commit, even if the coordinator hands off its lease.
+        using var queuedCancel = new CancellationTokenSource();
+        var gate = typeof(ObservationProducerHost).GetField("_gate",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(host);
+        Task<ObservationPairTransitionResult> queued;
+        lock (gate)
+        {
+            queued = host.TransitionAsync(token =>
+            {
+                Interlocked.Increment(ref calls);
+                return Task.FromResult(Identity(8));
+            }, queuedCancel.Token);
+            queuedCancel.Cancel();
+        }
+        await Bounded(queued);
+        check("OH-launch-queued", queued.Result.Status == ObservationPairTransitionStatus.Canceled
+            && !queued.Result.CallbackInvoked && calls == 0 && ReferenceEquals(old, host.Snapshot()),
+            "queued worker canceled before dispatch retains the valid binding");
+        using var preparing = new CancellationTokenSource();
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var epoch = typeof(ObservationProducerHost).GetField("_consentEpoch", flags);
+        var previous = epoch.GetValue(host);
+        var binding = box.ActiveBinding;
+        if (!SpinWait.SpinUntil(() => !host.Coordinator.LeaseHeld, 5000)) throw new TimeoutException("queued lease");
+        Task cancellation;
+        Task<ObservationPairTransitionResult> preparation;
+        lock (typeof(MeasurementOutbox).GetField("_gate", flags).GetValue(box))
+        {
+            preparation = host.TransitionAsync(token =>
+            {
+                Interlocked.Increment(ref calls);
+                return Task.FromResult(Identity(8));
+            }, preparing.Token);
+            if (!SpinWait.SpinUntil(() => !ReferenceEquals(previous, epoch.GetValue(host)), 5000))
+                throw new TimeoutException("pair preparation");
+            cancellation = Task.Run(() => preparing.Cancel());
+            if (!SpinWait.SpinUntil(() => preparing.IsCancellationRequested, 5000)) throw new TimeoutException("cancel preparation");
+        }
+        await Bounded(Task.WhenAll(preparation, cancellation));
+        check("OH-launch-prepare", !preparation.Result.CallbackInvoked && calls == 0 && ReferenceEquals(old, host.Snapshot())
+            && binding != null && box.ActiveBinding == binding, "cancellation during intake revocation never reached core or broke binding");
+        int retries = 0;
+        var retry = await host.TransitionAsync(token =>
+        {
+            Interlocked.Increment(ref retries);
+            return Task.FromResult(Identity(9));
+        }, CancellationToken.None);
+        host.Stop();
+        await Bounded(host.Settlement);
+        check("OH-launch-retry", retry.Committed && retry.CallbackInvoked && retries == 1 && calls == 0
+            && host.Coordinator.CurrentBinding.PairingGeneration == 9 && !host.Coordinator.LeaseHeld,
+            "only retry starts and publishes; no late callback through settlement");
+    }
+
     private static async Task Lifecycle(Action<string, bool, string> check)
     {
+        await CanceledLaunch(check);
         var dir = DirectoryFor("lifecycle");
         var providerCalls = 0;
         var handler = new Handler();
@@ -361,8 +644,13 @@ internal static class MeasurementObservationHostTests
             }, CancellationToken.None);
             await Bounded(entered.Task);
             await Bounded(pair);
-            check("OH31", pair.Result.Status == ObservationPairTransitionStatus.TimedOut && host.Coordinator.LeaseHeld
+            check("OH31", pair.Result.CallbackInvoked && pair.Result.Status == ObservationPairTransitionStatus.TimedOut && host.Coordinator.LeaseHeld
                 && !host.Snapshot().HasAuthorization, "bounded public timeout does not restore old auth or release callback lease");
+            var overlaps = 0;
+            var overlap = await host.TransitionAsync(token => { overlaps++; return Task.FromResult(Identity(9)); }, CancellationToken.None);
+            check("OH-launch-owned", overlap.Status == ObservationPairTransitionStatus.LeaseTimeout
+                && !overlap.CallbackInvoked && overlaps == 0 && host.Coordinator.LeaseHeld,
+                "running callback excludes retry even after its caller timed out");
             var legacyCalls = 0;
             await host.SendAsync(() => "{}", Endpoint, old, T0, null,
                 () => { legacyCalls++; return Task.CompletedTask; }, CancellationToken.None);
@@ -487,16 +775,16 @@ internal static class MeasurementObservationHostTests
                 Tick(host, 0, 1); Tick(host, 1, 1); Tick(host, 2, 2);
                 var bypass = 0;
                 var result = await host.SendAsync(() => "{\"core\":\"É\"}", Endpoint, host.Snapshot(), T0.AddMinutes(2),
-                    body => body + new string(' ', 24576 - Encoding.UTF8.GetByteCount(body)),
+                    body => body + new string(' ', 23999 - Encoding.UTF8.GetByteCount(body)),
                     () => { bypass++; return Task.CompletedTask; }, CancellationToken.None);
                 check("OH80", result != null && !result.SafeToBypass && handler.Calls == 1 && bypass == 0
-                    && result.BodyBytes == 24576 && Encoding.UTF8.GetByteCount(handler.Body) == 24576,
-                    "nonASCII mixed body + prefreeze finalizer hits exact 24576 UTF8 bytes, one POST (synthetic whitespace padding)");
+                    && result.BodyBytes == 23999 && Encoding.UTF8.GetByteCount(handler.Body) == 23999,
+                    "nonASCII mixed body + prefreeze finalizer hits exact 23999 UTF8 bytes, one POST (synthetic whitespace padding)");
                 var second = await host.SendAsync(() => "{}", Endpoint, host.Snapshot(), T0.AddMinutes(4),
-                    body => body + new string(' ', 24577 - Encoding.UTF8.GetByteCount(body)),
+                    body => body + new string(' ', 24000 - Encoding.UTF8.GetByteCount(body)),
                     () => { bypass++; return LegacyRequest(http, "synthetic-token", "{\"legacyOnly\":true}"); }, CancellationToken.None);
                 check("OH81", second == null && handler.Calls == 2 && bypass == 1 && handler.Body == "{\"legacyOnly\":true}",
-                    "24577 refused before envelope/transport, exactly one independent legacy/core POST, never OBS downgrade");
+                    "24000 refused before envelope/transport, exactly one independent legacy/core POST, never OBS downgrade");
             }
             // A real prior store now contains deferred/pending records plus a valid backup.
             File.WriteAllText(path + ".tmp", "synthetic leftover evidence");
@@ -518,11 +806,311 @@ internal static class MeasurementObservationHostTests
         }
     }
 
+    private static async Task BusyCapture(Action<string, bool, string> check)
+    {
+        const string policy = "{\"accepted\":true,\"observation\":{\"enabled\":true,\"mode\":\"on\",\"available\":true,"
+            + "\"policy\":{\"captureAllowed\":true,\"policyVersion\":2},\"observationSchemas\":[1,2]}}";
+        foreach (var mode in new[] { "busyfull", "end", "full", "timeout", "stop", "optout", "central", "denied",
+            "downgrade", "rebind", "regrant", "second", "waiter", "before", "uncertain", "cancel", "pair",
+            "claim-obs", "claim-central", "claim-expiry", "claim-denied", "claim-pair", "sync-launch", "claim-preack" })
+        {
+            var dir = DirectoryFor("busy-" + mode);
+            var path = Path.Combine(dir, "ledger.json");
+            var box = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+            var now = 1000L;
+            var cache = new ObservationReadinessCache(() => Interlocked.Read(ref now));
+            var id = Identity();
+            var central = true;
+            var enabled = true;
+            var faults = new Faults();
+            ObservationLedgerStore ledger = null;
+            var handler = new Handler { Entered = Barrier(), Release = Barrier() };
+            using var http = new HttpClient(handler);
+            using var host = new ObservationProducerHost(box, new MeasurementIdFactory(), id, () => enabled, () => false,
+                fence => ledger = new ObservationLedgerStore(path, fence, new ObservationLedgerOptions(), new Files(faults), faults),
+                new ObservationReadinessTransportObserver(new HttpObservationSendTransport(http, 16384), cache),
+                () => "{}", null, () => T0.AddMinutes(3), new ObservationSendOptions
+                {
+                    RequestTimeoutMilliseconds = mode == "timeout" ? 500 : 10000,
+                    PairTransitionTimeoutMilliseconds = mode == "pair" ? 250 : 5000,
+                    LeaseWaitMilliseconds = mode == "waiter" ? 30 : 2000
+                }, cache, _ => central);
+            cache.Publish(cache.BeginRequest(id), 202, policy);
+            void Sample(int i)
+            {
+                host.Observe(() =>
+                {
+                    var sample = new TelemetrySample { ObservedAtUtc = T0.AddMilliseconds(i * 500), SdkTick = i,
+                        SessionTimeSeconds = 100 + i * .5, LapNumber = i <= 120 ? 1 : i <= 240 ? 2 : 3,
+                        ObservedSessionId = "sim-42-s3", CurrentDriverName = "One", OnPitRoad = false,
+                        FuelLitres = 50 - i * .01, TrackTempC = 27, AirTempC = 18, LatAccelG = .2, LongAccelG = .1 };
+                    host.BindSample(sample, new ObservationLapContext("car-a", 123, "Track", "GP", 42, 3));
+                    return sample;
+                });
+            }
+            for (var i = 1; i <= 240; i++) Sample(i);
+            using var cancel = new CancellationTokenSource();
+            Task<ObservationSendAttemptResult> Send() => host.SendAsync(() => "{}", Endpoint, id, T0.AddMinutes(4),
+                null, () => Task.CompletedTask, cancel.Token);
+            var launch = Barrier();
+            if (mode == "sync-launch") handler.LaunchBarrier = launch.Task;
+            var first = mode == "sync-launch" ? Task.Run(Send) : Send();
+            await Bounded(handler.Entered.Task);
+            var offered = ledger.Entries.Single();
+            // Publish real readiness in the same response, before processing the offer ACK.
+            handler.Response = policy.Substring(0, policy.Length - 1) + "," + AckAll(handler.Body).Substring(1);
+            var claim = mode == "before" || mode.StartsWith("claim-", StringComparison.Ordinal);
+            faults.Before = claim;
+            faults.After = mode == "uncertain";
+            var full = mode == "full" || mode == "busyfull";
+            if (full) Sample(241);
+            else if (mode == "sync-launch")
+            {
+                try { await Bounded(Task.Run(() => host.EndSession("session_end"))); }
+                finally { launch.SetResult(true); }
+            }
+            else host.EndSession("session_end");
+            faults.Before = faults.After = false;
+            var fault = claim || mode == "uncertain";
+            var candidate = host.PendingCandidate;
+            var uid = candidate?.Uid ?? ledger.Entries[1].Uid;
+            var revision = candidate?.RecordRevision ?? ledger.Entries[1].RecordRevision;
+            var row = candidate?.RowJson ?? ledger.Entries[1].RowJson;
+            var key = "OH-lock-" + mode;
+            check(key + "-held", (fault ? candidate != null && ledger.EntryCount == 1 : candidate == null && ledger.EntryCount == 2)
+                && !handler.Body.Contains(uid) && (bool)MeasurementJson.DeserializeDictionary(row)["complete"] == full
+                && (fault || host.LastCaptureDiagnostic == "Captured"), "lap 2 synchronously outside offer 1");
+            if (mode == "claim-preack")
+            {
+                host.ChangeSettings(() => enabled = false);
+                host.ChangeSettings(() => enabled = true);
+                host.EndSession("session_end");
+                check(key + "-retired", !first.IsCompleted && ledger.ReservationCount == 0 && host.PendingCandidate == null
+                    && ledger.Entries.Single().RowJson == offered.RowJson && !File.Exists(path + ".tmp")
+                    && ledger.ReservedBytes == ObservationLedgerBudget.SnapshotWorstBytes(ledger.Entries),
+                    "claim retired without awaiting ACK or changing offer");
+                for (var i = 241; i <= 360; i++) Sample(i);
+                host.EndSession("session_end");
+                var fresh = ledger.Entries.SingleOrDefault(e => e.Uid != offered.Uid);
+                check(key + "-fresh", fresh != null && fresh.Uid != uid && fresh.RowJson.Contains("\"lapNumber\":3")
+                    && !handler.Body.Contains(fresh.Uid) && !first.IsCompleted, "new lap durable outside frozen offer");
+                handler.Release.SetResult(true);
+                await Bounded(first);
+                host.Stop();
+                await Bounded(host.Settlement);
+                var disk = new ObservationLedgerStore(path);
+                check(key + "-ack", (await first).ObservationDelivered == 1 && disk.DeliveredTotal == 1 && disk.EntryCount == 1
+                    && disk.Entries[0].RowJson == fresh?.RowJson && box.LapCount == 0 && ledger.ReservedBytes == disk.ReservedBytes,
+                    "late ACK only deletes offered row, never revives or aliases retired claim");
+                continue;
+            }
+            var second = mode == "second" ? Send() : null;
+            if (second != null) check(key + "-queued", host.Coordinator.PendingLeaseWaiters == 1, "second send waiting");
+            if (mode == "waiter")
+            {
+                var waiter = Send();
+                await Bounded(waiter);
+                check(key + "-held-still", (await waiter) == null && handler.Calls == 1 && host.Coordinator.LeaseHeld
+                    && host.PendingCandidate == null && ledger.Find(uid, revision)?.RowJson == row, "waiting sender cannot alter capture");
+            }
+            if (mode == "optout" || mode == "regrant") host.ChangeSettings(() => enabled = false);
+            if (mode == "regrant") host.ChangeSettings(() => enabled = true);
+            if (mode == "central") host.ChangeSettings(() => central = false);
+            if (mode == "denied") handler.Response = handler.Response.Replace("Allowed\":true", "Allowed\":false");
+            if (mode == "downgrade") handler.Response = handler.Response.Replace("[1,2]", "[1]");
+            if (mode == "rebind") ledger.BindingFence.Rebind(Identity(8).Binding);
+            if (mode == "stop" || mode == "busyfull")
+            {
+                await Bounded(Task.Run(host.Stop));
+                if (full) check(key + "-preack", box.LapCount == 1 && ledger.EntryCount == 2
+                    && ledger.Find(uid, revision)?.RowJson == row && !first.IsCompleted, "Stop preserves lap 3 and durable lap 2 before ACK1");
+                check(key + "-owned", !host.Settlement.IsCompleted, "stop does not drain HTTP synchronously");
+            }
+            var late = mode == "timeout" || mode == "cancel";
+            var pairEntered = Barrier(); var pairRelease = Barrier();
+            var pairing = mode == "pair" ? host.TransitionAsync(async _ =>
+            {
+                pairEntered.SetResult(true);
+                await pairRelease.Task;
+                return Identity(8);
+            }, CancellationToken.None) : null;
+            if (pairing != null) check(key + "-waiting", !pairEntered.Task.IsCompleted && host.Coordinator.PendingLeaseWaiters == 1,
+                "pair waits for immutable offer");
+            if (mode == "cancel") cancel.Cancel();
+            if (!late) handler.Release.SetResult(true);
+            await Bounded(first);
+            var result = await first;
+            var sent = result.Offered.Rows.Single(e => e.Lane == ObservationAckLane.Observation);
+            check(key + "-offer", sent.Uid == offered.Uid && sent.RecordRevision == offered.RecordRevision
+                && sent.RowJson == offered.RowJson, "immutable first offer");
+            if (pairing != null)
+            {
+                await Bounded(pairEntered.Task);
+                await Bounded(pairing);
+                check(key + "-exclusive", (await pairing).Status == ObservationPairTransitionStatus.TimedOut
+                    && host.Coordinator.LeaseHeld && !host.Snapshot().HasAuthorization, "late pair still exclusive");
+                host.Stop();
+                pairRelease.SetResult(true);
+                await Bounded(host.Settlement);
+                check(key + "-settled", host.Coordinator.CurrentBinding.PairingGeneration == 8
+                    && ledger.Find(uid, revision).Binding.PairingGeneration == 7, "old lap never rebound");
+            }
+            if (second != null)
+            {
+                await Bounded(second);
+                check(key + "-stale", handler.Calls == 2 && handler.Body.Contains(uid)
+                    && (await second).ObservationDelivered == 0, "old ACK cannot remove lap 2");
+            }
+            var entry = ledger.Find(uid, revision);
+            check(key, box.LapCount == (mode == "busyfull" ? 1 : 0) && (fault ? ReferenceEquals(candidate, host.PendingCandidate) && entry == null
+                : host.PendingCandidate == null && entry?.RowJson == row), "no extra tick: " + host.LastCaptureDiagnostic);
+            if (claim) check(key + "-fault", result.ObservationDelivered == 1 && ledger.ReservationCount == 1
+                && host.LastCaptureDiagnostic == "NotCommitted", "pre-switch claim preserved across ACK");
+            if (mode == "before")
+            {
+                var denied = false;
+                host.Observe(() =>
+                {
+                    denied = !host.Coordinator.CaptureFromHost(host, candidate, new object(), out _) && ledger.ReservationCount == 1;
+                    return null;
+                });
+                check(key + "-scope", denied, "holding host and candidate gives no write access to the sample factory");
+                check(key + "-retry", host.PendingCandidate == null && ledger.ReservationCount == 0
+                    && ledger.Find(uid, revision)?.RowJson == row, "continuous refresh retries the exact claim");
+            }
+            if (claim && mode != "before")
+            {
+                if (mode == "claim-pair")
+                {
+                    id = Identity(8);
+                    check(key + "-pair", (await host.TransitionAsync(_ => Task.FromResult(id), CancellationToken.None)).Committed,
+                        "real pair transition");
+                }
+                if (mode == "claim-obs") host.ChangeSettings(() => enabled = false);
+                if (mode == "claim-central") host.ChangeSettings(() => central = false);
+                if (mode == "claim-expiry") Interlocked.Add(ref now, 60000);
+                if (mode == "claim-denied") cache.Publish(cache.BeginRequest(id), 403, "{}");
+                host.ChangeSettings(() => { enabled = true; central = true; });
+                cache.Publish(cache.BeginRequest(id), 202, policy);
+                Sample(241);
+                check(key + "-retained", ReferenceEquals(candidate, host.PendingCandidate) && ledger.ReservationCount == 1
+                    && ledger.EntryCount == 0, "revoked claim stays exact without retry");
+            }
+            if (mode == "uncertain") check(key + "-fault", result.ObservationDelivered == 0 && ledger.IsFailedClosed
+                && host.LastCaptureDiagnostic == "Uncertain", "ambiguous write blocks later ACK");
+            host.Stop();
+            if (late)
+            {
+                check(key + "-late", result.Status == (mode == "cancel" ? ObservationSendStatus.Canceled : ObservationSendStatus.TimedOut)
+                    && result.ObservationDeferredPersisted == 1 && ledger.Entries[0].NextAttemptUtc != null
+                    && entry.NextAttemptUtc == null && !host.Settlement.IsCompleted,
+                    "lease released while host still owns late HTTP");
+                handler.Release.SetResult(true);
+            }
+            await Bounded(host.Settlement);
+            var reopened = new ObservationLedgerStore(path, new ObservationBindingFence(id.Binding));
+            reopened.Load();
+            var keptFirst = late || mode == "rebind" || mode == "uncertain";
+            var revokedClaim = claim && mode != "before";
+            check(key + "-disk", (revokedClaim ? reopened.Find(uid, revision) == null : reopened.Find(uid, revision)?.RowJson == row)
+                && reopened.EntryCount == (keptFirst ? 2 : revokedClaim ? 0 : 1)
+                && reopened.DeliveredTotal == (keptFirst ? 0 : 1) && box.LapCount == (full || revokedClaim ? 1 : 0),
+                "exact disk after Stop; no OBS conversion, no stale ACK");
+        }
+    }
+
+    private static async Task ColdCapture(Action<string, bool, string> check)
+    {
+        const string policy = "{\"accepted\":true,\"observation\":{\"enabled\":true,\"mode\":\"on\",\"available\":true,"
+            + "\"policy\":{\"captureAllowed\":true,\"policyVersion\":2},\"observationSchemas\":[1,2]}}";
+        foreach (var mode in new[] { "grant", "deny", "expiry", "schema", "obs", "central", "pair" })
+        {
+            var dir = DirectoryFor("cold-" + mode);
+            var path = Path.Combine(dir, "ledger.json");
+            var id = Identity();
+            var now = 1000L;
+            var cache = new ObservationReadinessCache(() => Interlocked.Read(ref now));
+            void Grant() => cache.Publish(cache.BeginRequest(id), 202, policy);
+            var box = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+            var handler = new Handler { Entered = Barrier(), Release = Barrier() };
+            using var http = new HttpClient(handler);
+            var transport = new HttpObservationSendTransport(http, 16384);
+            using (var seed = new ObservationProducerHost(box, new MeasurementIdFactory(), id, () => true, () => true,
+                fence => new ObservationLedgerStore(path, fence), transport, () => "{}", null, () => T0))
+            {
+                Tick(seed, 1, 1); Tick(seed, 2, 1); seed.EndSession("session_end");
+            }
+            var loading = Barrier(); var resume = Barrier(); var candidate = Barrier(); var loaded = Barrier();
+            var enabled = true; var central = true; var calls = 0;
+            ObservationLedgerStore ledger = null;
+            using var host = new ObservationProducerHost(box, new MeasurementIdFactory(), id, () => enabled, () => false,
+                fence =>
+                {
+                    Interlocked.Increment(ref calls);
+                    loading.TrySetResult(true);
+                    if (!resume.Task.Wait(5000)) throw new TimeoutException();
+                    ledger = new ObservationLedgerStore(path, fence);
+                    loaded.SetResult(true);
+                    return ledger;
+                }, transport, () => "{}", null, () => { candidate.TrySetResult(true); return T0.AddMinutes(1); },
+                new ObservationSendOptions { RequestTimeoutMilliseconds = 10000 }, cache, _ => central);
+            Grant();
+            Tick(host, 3, 2); Tick(host, 4, 2);
+            var send = Task.Run(() => host.SendAsync(() => "{}", Endpoint, id, T0.AddMinutes(3), null,
+                () => Task.CompletedTask, CancellationToken.None));
+            await Bounded(loading.Task);
+            var tick = Task.Run(() => host.EndSession("session_end"));
+            await Bounded(candidate.Task);
+            if (mode == "deny") cache.Publish(cache.BeginRequest(id), 403, "{}");
+            if (mode == "expiry") Interlocked.Add(ref now, 60000);
+            if (mode == "schema") cache.Publish(cache.BeginRequest(id), 202, policy.Replace("[1,2]", "[1]"));
+            if (mode == "obs") enabled = false;
+            if (mode == "central") central = false;
+            Grant();
+            resume.SetResult(true);
+            await Bounded(tick);
+            await Bounded(loaded.Task);
+            var keep = mode == "grant" || mode == "pair";
+            var key = "OH-cold-" + mode;
+            check(key, calls == 1 && host.PendingCandidate == null && ledger.EntryCount == (keep ? 2 : 1)
+                && box.LapCount == 0, "only continuous authority admits lap 2 during lazy load");
+            host.ChangeSettings(() => { enabled = true; central = true; });
+            if (keep)
+            {
+                await Bounded(handler.Entered.Task);
+                handler.Response = AckAll(handler.Body);
+            }
+            handler.Release.SetResult(true);
+            await Bounded(send);
+            if (keep) check(key + "-ack", (await send).ObservationDelivered == 1 && ledger.EntryCount == 1
+                && ledger.Entries[0].RowJson.Contains("\"lapNumber\":2"), "first snapshot excludes waiting capture");
+            if (mode == "pair")
+            {
+                id = Identity(8);
+                var pair = await host.TransitionAsync(_ => Task.FromResult(id), CancellationToken.None);
+                check(key + "-bound", pair.Committed, "new binding committed");
+                Grant();
+            }
+            Tick(host, 5, 3); Tick(host, 6, 3); host.EndSession("session_end");
+            check(key + "-fresh", ledger.Entries.Any(e => e.RowJson.Contains("\"lapNumber\":3")
+                && ObservationBindingFence.SameBinding(e.Binding, id.Binding)) && host.PendingCandidate == null
+                && ledger.Entries.Any(e => e.RowJson.Contains("\"lapNumber\":2")) == keep,
+                "new lap admitted; no unclaimed candidate revival");
+            var fresh = ledger.Entries.Single(e => e.RowJson.Contains("\"lapNumber\":3"));
+            handler.Reply = AckAll;
+            var next = await host.SendAsync(() => "{}", Endpoint, id, T0.AddMinutes(10), null,
+                () => Task.CompletedTask, CancellationToken.None);
+            check(key + "-fresh-post", handler.Body.Contains(fresh.RowJson) && next.ObservationDelivered > 0
+                && (mode == "grant" || !handler.Body.Contains("\"lapNumber\":2")), "new grant actually delivers fresh lap");
+        }
+    }
+
     private sealed class Faults : IObservationLedgerFaults
     {
         public bool Before;
         public bool After;
         public bool ReadBlocked;
+        public bool IgnoreDelete;
         public void BeforePreserve() { }
         public void BeforeSwitch() { if (Before) throw new IOException("synthetic before-switch"); }
         public void AfterSwitch()
@@ -545,12 +1133,298 @@ internal static class MeasurementObservationHostTests
         public void WriteTemporary(string path, byte[] bytes) { _real.WriteTemporary(path, bytes); }
         public void Replace(string temp, string target, string backup) { _real.Replace(temp, target, backup); }
         public void Move(string temp, string target) { _real.Move(temp, target); }
-        public void Delete(string path) { _real.Delete(path); }
+        public void Delete(string path) { if (!_faults.IgnoreDelete) _real.Delete(path); }
         public void Preserve(string source, string target) { _real.Preserve(source, target); }
+    }
+
+    private static async Task RetryDuringPair(Action<string, bool, string> check)
+    {
+        const string policy = "{\"accepted\":true,\"observation\":{\"enabled\":true,\"mode\":\"on\",\"available\":true,"
+            + "\"policy\":{\"captureAllowed\":true,\"policyVersion\":2},\"observationSchemas\":[1,2]}}";
+        foreach (var mode in new[] { "cancel", "expiry", "deny", "late" })
+        {
+            var key = "OH-resume-" + mode;
+            var dir = DirectoryFor(key);
+            var path = Path.Combine(dir, "obs.json");
+            var faults = new Faults { Before = true };
+            var handler = new Handler();
+            using var http = new HttpClient(handler);
+            var box = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+            var id = Identity();
+            long now = 1000;
+            var cache = new ObservationReadinessCache(() => Interlocked.Read(ref now));
+            ObservationLedgerStore ledger = null;
+            using var host = new ObservationProducerHost(box, new MeasurementIdFactory(), id, () => true, () => false,
+                fence => ledger = new ObservationLedgerStore(path, fence, new ObservationLedgerOptions(), new Files(faults), faults),
+                new HttpObservationSendTransport(http, 16384), () => "{}", null, () => T0, null, cache);
+            cache.Publish(cache.BeginRequest(id), 202, policy);
+            Tick(host, 0, 1); Tick(host, 1, 1); host.EndSession("session_end");
+            var old = host.PendingCandidate;
+            var stage = File.ReadAllBytes(path + ".tmp");
+            var budget = ledger.ReservedBytes;
+            faults.Before = false;
+            using var cancel = new CancellationTokenSource();
+            var launched = Barrier(); var release = Barrier(); var started = Barrier(); var finish = Barrier();
+            var send = Task.Run(() => host.SendAsync(() => "{}", Endpoint, id, T0, null, () =>
+            {
+                cache.BeginRequest(id);
+                launched.SetResult(true);
+                if (!release.Task.Wait(10000)) throw new TimeoutException();
+                return Task.CompletedTask;
+            }, CancellationToken.None));
+            await Bounded(launched.Task);
+            var pair = Task.Run(() => host.TransitionAsync(async token =>
+            {
+                started.SetResult(true);
+                await finish.Task;
+                return Identity(8);
+            }, cancel.Token));
+            try
+            {
+                var pairing = typeof(ObservationSendCoordinator).GetField("_pairing",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                if (!SpinWait.SpinUntil(() => (bool)pairing.GetValue(host.Coordinator), 5000)) throw new TimeoutException();
+                host.Observe((TelemetrySample)null); host.EndSession("session_end");
+                check(key + "-held", old != null && ReferenceEquals(old, host.PendingCandidate) && !File.Exists(path)
+                    && ledger.ReservationCount == 1 && ledger.ReservedBytes == budget && !started.Task.IsCompleted
+                    && stage.SequenceEqual(File.ReadAllBytes(path + ".tmp")), "no publication or retirement during pairing");
+                if (mode == "expiry") Interlocked.Add(ref now, 60000);
+                if (mode == "deny") cache.Publish(cache.BeginRequest(id), 403, "{}");
+                if (mode != "late") cancel.Cancel();
+            }
+            finally { release.SetResult(true); }
+            if (mode == "late") { await Bounded(started.Task); cancel.Cancel(); }
+            await Bounded(Task.WhenAll(pair, send));
+            check(key + "-dispatch", pair.Result.Status == ObservationPairTransitionStatus.Canceled
+                && pair.Result.CallbackInvoked == (mode == "late") && host.Coordinator.LeaseHeld == (mode == "late"),
+                "only dispatched transition retains lease after caller cancellation");
+            finish.SetResult(true);
+            if (!SpinWait.SpinUntil(() => !host.Coordinator.LeaseHeld, 5000)) throw new TimeoutException();
+            cache.Publish(cache.BeginRequest(host.Snapshot()), 202, policy);
+            Tick(host, 3, 2); Tick(host, 4, 2); host.EndSession("session_end");
+            Tick(host, 6, 3); Tick(host, 7, 3); host.EndSession("session_end");
+            check(key + "-live", ledger.ReservationCount == 0 && host.PendingCandidate == null
+                && ledger.EntryCount == (mode == "cancel" ? 3 : 2), "release before Stop; two fresh laps");
+            host.Stop(); await Bounded(host.Settlement);
+            var disk = new ObservationLedgerStore(path);
+            check(key + "-disk", disk.EntryCount == (mode == "cancel" ? 3 : 2)
+                && disk.Entries.All(e => e.Binding.PairingGeneration == (mode == "late" ? 8 : 7))
+                && (mode == "cancel" ? disk.Find(old.Uid, old.RecordRevision)?.RowJson == old.RowJson
+                    : disk.Entries.All(e => e.Uid != old.Uid)) && box.LapCount == 0 && handler.Calls == 0,
+                "only uninterrupted consent retries exact row; no stale binding or legacy copy");
+        }
+    }
+
+    private static async Task SessionEndBeforeDispatch(Action<string, bool, string> check)
+    {
+        const string key = "OH-end-before-dispatch";
+        var dir = DirectoryFor(key);
+        var path = Path.Combine(dir, "obs.json");
+        var faults = new Faults { Before = true };
+        var box = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+        var id = Identity();
+        var cache = new ObservationReadinessCache(() => 1000);
+        ObservationLedgerStore ledger = null;
+        using var http = new HttpClient(new Handler());
+        using var host = new ObservationProducerHost(box, new MeasurementIdFactory(), id, () => true, () => false,
+            fence => ledger = new ObservationLedgerStore(path, fence, new ObservationLedgerOptions(), new Files(faults), faults),
+            new HttpObservationSendTransport(http, 16384), () => "{}", null, () => T0,
+            new ObservationSendOptions { PairTransitionTimeoutMilliseconds = 1000 }, cache);
+        cache.Publish(cache.BeginRequest(id), 202, "{\"accepted\":true,\"observation\":{\"enabled\":true,\"mode\":\"on\",\"available\":true,"
+            + "\"policy\":{\"captureAllowed\":true,\"policyVersion\":2},\"observationSchemas\":[1,2]}}");
+        var epoch = cache.CaptureEpoch;
+        Tick(host, 0, 1); Tick(host, 1, 1); Tick(host, 2, 2);
+        var old = host.PendingCandidate;
+        check(key + "-lap", old != null && host.LastCaptureDiagnostic == "NotCommitted", "lap one awaits retry");
+        faults.Before = false;
+
+        // Hold the Task.Run worker at context entry, after lease acquisition but before RevokeIntake.
+        var entered = Barrier(); var release = Barrier();
+        var queued = new AsyncLocal<bool>(change =>
+        {
+            if (change.ThreadContextChanged && change.CurrentValue && entered.TrySetResult(true))
+                release.Task.Wait(10000);
+        });
+        int calls = 0;
+        queued.Value = true;
+        var pair = host.TransitionAsync(_ => { calls++; return Task.FromResult(Identity(8)); }, CancellationToken.None);
+        queued.Value = false;
+        try
+        {
+            await Bounded(entered.Task);
+            host.EndSession("session_end");
+            check(key + "-end", host.Coordinator.LeaseHeld && ReferenceEquals(old, host.PendingCandidate)
+                && ledger.ReservationCount == 1 && !File.Exists(path) && box.LapCount == 1,
+                "close lap two normally without publishing lap one");
+            await Bounded(pair);
+        }
+        finally { release.TrySetResult(true); }
+        if (!SpinWait.SpinUntil(() => !host.Coordinator.LeaseHeld, 5000)) throw new TimeoutException();
+        check(key + "-timeout", pair.Result.Status == ObservationPairTransitionStatus.TimedOut
+            && !pair.Result.CallbackInvoked && calls == 0 && ReferenceEquals(id, host.Snapshot())
+            && ReferenceEquals(epoch, cache.CaptureEpoch) && cache.Snapshot().Ready, "no dispatch or consent change");
+        Tick(host, 3, 3);
+        check(key + "-resume", ledger.Find(old.Uid, old.RecordRevision)?.RowJson == old.RowJson
+            && ledger.ReservationCount == 0 && box.LapCount == 1, "exact retry on first eligible tick");
+        host.Stop(); await Bounded(host.Settlement);
+    }
+
+    private static async Task StopDuringPair(Action<string, bool, string> check)
+    {
+        foreach (var mode in new[] { "pairStop", "pairCancel", "timeout", "foreign" })
+        {
+            var key = "OH-stop-" + mode;
+            var dir = DirectoryFor(key);
+            var path = Path.Combine(dir, "obs.json");
+            var tmp = path + ".tmp";
+            var faults = new Faults { Before = true };
+            var handler = new Handler();
+            using var http = new HttpClient(handler);
+            var box = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+            ObservationLedgerStore ledger = null;
+            using var host = new ObservationProducerHost(box, new MeasurementIdFactory(), Identity(), () => true, () => true,
+                fence => ledger = new ObservationLedgerStore(path, fence, new ObservationLedgerOptions(), new Files(faults), faults),
+                new HttpObservationSendTransport(http, 16384), () => "{}", null, () => T0.AddMinutes(1),
+                new ObservationSendOptions { PairTransitionTimeoutMilliseconds = mode == "timeout" ? 350 : 15000 });
+            Tick(host, 0, 1); Tick(host, 1, 1); host.EndSession("session_end");
+            var old = host.PendingCandidate;
+            faults.Before = false;
+            check(key + "-claim", old != null && host.LastCaptureDiagnostic == "NotCommitted" && ledger.ReservationCount == 1
+                && !File.Exists(path) && File.ReadAllText(tmp).Contains(old.Uid), "first write staged but not published");
+            var started = Barrier(); var release = Barrier(); var canceled = false;
+            var pair = host.TransitionAsync(async token =>
+            {
+                started.SetResult(true);
+                if (mode == "pairCancel")
+                {
+                    try { await Task.Delay(Timeout.Infinite, token); }
+                    catch (OperationCanceledException) { canceled = true; }
+                    return null;
+                }
+                await release.Task;
+                return Identity(8);
+            }, CancellationToken.None);
+            await Bounded(started.Task);
+            if (mode == "timeout")
+            {
+                await Bounded(pair);
+                check(key + "-timeout", (await pair).Status == ObservationPairTransitionStatus.TimedOut, "caller bounded");
+            }
+            await Bounded(Task.Run(() => { host.Stop(); host.Stop(); host.Dispose(); }));
+            if (mode != "pairCancel")
+            {
+                check(key + "-owned", !host.Settlement.IsCompleted && !host.Coordinator.Settlement.IsCompleted
+                    && host.Coordinator.LeaseHeld && ledger.ReservationCount == 1 && File.Exists(tmp)
+                    && host.Coordinator.CurrentBinding.PairingGeneration == 7, "no retirement while callback lives");
+                if (mode == "foreign") File.WriteAllText(tmp, "other evidence");
+            }
+            release.TrySetResult(true);
+            await Bounded(pair); await Bounded(host.Settlement);
+            check(key + "-terminal", (await pair).CallbackInvoked && host.Coordinator.Settlement.IsCompleted
+                && !host.Coordinator.LeaseHeld && host.Coordinator.CurrentBinding.PairingGeneration == (mode == "pairCancel" ? 7 : 8)
+                && canceled == (mode == "pairCancel") && handler.Calls == 0 && box.LapCount == 0 && !File.Exists(path),
+                "actual cancellation or late fence without publication");
+            if (mode == "foreign")
+            {
+                check(key + "-closed", ledger.IsFailedClosed && ReferenceEquals(old, host.PendingCandidate)
+                    && ledger.ReservationCount == 1 && File.ReadAllText(tmp) == "other evidence", "recheck proof at terminal boundary");
+                continue;
+            }
+            var restart = new ObservationLedgerStore(path);
+            check(key + "-restart", !restart.IsFailedClosed && restart.EntryCount == 0 && !File.Exists(tmp)
+                && host.PendingCandidate == null && ledger.ReservationCount == 0 && ledger.ReservedBytes == restart.ReservedBytes,
+                "exact claim retired before settlement, clean restart");
+        }
     }
 
     private static void StorageFaults(Action<string, bool, string> check)
     {
+        foreach (var mode in new[] { "clean", "stop", "next", "target", "backup", "foreign", "unreadable", "other", "delete", "preserve", "directory" })
+        {
+            var key = "OH-retire-" + mode;
+            var dir = DirectoryFor(key);
+            var path = Path.Combine(dir, "obs.json");
+            var faults = new Faults { Before = true };
+            var box = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+            var enabled = true;
+            ObservationLedgerStore ledger = null;
+            using var http = new HttpClient(new Handler());
+            using var host = new ObservationProducerHost(box, new MeasurementIdFactory(), Identity(), () => enabled, () => true,
+                fence => ledger = new ObservationLedgerStore(path, fence, new ObservationLedgerOptions { MaxEntries = 1 }, new Files(faults), faults),
+                new HttpObservationSendTransport(http, 16384), () => "{}", null, () => T0.AddMinutes(1));
+            Tick(host, 0, 1); Tick(host, 1, 1); host.EndSession("session_end");
+            var old = host.PendingCandidate;
+            var tmp = path + ".tmp";
+            check(key + "-held", old != null && ledger.ReservationCount == 1 && ledger.ReservedBytes > ObservationLedgerBudget.RootWorstBytes()
+                && !File.Exists(path) && File.ReadAllText(tmp).Contains(old.Uid), "first write failed with one budgeted claim");
+            if (mode == "target") File.Copy(tmp, path);
+            if (mode == "backup") File.Copy(tmp, path + ".bak");
+            if (mode == "directory") Directory.CreateDirectory(path);
+            if (mode == "foreign") File.WriteAllText(tmp, "other evidence");
+            if (mode == "preserve") File.Copy(tmp, path + ".preserved.tmp");
+            if (mode == "delete") faults.IgnoreDelete = true;
+            if (mode == "unreadable") faults.ReadBlocked = true;
+            if (mode == "other") ledger.Capture(old); // supersedes the original decision, even for identical bytes
+            faults.Before = false;
+            host.ChangeSettings(() => enabled = false);
+            host.ChangeSettings(() => enabled = true);
+            if (mode == "stop") host.Stop();
+            else if (mode != "next") host.EndSession("session_end");
+            if (mode != "clean" && mode != "stop" && mode != "next")
+            {
+                check(key + "-closed", ReferenceEquals(old, host.PendingCandidate) && ledger.ReservationCount == 1
+                    && File.Exists(tmp) && box.LapCount == 0 && (mode == "other" || ledger.IsFailedClosed),
+                    "no cleanup without exact decision and proof of absence");
+                continue;
+            }
+            if (mode != "next")
+            {
+                var restart = new ObservationLedgerStore(path);
+                check(key + "-empty", host.PendingCandidate == null && ledger.ReservationCount == 0 && !File.Exists(tmp)
+                    && !restart.IsFailedClosed && restart.EntryCount == 0 && ledger.ReservedBytes == restart.ReservedBytes,
+                    "no orphan or stranded quota at restart");
+            }
+            if (mode == "stop") continue;
+            Tick(host, 2, 2); Tick(host, 3, 2); Tick(host, 4, 3);
+            var disk = new ObservationLedgerStore(path);
+            check(key + "-new", disk.EntryCount == 1 && disk.Entries[0].Uid != old.Uid && disk.Entries[0].RowJson.Contains("\"lapNumber\":2")
+                && ledger.ReservationCount == 0 && disk.CaptureRefused == 0 && ledger.ReservedBytes == disk.ReservedBytes
+                && box.LapCount == 0, "fresh summary synchronously takes sole slot without replay or downgrade");
+        }
+        {
+            var dir = DirectoryFor("two-claims");
+            var path = Path.Combine(dir, "obs.json");
+            var faults = new Faults { Before = true };
+            var enabled = true;
+            using var http = new HttpClient(new Handler());
+            ObservationLedgerStore ledger = null;
+            ObservationProducerHost MakeHost(string name, Func<ObservationBindingFence, ObservationLedgerStore> open) => new ObservationProducerHost(
+                new MeasurementOutbox(Path.Combine(dir, name)), new MeasurementIdFactory(), Identity(), () => enabled, () => true,
+                open, new HttpObservationSendTransport(http, 16384), () => "{}", null, () => T0.AddMinutes(1));
+            // Generate an independent frozen fixture, then seed its reservation
+            // on the actual writer, using the writer's own binding fence.
+            using var first = MakeHost("one.json", fence => new ObservationLedgerStore(Path.Combine(dir, "fixture.json"),
+                fence, new ObservationLedgerOptions(), new Files(faults), faults));
+            Tick(first, 0, 1); Tick(first, 1, 1); first.EndSession("session_end");
+            var exact = first.PendingCandidate;
+            long budget = 0;
+            using var second = MakeHost("two.json", fence =>
+            {
+                ledger = new ObservationLedgerStore(path, fence, new ObservationLedgerOptions { MaxEntries = 2 }, new Files(faults), faults);
+                budget = ledger.Capture(exact).ReservedBytes;
+                return ledger;
+            });
+            Tick(second, 2, 2); Tick(second, 3, 2); second.EndSession("session_end");
+            check("OH-two-held", ledger.ReservationCount == 2 && ledger.ReservedBytes > budget, "two distinct reservations");
+            second.ChangeSettings(() => enabled = false);
+            second.ChangeSettings(() => enabled = true);
+            second.EndSession("session_end");
+            check("OH-two-one", ledger.ReservationCount == 1 && ledger.ReservedBytes == budget && second.PendingCandidate == null,
+                "settling the second reservation preserves the first budget");
+            faults.Before = false;
+            check("OH-two-retry", ledger.Capture(exact).Captured && ledger.ReservationCount == 0 && ledger.Entries.Single().RowJson == exact.RowJson,
+                "other claim retries unchanged");
+        }
         foreach (var mode in new[] { "before", "uncertain", "corrupt", "quota" })
         {
             var dir = DirectoryFor(mode);
@@ -619,7 +1493,7 @@ internal static class MeasurementObservationHostTests
             var next = 0;
             return new MeasurementIdFactory(() => new Guid("00000000-0000-4000-8000-" + (++next).ToString("D12", System.Globalization.CultureInfo.InvariantCulture)));
         };
-        var oldOutbox = new MeasurementOutbox(Path.Combine(dir, "old.json"));
+        var oldOutbox = LegacyFixture.Open(Path.Combine(dir, "old.json"));
         var newOutbox = new MeasurementOutbox(Path.Combine(dir, "new.json"));
         var oldPipeline = new MeasurementPipeline(oldOutbox, ids());
         using (var http = new HttpClient(new Handler()))
@@ -780,10 +1654,11 @@ internal static class MeasurementObservationHostTests
                 await host.SendAsync(() => "{}", Endpoint, old, T0, null,
                     () => { blocked++; return Task.CompletedTask; }, CancellationToken.None);
                 Tick(host, 2, 1); Tick(host, 3, 2);
-                check("PAIR-unknown-start-" + changedOwner, blocked == 0 && calls == 0 && legacy.LapCount == 1,
-                    "old identity queued work rejected; unknown-start lap not upgraded at close");
+                check("PAIR-unknown-start-" + changedOwner, blocked == 0 && calls == 1 && legacy.LapCount == 0
+                    && store.EntryCount == 1 && store.Entries[0].RowJson.Contains("2026-11-13T12:00:01.000Z"),
+                    "new segment starts on the first authorized tick, never with historical samples");
                 Tick(host, 4, 2); Tick(host, 5, 3);
-                check("PAIR-future-start-" + changedOwner, calls == 1 && store.EntryCount == 1 && legacy.LapCount == 1
+                check("PAIR-future-start-" + changedOwner, calls == 1 && store.EntryCount == 2 && legacy.LapCount == 0
                     && store.Entries[0].RowJson.Contains(NewDevice), "only future StartLap eligible with independent synthetic policy/readiness gates");
             }
         }
@@ -1581,7 +2456,10 @@ internal static class MeasurementObservationHostTests
             {
                 Tick(host, 0, 1); Tick(host, 1, 1);
                 check("QSTOP-input-" + enabled, providers == 0 && legacy.LapCount == 0, "open aggregate, no completed lap/provider before Stop");
+                legacy.ResetStatusBinding(Identity().BindingKey);
                 host.Stop(); await Bounded(host.Settlement); host.Stop();
+                check("QSTOP-status-" + enabled, legacy.StatusSuffix == (enabled ? "" : " · Rondegegevens lokaal in wachtrij"),
+                    "only the legacy publication at Stop is visible");
                 var disk = enabled && File.Exists(path) ? new ObservationLedgerStore(path, new ObservationBindingFence(Identity().Binding)) : null;
                 check("QSTOP-flush-" + enabled, enabled
                     ? disk != null && disk.EntryCount == 1 && disk.Entries[0].RowJson.Contains("plugin_stop") && legacy.LapCount == 0 && providers == 1
@@ -1612,7 +2490,7 @@ internal static class MeasurementObservationHostTests
         {
             var dir = DirectoryFor("quality-mixed-" + conflict);
             var path = Path.Combine(dir, "obs.json");
-            var legacy = new MeasurementOutbox(Path.Combine(dir, "legacy.json"));
+            var legacy = LegacyFixture.Open(Path.Combine(dir, "legacy.json"));
             var old = new MeasurementPipeline(legacy, new MeasurementIdFactory());
             old.Observe(new TelemetrySample { ObservedAtUtc = T0, LapNumber = 1, SessionTimeSeconds = 0 });
             old.Observe(new TelemetrySample { ObservedAtUtc = T0.AddSeconds(1), LapNumber = 1, SessionTimeSeconds = 1 });

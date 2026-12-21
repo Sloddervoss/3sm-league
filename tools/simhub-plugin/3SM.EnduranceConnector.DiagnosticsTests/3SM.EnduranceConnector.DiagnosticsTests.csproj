@@ -17,6 +17,10 @@
     <Compile Include="..\3SM.EnduranceConnector\OverlayContracts.cs" Link="OverlayContracts.cs" />
     <Compile Include="..\3SM.EnduranceConnector\PaceCapture.cs" Link="PaceCapture.cs" />
     <Compile Include="..\3SM.EnduranceConnector\PitVisitLearner.cs" Link="PitVisitLearner.cs" />
+    <Compile Include="..\3SM.EnduranceConnector\PitGateTracker.cs" Link="PitGateTracker.cs" />
+    <Compile Include="..\3SM.EnduranceConnector\PitFactWire.cs" Link="PitFactWire.cs" />
+    <Compile Include="..\3SM.EnduranceConnector\PitVisitDelivery.cs" Link="PitVisitDelivery.cs" />
+    <Compile Include="..\3SM.EnduranceConnector\PitVisitDeliveryWire.cs" Link="PitVisitDeliveryWire.cs" />
     <Compile Include="..\3SM.EnduranceConnector\SectorProgressMonitor.cs" Link="SectorProgressMonitor.cs" />
     <Compile Include="..\3SM.EnduranceConnector\DiagnosticsClient.cs" Link="DiagnosticsClient.cs" />
     <Compile Include="..\3SM.EnduranceConnector\UpdaterStateStore.cs" Link="UpdaterStateStore.cs" />
@@ -57,10 +61,12 @@
     <Compile Include="..\3SM.EnduranceConnector\ObservationReadiness.cs" Link="ObservationReadiness.cs" />
     <Compile Include="..\3SM.EnduranceConnector\TrackIdentityReader.cs" Link="TrackIdentityReader.cs" />
     <Compile Include="..\3SM.EnduranceConnector\TelemetrySampler.cs" Link="TelemetrySampler.cs" />
+    <Compile Include="..\3SM.EnduranceConnector\LineMeasurement.cs" Link="LineMeasurement.cs" />
     <Compile Include="..\3SM.EnduranceConnector\LapAccumulator.cs" Link="LapAccumulator.cs" />
     <Compile Include="..\3SM.EnduranceConnector\PitServiceTracker.cs" Link="PitServiceTracker.cs" />
     <Compile Include="..\3SM.EnduranceConnector\TyreAnchorTracker.cs" Link="TyreAnchorTracker.cs" />
     <Compile Include="..\3SM.EnduranceConnector\MeasurementOutbox.cs" Link="MeasurementOutbox.cs" />
+    <Compile Include="..\3SM.EnduranceConnector\MeasurementSplit.cs" Link="MeasurementSplit.cs" />
     <Compile Include="..\3SM.EnduranceConnector\MeasurementFrame.cs" Link="MeasurementFrame.cs" />
     <Compile Include="..\3SM.EnduranceConnector\ConnectorControlContracts.cs" Link="ConnectorControlContracts.cs" />
     <Compile Include="..\3SM.EnduranceConnector\ConnectorControlClient.cs" Link="ConnectorControlClient.cs" />
@@ -77,5 +83,8 @@
   <ItemGroup>
     <None Include="Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\*.yml" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Update="Receipts/*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

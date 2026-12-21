@@ -10,31 +10,56 @@ namespace ThreeSM.EnduranceConnector
     {
         private readonly object _gate = new object();
         private Permit _current;
+        internal volatile object ConsentEpoch = new object();
+        // A queued legacy visit must not regain consent on a later opt-in.
+        // Unlike the launch permit this stamp survives unrelated wear changes.
+        private object _visitConsent;
+        internal object VisitConsent { get { lock (_gate) return _visitConsent; } }
 
         internal void Update(ConnectorSettings settings, Action<ConnectorSettings> update)
         {
             lock (_gate)
             {
                 var before = settings.TyreTelemetryEnabled;
+                var visits = settings.ObservationOptIn && settings.UseCentralRelay;
                 try { update(settings); }
-                finally { if (before != settings.TyreTelemetryEnabled) _current = null; }
+                finally
+                {
+                    if (before != settings.TyreTelemetryEnabled || visits != (settings.ObservationOptIn && settings.UseCentralRelay))
+                    {
+                        ConsentEpoch = new object();
+                        _current = null;
+                    }
+                    if (visits != (settings.ObservationOptIn && settings.UseCentralRelay))
+                    {
+                        _visitConsent = new object();
+                        _current = null;
+                    }
+                }
             }
         }
 
-        internal Permit Snapshot()
+        internal Permit Snapshot(Func<bool> validate = null)
         {
-            lock (_gate) return _current ?? (_current = new Permit(this));
+            lock (_gate)
+            {
+                var permit = _current ?? (_current = new Permit(this));
+                return validate == null ? permit : new Permit(this, permit, validate);
+            }
         }
 
         internal sealed class Permit
         {
             private readonly WearLaunchGate _owner;
-            internal Permit(WearLaunchGate owner) { _owner = owner; }
+            private readonly Permit _stamp;
+            private readonly Func<bool> _validate;
+            internal Permit(WearLaunchGate owner, Permit stamp = null, Func<bool> validate = null)
+            { _owner = owner; _stamp = stamp ?? this; _validate = validate; }
 
             // Null means discard the entire plan, including its ACK set.
             internal T TryStart<T>(Func<T> launch) where T : class
             {
-                lock (_owner._gate) return _owner._current == this ? launch() : null;
+                lock (_owner._gate) return _owner._current == _stamp && (_validate == null || _validate()) ? launch() : null;
             }
         }
     }
@@ -64,21 +89,33 @@ namespace ThreeSM.EnduranceConnector
         private string _signature;
         private long _publishedAtMs;
         private bool _published;
+        private bool _inPit;
 
         /// <summary>Laatst uitgezonden signatuur (null = er is nog niets uitgezonden).</summary>
         public string LastSignature { get { return _signature; } }
 
+        // Preserve the original public API for callers with a known pit status.
+        public bool ShouldPublish(string signature, long nowMs, int intervalMilliseconds, bool force = false)
+        {
+            return ShouldPublish(signature, nowMs, intervalMilliseconds, (bool?)force);
+        }
+
         /// <summary>
         /// True als dit blok verzonden moet worden: eerste keer, inhoud gewijzigd, het
-        /// interval is verstreken, of <paramref name="force"/> staat aan (pitstraat).
+        /// interval is verstreken, in de pitstraat en bij de eerste bevestigde uitrit.
+        /// Een onbekende pitstatus (null) laat de laatst bekende stand intact.
         /// False = het blok is identiek en nog te jong.
         /// Een lege signatuur (geen meting) wordt nooit verzonden.
         /// </summary>
-        public bool ShouldPublish(string signature, long nowMs, int intervalMilliseconds, bool force = false)
+        public bool ShouldPublish(string signature, long nowMs, int intervalMilliseconds, bool? onPitRoad)
         {
             if (string.IsNullOrEmpty(signature)) return false;
             var interval = intervalMilliseconds > 0 ? intervalMilliseconds : DefaultIntervalMilliseconds;
-            if (force || !_published || !string.Equals(signature, _signature, StringComparison.Ordinal))
+            // The first road frame closes the visit even when the sim still
+            // carries the last pit reading. Do not retimestamp that reading.
+            var leavingPit = _inPit && onPitRoad == false;
+            if (onPitRoad.HasValue) _inPit = onPitRoad.Value;
+            if (onPitRoad == true || leavingPit || !_published || !string.Equals(signature, _signature, StringComparison.Ordinal))
             {
                 _signature = signature;
                 _publishedAtMs = nowMs;
@@ -96,6 +133,7 @@ namespace ThreeSM.EnduranceConnector
             _signature = null;
             _publishedAtMs = 0;
             _published = false;
+            _inPit = false;
         }
     }
 
@@ -120,6 +158,13 @@ namespace ThreeSM.EnduranceConnector
             Text(sb, tyres.Trigger);
             IntValue(sb, tyres.CompoundId);
             Zones(sb, tyres.WearPercent);
+            var evidence = tyres.WearEvidenceV1;
+            if (evidence != null)
+            {
+                Text(sb, evidence.Epoch);
+                foreach (var time in evidence.ZoneMs) sb.Append(time).Append('|');
+                foreach (var time in evidence.CounterMs) sb.Append(time).Append('|');
+            }
             Zones(sb, tyres.CarcassTempC);
             Sets(sb, tyres.Sets);
             Environment(sb, tyres.Environment);

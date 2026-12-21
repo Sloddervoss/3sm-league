@@ -14,8 +14,7 @@ namespace ThreeSM.EnduranceConnector
     ///
     /// Daarom: <see cref="Kind"/> zegt WAT we zagen, <see cref="Evidence"/> zegt
     /// WAARMEE, <see cref="Confidence"/> hoe zeker, en <see cref="Confirmed"/> is
-    /// alleen true als de sim een expliciet refreshsignaal gaf (een opgehoogde
-    /// <c>TireSetsUsed</c>-teller samen met een wear-sprong omhoog).
+    /// gereserveerd voor onafhankelijk bewijs. Een totaalteller identificeert geen wiel.
     /// </summary>
     public sealed class TyreAnchor
     {
@@ -143,36 +142,20 @@ namespace ThreeSM.EnduranceConnector
             }
 
             var changed = ChangedCorners(_baselineWear, wear);
-            var anyIncrease = AnyCornerIncreased(_baselineWear, wear, out var increased);
-            var setsIncremented = sample.TyreSetsUsed.HasValue && _baselineSetsUsed.HasValue
-                && sample.TyreSetsUsed.Value > _baselineSetsUsed.Value;
-            // Consume counter changes even when wear did not change on this tick.
+            // This legacy event has no independent service evidence. Even a simultaneous
+            // step cannot place the observed profile on the outgoing car. Independent
+            // per-wheel clocks travel on tyres, not as a retroactive event revision.
+            var setsIncremented = _baselineSetsUsed > 0 && sample.TyreSetsUsed < 255
+                && sample.TyreSetsUsed == _baselineSetsUsed + 1;
             _baselineSetsUsed = sample.TyreSetsUsed;
 
             if (changed > 0)
             {
-                // Alleen een wear-sprong omhoog kan een nieuwe set zijn. Een daling is
-                // een bijgewerkte wearwaarde en zegt niets over een bandenwissel.
-                if (setsIncremented && anyIncrease)
-                {
-                    for (var corner = 0; corner < 4; corner++)
-                        if (increased[corner]) _generation.Increment(corner);
-                    Emit(sample, pitVisitId, KindWearRefreshConfirmed, _baselineWear, wear,
-                        _baselineAtUtc, sample.ObservedAtUtc, _baselineTick, sample.SdkTick,
-                        SourceTyreSets, new[] { "tire_sets_used", "wear_percent", "tire_sets" },
-                        0.95, true, changed,
-                        "wear sprong omhoog en TireSetsUsed nam toe");
-                }
-                else
-                {
-                    Emit(sample, pitVisitId, KindWearValueChanged, _baselineWear, wear,
-                        _baselineAtUtc, sample.ObservedAtUtc, _baselineTick, sample.SdkTick,
-                        SourceWearChannels, new[] { "wear_percent", "sdk_tick" },
-                        0.4, false, changed,
-                        setsIncremented
-                            ? "wear veranderde, maar niet omhoog: geen nieuwe set bewezen"
-                            : "wear veranderde zonder refreshsignaal van de sim");
-                }
+                Emit(sample, pitVisitId, KindWearValueChanged, _baselineWear, wear,
+                    _baselineAtUtc, sample.ObservedAtUtc, _baselineTick, sample.SdkTick,
+                    setsIncremented ? SourceTyreSets : SourceWearChannels,
+                    setsIncremented ? new[] { "tire_sets_used", "wear_percent" } : new[] { "wear_percent" },
+                    0.4, false, changed, "wear veranderd; geen montage bewezen");
                 _baselineWear = wear;
                 _baselineAtUtc = sample.ObservedAtUtc;
                 _baselineTick = sample.SdkTick;
@@ -189,15 +172,11 @@ namespace ThreeSM.EnduranceConnector
                     SourcePitService, new[] { "pit_service_flags", "wear_percent", "tire_sets" },
                     0.25, false, 0,
                     "wear ongewijzigd na pitservice: geen bewijs dat opnieuw gemeten is");
-                _baselineAtUtc = sample.ObservedAtUtc;
-                _baselineTick = sample.SdkTick;
             }
-            // Restore eligibility when all zones return at the same minimum.
+            // Rebase availability without refreshing the original observation time.
             if (_baselineWear.IncompleteCorners != wear.IncompleteCorners)
             {
                 _baselineWear = wear;
-                _baselineAtUtc = sample.ObservedAtUtc;
-                _baselineTick = sample.SdkTick;
             }
         }
 
@@ -259,24 +238,11 @@ namespace ThreeSM.EnduranceConnector
         {
             var changed = 0;
             for (var corner = 0; corner < 4; corner++)
-                if (Math.Abs(after.Corner(corner) - before.Corner(corner)) > WearChangeThresholdPercent) changed++;
+                if (((before.IncompleteCorners | after.IncompleteCorners) & (1 << corner)) == 0
+                    && Math.Abs(after.Corner(corner) - before.Corner(corner)) > WearChangeThresholdPercent + 1e-10) changed++;
             return changed;
         }
 
-        private static bool AnyCornerIncreased(WearReading before, WearReading after, out bool[] increased)
-        {
-            increased = new bool[4];
-            var any = false;
-            for (var corner = 0; corner < 4; corner++)
-            {
-                if (((before.IncompleteCorners | after.IncompleteCorners) & (1 << corner)) == 0
-                    && after.Corner(corner) - before.Corner(corner) > WearChangeThresholdPercent)
-                {
-                    increased[corner] = true;
-                    any = true;
-                }
-            }
-            return any;
-        }
+
     }
 }

@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace ThreeSM.EnduranceConnector
 {
@@ -22,8 +23,40 @@ namespace ThreeSM.EnduranceConnector
     {
         public const string TelemetryPropertyPrefix = "DataCorePlugin.GameRawData.Telemetry.";
         private const BindingFlags MemberFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.FlattenHierarchy;
-        private static readonly Dictionary<string, PropertyInfo> MemberCache = new Dictionary<string, PropertyInfo>(64);
+        // Cache metadata, never a value or an intermediate object from a callback.
+        // Runtime Type identity also distinguishes equal full names from different assemblies.
+        private static readonly Dictionary<Type, Dictionary<string, PropertyInfo>> MemberCache =
+            new Dictionary<Type, Dictionary<string, PropertyInfo>>();
+        private static readonly ConditionalWeakTable<string, string> PropertyPaths = new ConditionalWeakTable<string, string>();
+        private static readonly ConditionalWeakTable<string, string>.CreateValueCallback BuildPath =
+            channel => TelemetryPropertyPrefix + channel;
         private static readonly object MemberCacheGate = new object();
+
+        // Every scalar traverses the same few roots. Cache one metadata lookup
+        // per hop on this thread, not the result: getters may change mid-tick.
+        private struct RootMember
+        {
+            private Type _type;
+            private PropertyInfo _property;
+
+            internal object Read(object target, string name)
+            {
+                if (target == null) return null;
+                if (target is IDictionary) return GetMember(target, name);
+                var type = target.GetType();
+                if (type != _type)
+                {
+                    _property = type.GetProperty(name, MemberFlags);
+                    _type = type;
+                }
+                return ReadProperty(target, _property);
+            }
+        }
+
+        [ThreadStatic] private static RootMember _raw, _telemetry, _session, _driver;
+
+        private object RawData() { return _raw.Read(_newData, "RawData"); }
+        private object SessionData() { return _session.Read(RawData(), "SessionData"); }
 
         private readonly object _newData;
         private readonly Func<string, object> _getProperty;
@@ -450,6 +483,36 @@ namespace ThreeSM.EnduranceConnector
             return n == 0 ? (bool?)false : n == 1 ? (bool?)true : null;
         }
 
+        // A second source may veto a reading but must not supply a missing SDK green bit.
+        internal bool TryLineFlags(out uint flags)
+        {
+            flags = 0;
+            var value = ReadValue("SessionFlags");
+            if (value == null) return true;
+            if (value is Enum) value = Convert.ChangeType(value, Enum.GetUnderlyingType(value.GetType()), CultureInfo.InvariantCulture);
+            if (value is int) { flags = unchecked((uint)(int)value); return true; }
+            var n = CaptureNumber(value);
+            if (!n.HasValue || n > uint.MaxValue || n != Math.Truncate(n.Value)) return false;
+            flags = (uint)n.Value;
+            return true;
+        }
+
+        internal bool LineMatchesIfPresent(string name, double expected)
+        {
+            var value = ReadValue(name);
+            return value == null || CaptureNumber(value) == expected;
+        }
+
+        // Only cache the parse of this exact immutable string, never a previous
+        // player's answer. Weak keys do not retain session text after replacement.
+        private sealed class ElectricScalar
+        {
+            internal string Index;
+            internal bool? Electric;
+        }
+        private static readonly ConditionalWeakTable<string, ElectricScalar> ElectricBySource =
+            new ConditionalWeakTable<string, ElectricScalar>();
+
         // Some SimHub SDK builds omit DriverCarIsElectric from typed DriverInfo.
         // Read only the sibling scalar from this same SessionData.Raw field.
         // Never guess from fuel, a car name, a nested driver row or a prior poll.
@@ -467,7 +530,14 @@ namespace ThreeSM.EnduranceConnector
             var field = data.GetType().GetField("Raw", BindingFlags.Instance | BindingFlags.Public);
             var text = field?.GetValue(data) as string;
             if (string.IsNullOrEmpty(text) || text.Length > 2097152) return null;
-            bool found = false, inside = false, matched = false;
+            var parsed = ElectricBySource.GetValue(text, ParseElectric);
+            return parsed != null && parsed.Index == player.ToString(CultureInfo.InvariantCulture) ? parsed.Electric : null;
+        }
+
+        private static ElectricScalar ParseElectric(string text)
+        {
+            bool found = false, inside = false;
+            string index = null;
             bool? electric = null;
             using (var reader = new System.IO.StringReader(text))
             {
@@ -488,8 +558,8 @@ namespace ThreeSM.EnduranceConnector
                     const string ev = " DriverCarIsElectric:";
                     if (row.StartsWith(idx, StringComparison.Ordinal))
                     {
-                        if (matched || row.Substring(idx.Length).Trim() != player.ToString(CultureInfo.InvariantCulture)) return null;
-                        matched = true;
+                        if (index != null) return null;
+                        index = row.Substring(idx.Length).Trim();
                     }
                     if (row.StartsWith(ev, StringComparison.Ordinal))
                     {
@@ -499,7 +569,7 @@ namespace ThreeSM.EnduranceConnector
                     }
                 }
             }
-            return matched ? electric : null;
+            return new ElectricScalar { Index = index, Electric = electric };
         }
 
         internal double? PlayerClassFuelFraction(int player)
@@ -527,7 +597,7 @@ namespace ThreeSM.EnduranceConnector
         // nested shape as a compatibility fallback, never as the preferred source.
         private object DriverRoot()
         {
-            return GetMember(GetMember(GetMember(_newData, "RawData"), "SessionData"), "DriverInfo")
+            return _driver.Read(SessionData(), "DriverInfo")
                 ?? GetMember(SessionRoot(), "DriverInfo");
         }
 
@@ -541,15 +611,13 @@ namespace ThreeSM.EnduranceConnector
             if (_getProperty != null)
             {
                 object value;
-                try { value = _getProperty(TelemetryPropertyPrefix + channel); }
+                try { value = _getProperty(PropertyPaths.GetValue(channel, BuildPath)); }
                 catch { value = null; }
                 if (value != null) return value;
             }
             // Route B: reflectie op het vaste pad.
             if (_newData == null) return null;
-            var rawData = GetMember(_newData, "RawData");
-            if (rawData == null) return null;
-            var telemetry = GetMember(rawData, "Telemetry");
+            var telemetry = _telemetry.Read(RawData(), "Telemetry");
             if (telemetry == null) return null;
             return GetMember(telemetry, channel);
         }
@@ -560,16 +628,23 @@ namespace ThreeSM.EnduranceConnector
             var dictionary = target as IDictionary;
             if (dictionary != null) return dictionary.Contains(member) ? dictionary[member] : null;
             var type = target.GetType();
-            var key = type.FullName + "|" + member;
             PropertyInfo property;
             lock (MemberCacheGate)
             {
-                if (!MemberCache.TryGetValue(key, out property))
+                Dictionary<string, PropertyInfo> members;
+                if (!MemberCache.TryGetValue(type, out members))
+                    MemberCache[type] = members = new Dictionary<string, PropertyInfo>(StringComparer.Ordinal);
+                if (!members.TryGetValue(member, out property))
                 {
                     property = type.GetProperty(member, MemberFlags);
-                    MemberCache[key] = property; // null ook cachen: ontbrekend blijft ontbrekend
+                    members[member] = property; // null ook cachen: ontbrekend blijft ontbrekend
                 }
             }
+            return ReadProperty(target, property);
+        }
+
+        private static object ReadProperty(object target, PropertyInfo property)
+        {
             if (property == null || !property.CanRead) return null;
             try { return property.GetValue(target, null); }
             catch { return null; }

@@ -1,3 +1,4 @@
+import { checkDeviceHealth } from "./deviceHealthTransitions";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -151,10 +152,17 @@ const details: Record<string, ReturnType<typeof detailFor>> = {
   "device-2": detailFor("device-2", "BEEST"),
 };
 
+let minimum: string | null = null;
+let upgraded = false;
 let slowLap=false;
 const calls = vi.fn();
 const rpc = vi.fn(async (fn: string, args: Record<string, unknown> = {}) => {
   calls(fn, args);
+  if (fn === "get_simhub_update_fleet") return { data: fleet.map(row => ({
+    device_id: row.device_id, installed: upgraded && row.device_id === "device-1" ? minimum : row.connector_version,
+    minimum: row.device_id === "device-1" ? minimum : null, recommended: null,
+    required: !!minimum && !upgraded && row.device_id === "device-1", available: false,
+  })), error: null };
   if (fn === "get_simhub_fleet") return { data: fleet, error: null };
   if (fn === "get_simhub_device_details") {
     const id = String(args.p_device_id ?? "");
@@ -226,6 +234,8 @@ const originalMatchMedia = window.matchMedia;
 
 beforeEach(() => {
   localStorage.clear();
+  minimum = null;
+  upgraded = false;
   calls.mockClear();
   window.matchMedia = originalMatchMedia;
 });
@@ -263,6 +273,11 @@ describe("pitwall-test premium — alleen op de testroute, klassiek blijft klass
     }
   });
 
+  it.each(["", "?pitwallView=classic"])("requires a new frame after health loss and expires fuel before lap times %s", async suffix => {
+    const { view, client } = await renderPage(`/admin/pitwall-test${suffix}`);
+    await checkDeviceHealth(view.container, client, ["pitwall-test", "device", "device-1", "user-1"]);
+  });
+
   it("gebruikt bij uitval het vrijgekomen stopvak voor de melding, zonder oud advies", async () => {
     vi.stubGlobal("ResizeObserver", class {
       constructor(private callback: ResizeObserverCallback) {}
@@ -280,21 +295,73 @@ describe("pitwall-test premium — alleen op de testroute, klassiek blijft klass
     const root = premiumShell(view)!;
     const key = ["pitwall-test", "device", "device-1", "user-1"];
     const detail = details["device-1"];
-    const frame = (iso: string) => client.setQueryData(key, {
-      ...detail, telemetry: { ...detail.telemetry, received_at: iso, captured_at: iso, v3_normalized: { ...v3, capturedAt: iso } },
+    const frame = (iso: string, fuelLitres: number) => client.setQueryData(key, {
+      ...detail, telemetry: { ...detail.telemetry, received_at: iso, captured_at: iso,
+        v3_normalized: { ...v3, capturedAt: iso, fuel: { fuelLitres, fuelPerLapLitres: 3, fuelCapacityLitres: 100 } } },
     });
-    frame(new Date(Date.now() - 20_000).toISOString());
+    const call = () => root.querySelector('[data-pitwall-decision-band]');
+    frame(new Date().toISOString(), 50);
+    await waitFor(() => expect(call()).toHaveTextContent(/PIT OVER \d+ RONDES/));
+    expect(call()).toBeVisible();
+    const kpi = root.querySelector<HTMLElement>('.ptp-kpi')!;
+    expect(kpi).toHaveTextContent('1:42.400');
+    expect(kpi.nextElementSibling).toBe(call());
+    const summary = call()!.querySelector('summary')!;
+    expect(summary).toHaveTextContent('Details');
+    expect(summary.parentElement).not.toHaveAttribute('open');
+    fireEvent.click(summary);
+    expect(summary.parentElement).toHaveAttribute('open');
+    expect(call()!.querySelector('.pitwall-call-context')).toBeVisible();
+    frame(new Date(Date.now() - 20_000).toISOString(), 50);
     await waitFor(() => expect(root.querySelector('[data-pitwall-connection="stale"]')).not.toBeNull());
     expect(root.querySelector('.ptp-pit-benchmark [role="status"]')).toHaveTextContent(/meting|telemetrie/);
-    expect(root.querySelector('[data-pitwall-call="NO_ADVICE"]')).not.toBeNull();
-    expect(root.querySelector('.ptp-kpi')).not.toHaveTextContent('1:42.400');
-    const band = root.querySelector<HTMLElement>('[data-pitwall-decision-band]')!;
-    expect(band.style.getPropertyValue("--ptp-live-height")).toBe("123px");
+    expect(call()).toBeNull();
+    expect(summary).not.toBeInTheDocument();
+    expect(kpi.nextElementSibling).toBe(root.querySelector('.ptp-pit-benchmark'));
+    expect(root).not.toHaveTextContent(/PIT OVER|GEEN ADVIES|Bijtanken/);
+    expect(root.querySelector('.ptp-kpi')).toBe(kpi);
+    expect(kpi).not.toHaveTextContent('1:42.400');
+    expect(kpi.style.getPropertyValue("--ptp-live-height")).toBe("123px");
     fireEvent.resize(window);
-    expect(band.style.getPropertyValue("--ptp-live-height")).toBe("");
-    frame(new Date().toISOString());
-    await waitFor(() => expect(root.querySelector('.ptp-kpi')).toHaveTextContent('1:42.400'));
+    expect(kpi.style.getPropertyValue("--ptp-live-height")).toBe("");
+    frame(new Date().toISOString(), 3);
+    await waitFor(() => expect(call()).toHaveTextContent('PIT DEZE RONDE'));
+    expect(call()).toBeVisible();
+    expect(call()!.querySelector('details')).not.toHaveAttribute('open');
+    expect(root.querySelector('.ptp-kpi')).toBe(kpi);
+    expect(kpi).toHaveTextContent('1:42.400');
+    expect(kpi.nextElementSibling).toBe(call());
     expect(root.querySelector('.ptp-pit-benchmark [role="status"]')).toBeNull();
+  });
+
+  it.each(["", "?pitwallView=classic"])("blocks fresh telemetry until the connector meets the minimum %s", async suffix => {
+    minimum = "0.7.6.2";
+    const { view, client } = await renderPage(`/admin/pitwall-test${suffix}`);
+    await waitFor(() => expect(view.container.textContent).toContain("Update verplicht · telemetrie geblokkeerd"));
+    expect(view.container.querySelector('[data-pitwall-slot="standings"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("LIVE TELEMETRIE");
+    expect(view.container.querySelector('[data-pitwall-decision-band]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /BEEST/ }));
+    await waitFor(() => expect(view.container.querySelector('[data-pitwall-slot="standings"]')).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: /DESKTOP-GR4NN00/ }));
+    await waitFor(() => expect(view.container.querySelector('[data-pitwall-slot="standings"]')).toBeNull());
+    const detail = details["device-1"];
+    const next = { ...detail, health: { ...detail.health, connector_version: minimum } };
+    await act(async () => {
+      client.setQueryData(["pitwall-test", "device", "device-1", "user-1"], next);
+      upgraded = true;
+      await client.invalidateQueries({ queryKey: ["simhub", "updates"] });
+    });
+    await waitFor(() => expect(view.container.querySelector('[data-pitwall-slot="standings"]')).not.toBeNull());
+    expect(view.container.textContent).not.toContain("Update verplicht");
+    await act(async () => {
+      client.setQueryData(["pitwall-test", "device", "device-1", "user-1"], {
+        ...next, health: { ...next.health, client_last_ingest_http_status: 403 },
+      });
+    });
+    expect(await screen.findByText("Telemetrie geweigerd")).toBeVisible();
+    expect(view.container.textContent).not.toContain("Update verplicht");
+    expect(view.container.querySelector('[data-pitwall-slot="standings"]')).toBeNull();
   });
 
   it("opent standaard de nieuwe weergave met dock, timing, vier panelen, pitstops en bandenmodel", async () => {

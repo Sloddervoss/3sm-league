@@ -1,0 +1,47 @@
+{
+  "visitUid": "18a9a9ee-1b7c-4c7f-8d21-e97800cb72c1",
+  "revision": 1,
+  "kind": "gate",
+  "connectorVersion": "0.7.6.11",
+  "policyVersion": 1,
+  "policyUpdatedAt": "2026-10-30T00:00:00.123456Z",
+  "transportSessionId": "simhub-0123456789abcdef0123456789abcdef",
+  "observedSessionId": "sim-sub12345-s2",
+  "segmentId": "seg-0123456789ab",
+  "entryAt": "2026-10-31T09:14:10.000000Z",
+  "exitAt": "2026-10-31T09:15:00.000000Z",
+  "facts": {
+    "gateVersion": "trace-grid-1",
+    "direction": "forward",
+    "quality": "provisional",
+    "aPct": 0.89,
+    "bPct": 0.08,
+    "a": {
+      "lo": {
+        "capturedAt": "2026-10-31T09:14:07.900000Z",
+        "sessionTimeSeconds": 588.9,
+        "lapDistancePct": 0.889
+      },
+      "hi": {
+        "capturedAt": "2026-10-31T09:14:08.100000Z",
+        "sessionTimeSeconds": 589.1,
+        "lapDistancePct": 0.891
+      }
+    },
+    "b": {
+      "lo": {
+        "capturedAt": "2026-10-31T09:15:01.900000Z",
+        "sessionTimeSeconds": 642.9,
+        "lapDistancePct": 0.079
+      },
+      "hi": {
+        "capturedAt": "2026-10-31T09:15:02.100000Z",
+        "sessionTimeSeconds": 643.1,
+        "lapDistancePct": 0.081
+      }
+    },
+    "pitSegmentSeconds": 54,
+    "normalSegmentSeconds": 20,
+    "referenceCount": 3
+  }
+}

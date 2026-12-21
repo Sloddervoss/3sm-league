@@ -42,6 +42,15 @@ namespace ThreeSM.EnduranceConnector
                 sidebarStack.Children.Add(UiKit.NavItem(navDefs[i].Item1, navDefs[i].Item2, i == 0, () => SelectPane(index)));
             }
 
+            var warning = new TextBlock {
+                Text = "Update verplicht · telemetrie gepauzeerd. Je koppeling blijft behouden. Open na je rit Updates en controleer op een nieuwe versie.",
+                TextWrapping = TextWrapping.Wrap, Foreground = UiKit.Warn, Margin = new Thickness(18, 14, 16, 8)
+            };
+            warning.SetBinding(VisibilityProperty, new System.Windows.Data.Binding("UpdateRequired") {
+                Source = _plugin, Converter = new BooleanToVisibilityConverter()
+            });
+            sidebarStack.Children.Add(warning);
+
             var sidebar = new Border { Width = 216, Background = UiKit.Surface, BorderBrush = UiKit.Border, BorderThickness = new Thickness(0, 0, 1, 0) };
             sidebar.Child = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = sidebarStack };
 

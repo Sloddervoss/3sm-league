@@ -8,7 +8,7 @@ import { BASE, CHROME, ROUTES, eventRow, session, startVite, rpcFixture, handleR
 const band = '[data-pitwall-decision-band]';
 const panel = '[data-pitwall-slot="fuel"]';
 const circuit = ROUTES.endurance;
-const call = { wait: 'NO_ADVICE', later: 'PIT_IN_LAPS', stay: 'STAY_OUT' };
+const call = { wait: null, later: 'PIT_IN_LAPS', stay: 'STAY_OUT' };
 
 function sample(mode, lap, phase) {
   const now = new Date().toISOString();
@@ -40,6 +40,7 @@ function sample(mode, lap, phase) {
     estimate: { weakest: 'fl', per_corner: { fl: { value: 42, rate_per_lap: -1, laps_to_threshold: 2 } } } };
   v.tyres.sets.used = third ? 2 : 1;
   v.vehicle.speedKph = service ? 0 : stop ? 60 : 195;
+  v.pitService = service ? {requiredRepairSeconds:42, optionalRepairSeconds:0} : null;
   for(const name of ['frontLeft','frontRight','rearLeft','rearRight']) v.vehicle[name].wearPercent = 100 - (third ? lap - 20 : lap);
   for(const car of v.opponents) {
     if(car.isPlayer) car.driverName = driver;
@@ -58,6 +59,7 @@ async function run(browser, mode) {
   const event = {...eventRow, planned_laps: mode === 'distance' ? 23 : null,
     planned_duration_minutes: mode === 'time' ? 33 : null};
   const ctx = await browser.newContext({viewport:{width:1440,height:900},locale:'nl-NL',serviceWorkers:'block'});
+  await ctx.routeWebSocket(/.*/, ws => new URL(ws.url()).host === new URL(BASE).host ? ws.connectToServer() : ws.close());
   const page = await ctx.newPage();
   const errors = [], queue = [];
   let polls = 0;
@@ -97,43 +99,47 @@ async function run(browser, mode) {
       const tank=body?.v3_normalized.fuel.fuelLitres.toFixed(1)+'L';
       await page.waitForFunction(({band,panel,expected,driver,tank,status})=>{
         const el=document.querySelector(band);
-        return el?.dataset.pitwallCall===expected && (status ? window.qaRoot.innerText.includes(status) :
-          el.innerText.includes(driver) && document.querySelector(panel)?.innerText.split(/\s+/).some(t=>t.startsWith(tank)));
+        return (expected === null ? !el : el?.dataset.pitwallCall===expected) && (status ? window.qaRoot.innerText.includes(status) :
+          window.qaRoot.innerText.includes(driver) && document.querySelector(panel)?.innerText.split(/\s+/).some(t=>t.startsWith(tank)));
       },{band,panel,expected,driver,tank,status},{timeout:2700});
       const d=await page.evaluate(({band,panel,root})=>{
         const el=document.querySelector(band);
-        return {same:document.querySelector(root)===window.qaRoot, text:el.innerText, fuel:document.querySelector(panel)?.innerText,
-          add:el.querySelector('[data-pitwall-stop-add]')?.dataset.pitwallStopAdd ?? null,
-          box:!!el.querySelector('[data-pitwall-in-box]'), updates:window.qaUpdates, heap:performance.memory?.usedJSHeapSize};
+        const repair=window.qaRoot.querySelector('[data-pitwall-in-box]');
+        return {same:document.querySelector(root)===window.qaRoot, text:el?.innerText ?? '', fuel:document.querySelector(panel)?.innerText,
+          add:el?.querySelector('[data-pitwall-stop-add]')?.dataset.pitwallStopAdd ?? null,
+          context:el?.querySelector('.pitwall-call-context')?.textContent ?? '',
+          box:repair?.innerText ?? null, updates:window.qaUpdates, heap:performance.memory?.usedJSHeapSize};
       },{band,panel,root:circuit.marker});
       assert(d.same); assert([null,'unknown'].includes(d.add));
       assert.doesNotMatch(d.text,/WISSELEN BIJ STOP|WISSEL VÓÓR STOP|BANDEN OK/i);
       if (['entry','full','partial'].includes(label)) {
-        assert.match(d.text,/In de pitstraat/i); assert.equal(d.box,true);
+        assert.match(d.fuel,/Tankstand tijdens de stop/i);
+        if (label !== 'entry') assert.match(d.box,/pitstraat[\s\S]*42 s/i);
         assert.doesNotMatch(d.text,/PIT OVER|PIT DEZE RONDE|BLIJF BUITEN/i);
       }
       if(label==='last') {
-        assert.match(d.text,/1 ronde te gaan/);
-        assert.match(d.text,/tank 1 ronde/);
+        assert.match(d.text,/BLIJF BUITEN/);
+        assert.match(d.fuel,/Tot finish excl. reserve\s+3\.0L/i);
+        assert.match(d.fuel,/Bereik met reserve\s+1(?:\.\d+)?\s+ronden/i);
         assert.doesNotMatch(d.text,/tank 0 rondes|0 rondes op deze set/);
       }
       if(label==='flag') {
-        assert.match(d.text,/Eigen finish nog niet bevestigd/i);
+        assert.match(d.fuel,/Eigen finish nog niet bevestigd/i);
         assert.doesNotMatch(d.text+' '+d.fuel,/race is voorbij|finish bereikt|BLIJF BUITEN/i);
       }
-      if(body?.tyre_estimate) assert.match(d.text,/experimenteel bereik/i);
+      if(body?.tyre_estimate) assert.doesNotMatch(d.text,/experimenteel bereik/i);
       if(label==='lapped') assert.match(d.fuel,/18\.0L/);
       if(body && expected===call.later) assert.match(d.text,new RegExp(`PIT OVER ${body.strategy.last_completed_laps < 10 ? 10-body.strategy.last_completed_laps : 20-body.strategy.last_completed_laps} RONDE`));
       if(label==='exit' && body.strategy.last_completed_laps===10) assert.match(d.text,/PIT OVER 10 RONDES/);
-      if(label==='exit' && body.strategy.last_completed_laps===20) assert.match(d.text,/2 rondes te gaan/);
+      if(label==='exit' && body.strategy.last_completed_laps===20) assert.match(d.fuel,/Tot finish excl. reserve\s+6\.0L/i);
       assert.doesNotMatch(d.text,/\+\s*72|NaN|Infinity/);
       if (status) { assert.doesNotMatch(d.text+' '+d.fuel,/Alpha QA|Beta QA|PIT OVER|BLIJF BUITEN|PIT DEZE RONDE|22\.5L/); }
       else {
-        assert.doesNotMatch(d.text,driver==='Alpha QA' ? /Beta QA/ : /Alpha QA/);
-        if(label==='finish') assert.match(d.text,/finishvlag/i);
-        if(label==='start') assert.match(d.text,/opbouw/i);
-        if(label==='entry') assert.equal(d.box,true);
-        if(label==='exit') assert.equal(d.box,false);
+        if (expected) assert.ok(d.context.includes(driver));
+        assert.doesNotMatch(d.text+d.context,driver==='Alpha QA' ? /Beta QA/ : /Alpha QA/);
+        if(label==='finish') assert.match(d.fuel,/finish bereikt/i);
+        if(label==='start') assert.match(d.fuel,/Alleen tankinhoud/i);
+        if(label==='entry' || label==='exit') assert.equal(d.box,null);
       }
       console.log(JSON.stringify({mode,label,lap:body?.strategy.last_completed_laps,expected,polls,...d}));
     };
@@ -147,8 +153,9 @@ async function run(browser, mode) {
     for (let lap=1;lap<=22;lap++) {
       if (lap===5) {
         const delayed=await pending();
-        await page.getByText(/Telemetrie vertraagd/).first().waitFor({timeout:5000});
-        await read('short-gap',call.wait,null,'Telemetrie vertraagd');
+        // The driver stays visible until receipt expiry, but advice expires first.
+        await page.locator(band).waitFor({state:'detached',timeout:5000});
+        await read('short-gap',call.wait,null,'Alpha QA');
         await page.getByText(/Geen actuele telemetrie — geen advies/).first().waitFor({timeout:11000});
         await read('long-gap',call.wait,null,'Geen actuele telemetrie — geen advies');
         await fulfillJson(delayed,previous); await page.waitForTimeout(200);
@@ -172,7 +179,7 @@ async function run(browser, mode) {
     assert.deepEqual(errors,[]);
     console.log(JSON.stringify({mode,ok:true,polls}));
   } catch(e) {
-    console.error(mode,polls,errors,await page.locator(band).first().innerText({timeout:2000}).catch(()=>''),
+    console.error(mode,polls,errors,(await page.locator(circuit.marker).first().innerText()).slice(0,600),
       await page.locator(panel).first().innerText({timeout:2000}).catch(()=>''));
     throw e;
   } finally { await ctx.close(); }
