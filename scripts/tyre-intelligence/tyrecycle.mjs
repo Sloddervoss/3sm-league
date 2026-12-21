@@ -56,11 +56,13 @@ export function cycleDiagnostics(scope,frames,byLap) {
     }
   }
 
-  function proofFor(v,w,exit) {
+  // Match the declaration to one fresh reading. A local transition error
+  // can disqualify that reading in close() without erasing the declaration.
+  function declarationFor(v,w,exit) {
     const previous = state[w];
     const p = proofs.get(`${v.entry}:${w}`);
     const f = v.refresh;
-    if (v.error || !f || !p || p.kind !== scope.kind || p.group !== scope.group || p.session !== scope.session ||
+    if (v.invalidRefresh || !f || !p || p.kind !== scope.kind || p.group !== scope.group || p.session !== scope.session ||
         p.epoch !== exit.evidence.epoch || p.exit !== exit.seq || !timestamp(p.from) || p.from !== previous.from || p.from >= v.entry ||
         p.complete !== true || p.source !== 'executed_service' || p.incoming !== f.seq || p.measuredAt !== f.at ||
         identityFields.some(field=>conflicts.has(identity(p,field))) ||
@@ -77,7 +79,7 @@ export function cycleDiagnostics(scope,frames,byLap) {
     rows.push(result);
     // Always advance the coverage boundary, even when this visit failed.
     state[w] = {from:exit.seq};
-    if (!p) {
+    if (v.error || !p) {
       result.reason = v.error ?? 'unproven_visit';
       return;
     }
@@ -135,6 +137,7 @@ export function cycleDiagnostics(scope,frames,byLap) {
     if (event.rise && (state[w].road || state[w].start?.zones)) v.error = 'wear_increase';
     if (event.time) {
       if (entry || !f.pit || v.refresh || !next.times.every(t=>t===event.time) || event.time!==f.measured) {
+        v.invalidRefresh = true;
         v.error = 'invalid_refresh';
       }
       v.refresh = {seq:f.seq,at:event.time,lap:f.lap,zones:[...next.values]};
@@ -144,7 +147,7 @@ export function cycleDiagnostics(scope,frames,byLap) {
       if (w!==3) return;
       // Check declarations together before applying any departure. A global
       // answer cannot identify a changed corner or invalidate partial service.
-      const declarations = pending.map((wheel,i)=>proofFor(wheel,i,f));
+      const declarations = pending.map((wheel,i)=>declarationFor(wheel,i,f));
       const conflictAt = f.answer==='tyres' && declarations.every(p=>p?.action==='retained')
         ? Math.max(...declarations.map(p=>p.knownAt)) : null;
       pending.forEach((wheel,i)=>close(wheel,i,f,ordinal,declarations[i],conflictAt));

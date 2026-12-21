@@ -215,6 +215,42 @@ test('a counter conflict on one wheel does not resolve four declarations of rete
   assert.deepEqual([b.outgoing,b.availableAt,c.interval],[null,555000,null]);
 });
 
+for (const answer of ['both','tyres']) for (const mode of ['twoSteps','rise']) {
+  test(`${answer}: ${mode} on one wheel cannot hide four retained declarations`,()=>{
+    const row=example(true);
+    row.frames[4].confirmation={answer,time:370000};
+    row.wheelVisits[7].knownAt=555000;
+    if (mode==='twoSteps') {
+      for (const f of row.frames.slice(4)) f.sets[3]+=f.seq<6 ? 1 : 2;
+    } else {
+      for (const f of row.frames.slice(5,8)) {
+        f.wear[3]=95;
+        f.zones[3]=[96,95,95.5];
+      }
+    }
+    evidence(row.frames);
+    const [,bad,next]=diagnose(row,3);
+    assert.equal(bad.reason,mode==='twoSteps' ? 'counter_conflict' : 'wear_increase');
+    assert.deepEqual([bad.incoming,bad.outgoing,next.interval],[null,null,null]);
+    for (const w of [0,1,2]) {
+      const [a,b,c]=diagnose(row,w);
+      assert.equal(a.outgoing,b.generation);
+      assert.equal(b.incoming.availableAt,370000);
+      if (w===0) assert.equal(b.estimate.rate,1.5);
+      else assert.deepEqual(b.interval,{laps:2,rate:1,availableAt:370000});
+      assert.deepEqual([b.outgoing,b.availableAt,c.interval,c.estimate],[null,555000,null,null]);
+    }
+  });
+}
+
+test('global tyres does not imply retention for an undeclared wheel',()=>{
+  const row=example();
+  row.frames[4].confirmation={answer:'tyres',time:370000};
+  row.wheelVisits.splice(7,1);
+  assert.equal(diagnose(row,3)[1].outgoing,null);
+  for (const w of [0,1,2]) assert.equal(diagnose(row,w)[2].interval.rate,1.5);
+});
+
 test('executed global tyres contradicts four retained departures, not their incoming readings',()=>{
   const row=example();
   row.frames[4].confirmation={answer:'both',time:510000};
