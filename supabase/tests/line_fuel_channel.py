@@ -74,11 +74,25 @@ def exercise():
     for v in (temp, variant('load'), variant('load', 'temperature'), variant('temperature', 'load')):
         trial(str(v['invalid_reasons']), v, True, v)
     for missing in ((), ('temperature',)):
-        trial('boundary', variant(*missing, sampleCount=10, maxGapSeconds=1, validDurationSeconds=88.2), True)
-        # The table CHECK already rejects complete rows with <10 samples or absent fuel.
-        for change in (dict(maxGapSeconds=1.001),
-                       dict(validDurationSeconds=88.199), dict(validDurationSeconds=91.001)):
-            trial(str(change), variant(*missing, **change), False)
+        label = 'partial' if missing else 'complete'
+        # 2250 total ticks; equality is legal, one extra fuel tick is not.
+        trial(label + ' equal count', variant(*missing), True)
+        trial(label + ' excess count', variant(*missing, sampleCount=2251), False)
+        boundary = dict(maxGapSeconds=1, validDurationSeconds=88.2)
+        trial(label + ' 98% and 1s gap', variant(*missing, sampleCount=2206, **boundary), True)
+        trial(label + ' nine intervals', variant(*missing, sampleCount=10, **boundary), False)
+        # 2222 x 40.4999 ms rounds UP to 89.991 s while the gap rounds DOWN.
+        trial(label + ' rounded sum', variant(*missing, sampleCount=2223, validDurationSeconds=89.991), True)
+        # 2221 x 40.4998 ms rounds to 89.950 s with a reported 40 ms maximum.
+        # Even allowing both roundings, 89.951 s would require reaching the excluded midpoint.
+        for duration, ok in ((89.950, True), (89.951, False)):
+            trial(f'{label} rounding {duration}', variant(*missing, sampleCount=2222,
+                  validDurationSeconds=duration), ok)
+        # Keep the lap-duration ceiling independent of the interval capacity test.
+        trial(label + ' duration ceiling', variant(*missing, maxGapSeconds=0.05, validDurationSeconds=91), True)
+        for change in (dict(maxGapSeconds=1.001), dict(validDurationSeconds=88.199),
+                       dict(maxGapSeconds=0.05, validDurationSeconds=91.001)):
+            trial(f'{label} {change}', variant(*missing, **change), False)
     trial('few', variant('temperature', sampleCount=9), False)
     trial('missing reason', dict(complete=False, coverage=temp['coverage']), False)
     trial('false claim', variant() | dict(complete=False, invalid_reasons=[TEMP]), False)

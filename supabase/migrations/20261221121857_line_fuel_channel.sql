@@ -14,13 +14,19 @@ CREATE OR REPLACE VIEW pitwall_learning.line_current AS
    -- Require the fuel channel itself, even when the producer claims completeness.
    -- JSON numeric comparisons avoid casting untrusted text; CHECK also bounds counts.
    AND jsonb_typeof(l.coverage#>'{fuel,sampleCount}')='number'
-   AND l.coverage#>'{fuel,sampleCount}' >= '10'::jsonb
+   AND l.coverage#>'{fuel,sampleCount}' BETWEEN '10'::jsonb AND o#>'{interval,samples}'
    AND jsonb_typeof(l.coverage#>'{fuel,maxGapSeconds}')='number'
    AND l.coverage#>'{fuel,maxGapSeconds}' BETWEEN '0'::jsonb AND '1'::jsonb
    AND jsonb_typeof(l.coverage#>'{fuel,validDurationSeconds}')='number'
    AND l.coverage#>'{fuel,validDurationSeconds}' BETWEEN
        to_jsonb(0.98*extract(epoch FROM l.ended_at-l.started_at))
        AND to_jsonb(extract(epoch FROM l.ended_at-l.started_at)+1)
+   -- LapAccumulator integrates only adjacent fuel pairs (at most N-1).
+   -- ToDto rounds both maximum gap and summed duration to ms, ties away
+   -- from zero: each gap < reported + 0.5 ms; sum >= duration - 0.5 ms.
+   AND (l.coverage#>'{fuel,validDurationSeconds}')::numeric - 0.0005
+       < ((l.coverage#>'{fuel,sampleCount}')::numeric - 1)
+         * ((l.coverage#>'{fuel,maxGapSeconds}')::numeric + 0.0005)
    -- Reasons must describe exactly the absent non-fuel channels, without duplicates.
    AND ((l.complete IS TRUE AND coalesce(cardinality(l.invalid_reasons),0)=0
          AND l.coverage ?& ARRAY['temperature','load'])
