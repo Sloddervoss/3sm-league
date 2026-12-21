@@ -21,7 +21,8 @@ opent de RPC's ook voor directe aanroep door bevoegde gebruikers.
   het eerste expliciete uitritframe, niet het tijdstip van een bandenwissel.
 - `sessionKey` is een **ondoorzichtige sleutel per bezoek** (64 hextekens),
   geen transport-ID. Bewaar hem niet als groepssleutel. De server herberekent
-  de sleutel uit alle bronrijen inclusief beide grenzen. `anchorSeq` is het
+  de sleutel uit alle bronrijen inclusief beide grenzen én de actuele generatie.
+  `anchorSeq` is het
   eerste pitframe, net als bij de bestaande globale bevestiging.
 - `report_personal_wheel_stop(p_device_id uuid,p_session_key text,p_anchor_seq
   bigint,p_expected_revision integer,p_wheels jsonb)` accepteert exact FL, FR,
@@ -47,6 +48,21 @@ liggen. Het vroegste frame of ontvangst in de reeks begrenst de 24 uur; wijzigen
 verlengt dat niet. De accountretentie is minimaal één dag. Beleidsintrekking,
 herkoppeling en runtime-stop wissen via de bestaande cutoff; intrekking van
 het apparaat, bronwijziging en verwijdering wissen eveneens transactioneel.
+Ook tijdelijk inactief maken en een UPDATE zonder waardewijziging wissen de
+notitie. Na heractivering gelden de bestaande toegangs- en tijdgrenzen; dit is
+geen nieuwe toestemmingsgrens. Een bezoek kan dus terugkomen, maar na het
+wissen van een notitie of intrekkingsmarkering **met een andere sleutel**.
+De oude save kan dan niet als eerste invoer worden geaccepteerd. Herlees het
+bezoek; de nieuwe generatie start leeg bij revisie nul.
+
+`wheel_private.generations` bewaart daarvoor per gewiste bronversie alleen
+de bronhash, een willekeurige generatie en de oorspronkelijke vervalgrens.
+Geen wielkeuze, gebruikers-ID of verwijzing die bij bronverwijdering meevalt.
+Herstel van exact dezelfde rijen (ook het anker) gebruikt die generatie.
+De retentiewerker ruimt per aanroep maximaal de batchlimiet aan verlopen
+generaties op, apart van de notities. Alleen de standaardgeneratie met lege
+sleutel blijft voor de levensduur van de installatie bestaan.
+
 Na verdringing uit de laatste vijf is geen individuele bewerking meer mogelijk;
 opt-out wist nog steeds alle notities. Verlopen rijen zijn direct onzichtbaar.
 `fuel_worker_retention(integer)` verwijdert ook bij inactiviteit begrensd per
@@ -67,4 +83,5 @@ Vooruit: `supabase/migrations/20261221150131_personal_wheel_reports.sql`.
 Terug: gelijknamig bestand onder `supabase/rollbacks/` vóór terugdraaien van
 `pit_facts_v1`. Dit verwijdert alle privénotities en revisies definitief,
 verwijdert de eigen triggers en herstelt de bestaande retentiefunctie.
-Herinstallatie begint leeg. Niet herhaald toepassen zonder rollback.
+Herinstallatie begint leeg met een nieuwe standaardgeneratie, zodat oude
+sleutels niet terugkeren. Niet herhaald toepassen zonder rollback.

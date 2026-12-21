@@ -73,7 +73,9 @@ async function check() {
   apply();
   for (const actor of ['anon','service_role','authenticated','pitwall_learning_worker']) {
     assert.equal(sql(`select has_schema_privilege('${actor}','wheel_private','usage') or
-      has_table_privilege('${actor}','wheel_private.reports','select,update,insert,delete')`),'f');
+      has_table_privilege('${actor}','wheel_private.reports','select,update,insert,delete') or
+      has_table_privilege('${actor}','wheel_private.generations','select,update,insert,delete') or
+      has_function_privilege('${actor}','wheel_private.rotate()','execute')`),'f');
     for (const sig of ['get_personal_wheel_stops(uuid)','report_personal_wheel_stop(uuid,text,bigint,integer,jsonb)'])
       assert.equal(sql(`select has_function_privilege('${actor}','public.${sig}','execute')`),actor==='authenticated'?'t':'f');
     if(actor!=='authenticated') sql(`set role ${actor}; do $$ begin
@@ -99,7 +101,7 @@ async function check() {
   const shadow = 'select to_jsonb(e) from pitwall_learning.tyre_shadow_exit e order by exit_id';
   const baseline = sql(shadow);
   assert.ok(baseline);
-  const [s,...rest] = read();
+  let [s,...rest] = read();
   assert.deepEqual(rest,[]);
   assert.deepEqual(s,{sessionKey:s.sessionKey,anchorSeq:1,lap:12,exitAt:s.exitAt,revision:0,wheels:null});
   assert.match(s.exitAt,/Z$/);
@@ -119,6 +121,60 @@ async function check() {
   assert.deepEqual(save(s,1,withdraw),ok(2)); assert.deepEqual(save(s,1,withdraw),ok(2));
   assert.deepEqual(read(),[{...s,revision:2}]); assert.deepEqual(save(s,1,wheels),no);
   console.log('PASS owner, closed visit, invalid payloads, retry, withdrawal');
+  assert.equal(sql(shadow),baseline);
+  // Exercise repeated invalidation on a separate visit.
+  ingest('cycle',flags);
+  let cycle = read()[0];
+  const stale = [];
+  const frame = `where session_key='cycle' and frame_sequence=2`;
+  const update = `update simhub_tyre_observations set lap=`;
+  const worker = 'set session authorization pitwall_learning_worker; select pitwall_learning.fuel_worker_retention(100)';
+  for (const [label,change] of [
+    ['no-op',()=>sql(`${update}lap ${frame}`)],
+    ['change/restore',()=>{
+      sql(`${update}13 where session_key='cycle'`);
+      assert.deepEqual(save(cycle,0,wheels),no);
+      const changed = read()[0];
+      assert.deepEqual(save(changed,0,wheels),ok(1));
+      assert.deepEqual(save(changed,1,withdraw),ok(2));
+      stale.push(changed);
+      sql(`${update}12 where session_key='cycle'`);
+    }],
+    ...[0,1,2,4].map(seq=>[`delete/restore ${seq}`,()=>sql(`
+      create temp table replay as select * from simhub_tyre_observations where session_key='cycle' and frame_sequence=${seq};
+      delete from simhub_tyre_observations where session_key='cycle' and frame_sequence=${seq};
+      insert into simhub_tyre_observations overriding system value select * from replay;`)]),
+    ['inactive/active',()=>{
+      sql(`update simhub_devices set device_status='inactive'`);
+      assert.deepEqual(read(),[]); assert.deepEqual(save(cycle,0,wheels),no);
+      assert.equal(count(),0); sql(worker);
+      sql(`update simhub_devices set device_status='active_unbound'`);
+    }],
+  ]) {
+    assert.deepEqual(save(cycle,0,wheels),ok(1));
+    assert.deepEqual(save(cycle,1,withdraw),ok(2));
+    const [source,expiry] = sql(`select source_key,expires_at from wheel_private.reports where stop_key='${cycle.sessionKey}' and wheels is null`).split('|');
+    assert.ok(expiry);
+    stale.push(cycle); change();
+    assert.equal(sql(`select expires_at from wheel_private.generations where source_key='${source}'`),expiry);
+    assert.deepEqual(save(cycle,0,wheels),no,label);
+    const fresh = read()[0];
+    assert.notEqual(fresh.sessionKey,cycle.sessionKey,label);
+    assert.deepEqual(fresh,{...cycle,sessionKey:fresh.sessionKey});
+    assert.equal(sql('select count(*) from wheel_private.reports where wheels is not null'),'0');
+    cycle = fresh;
+  }
+  for (const previous of stale) for (const rev of [0,1,2]) assert.deepEqual(save(previous,rev,wheels),no);
+  assert.deepEqual(save(cycle,0,wheels),ok(1));
+  sql(`delete from simhub_tyre_observations where session_key='cycle'`);
+  // Inactivity invalidated both reports. Race on the original visit's fresh generation.
+  assert.deepEqual(save(s,0,wheels),no);
+  const [reset] = read();
+  assert.notEqual(reset.sessionKey,s.sessionKey);
+  s = reset;
+  const beforeRace = sql(shadow);
+  assert.deepEqual(save(s,0,wheels),ok(1)); assert.deepEqual(save(s,1,withdraw),ok(2));
+  console.log('PASS no-op, change/restore, delete/reinsert incl anchor and bounds, inactive with retention');
   const a = spawn(bin('psql'),args,{env});
   a.stdin.write(guard+'\nbegin;'+role()+post(s,2,wheels)+'\n');
   assert.deepEqual(JSON.parse((await once(a.stdout,'data'))[0]),ok(3));
@@ -134,7 +190,7 @@ async function check() {
   assert.deepEqual(read(),[{...s,revision:3,wheels}]);
   console.log('PASS two overlapping revision writers');
   assert.equal(sql(legacy),old);
-  assert.equal(sql(shadow),baseline);
+  assert.equal(sql(shadow),beforeRace);
   assert.deepEqual(read(other),[]); assert.deepEqual(save(s,3,withdraw,other),no);
   assert.deepEqual(save(s,3,['retained','used','new','unknown']),ok(4));
   sql(`update simhub_tyre_observations set lap=13 where session_key='closed' and frame_sequence=2`);
@@ -146,6 +202,14 @@ async function check() {
   assert.deepEqual(read(),[]);
   sql('update pitwall_learning.account_policy set personal_fit_enabled=true');
   assert.deepEqual(read(),[]);
+  // Simulate expiry only after cutoff has permanently excluded these visits.
+  const generations = () => Number(sql(`select count(*) from wheel_private.generations where source_key<>''`));
+  const pending = generations();
+  assert.ok(pending>1);
+  sql(`update wheel_private.generations set expires_at=now()-interval '1 hour' where source_key<>'';
+    set session authorization pitwall_learning_worker; select pitwall_learning.fuel_worker_retention(1)`);
+  assert.equal(generations(),pending-1);
+  sql(worker); assert.equal(generations(),0);
   sql('select pg_sleep(0.55)');
   ingest('fresh',flags,'practice'); assert.deepEqual(save(read()[0],0,wheels),ok(1));
   sql('update pitwall_learning.account_policy set capture_enabled=false'); assert.equal(count(),0);
@@ -168,7 +232,8 @@ async function check() {
   sql(readFileSync('supabase/rollbacks/'+migration,'utf8'));
   assert.equal(sql(retention),before); assert.equal(sql(legacy),old);
   assert.equal(sql(`select to_regnamespace('wheel_private') is null and to_regprocedure('public.get_personal_wheel_stops(uuid)') is null`),'t');
-  apply(); assert.deepEqual(save(read()[0],0,wheels),ok(1));
+  apply(); assert.deepEqual(save(recent[0],0,wheels),no);
+  assert.deepEqual(save(read()[0],0,wheels),ok(1));
   sql('update pitwall_learning.runtime_settings set observation_enabled=false');
   assert.equal(count(),0); assert.deepEqual(read(),[]);
   sql('update pitwall_learning.runtime_settings set observation_enabled=true; select pg_sleep(0.55)');

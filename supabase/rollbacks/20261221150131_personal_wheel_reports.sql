@@ -16,6 +16,8 @@ DROP TRIGGER wheel_cutoff ON pitwall_learning.pit_fact_cutoff_v1;
 DROP FUNCTION public.report_personal_wheel_stop(uuid,text,bigint,integer,jsonb),public.get_personal_wheel_stops(uuid);
 DROP FUNCTION wheel_private.stops(uuid),wheel_private.prune(integer),wheel_private.invalidate(),wheel_private.withdraw();
 DROP TABLE wheel_private.reports;
+DROP FUNCTION wheel_private.rotate();
+DROP TABLE wheel_private.generations;
 DROP FUNCTION wheel_private.valid(jsonb),wheel_private.captured(jsonb);
 DROP SCHEMA wheel_private;
 NOTIFY pgrst,'reload schema';

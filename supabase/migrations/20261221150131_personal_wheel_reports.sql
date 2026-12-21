@@ -16,6 +16,7 @@ CREATE TABLE wheel_private.reports (
   device_id uuid NOT NULL REFERENCES public.simhub_devices(id) ON DELETE CASCADE,
   owner_id uuid NOT NULL REFERENCES pitwall_learning.account_policy(owner_user_id) ON DELETE CASCADE,
   stop_key text NOT NULL UNIQUE,
+  source_key text NOT NULL,
   exit_seq bigint NOT NULL,
   revision integer NOT NULL CHECK (revision>0),
   wheels jsonb CHECK (wheels IS NULL OR (wheel_private.valid(wheels)
@@ -28,6 +29,30 @@ REVOKE ALL ON wheel_private.reports FROM PUBLIC,anon,authenticated,service_role,
 CREATE INDEX ON wheel_private.reports(device_id);
 CREATE INDEX ON wheel_private.reports(owner_id);
 CREATE INDEX ON wheel_private.reports(expires_at);
+
+-- Empty key: installation generation (also fences rollback/reinstall). Each
+-- other row replaces it for one exact source snapshot, never beyond its TTL.
+-- No FK: the very same frames, including their IDs, may be reinserted.
+CREATE TABLE wheel_private.generations (
+  source_key text PRIMARY KEY,
+  generation uuid NOT NULL DEFAULT gen_random_uuid(),
+  expires_at timestamptz NOT NULL
+);
+ALTER TABLE wheel_private.generations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON wheel_private.generations FROM PUBLIC,anon,authenticated,service_role,pitwall_learning_worker;
+CREATE INDEX ON wheel_private.generations(expires_at);
+INSERT INTO wheel_private.generations(source_key,expires_at) VALUES ('','infinity');
+
+-- Cover all removal paths, including cascades and retention while inactive.
+CREATE FUNCTION wheel_private.rotate() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+  INSERT INTO wheel_private.generations(source_key,expires_at) VALUES (OLD.source_key,OLD.expires_at)
+    ON CONFLICT (source_key) DO UPDATE SET generation=excluded.generation,expires_at=excluded.expires_at;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER wheel_rotate AFTER DELETE ON wheel_private.reports
+ FOR EACH ROW WHEN (OLD.expires_at>clock_timestamp()) EXECUTE FUNCTION wheel_private.rotate();
 
 -- pit_facts already advances all three fences on withdrawal, restart or re-pair.
 CREATE FUNCTION wheel_private.withdraw() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
@@ -76,7 +101,7 @@ END $$;
 -- sessionKey binds this visit to the exact source snapshot, including row IDs.
 CREATE FUNCTION wheel_private.stops(dev uuid) RETURNS TABLE (
   anchor_id bigint, transport text, anchor_seq bigint, lap integer, exit_seq bigint,
-  exit_at timestamptz, expires_at timestamptz, stop_key text)
+  exit_at timestamptz, expires_at timestamptz, stop_key text, source_key text)
 LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp SET timezone='UTC' SET datestyle='ISO, YMD' AS $$
   WITH permission AS MATERIALIZED (
     SELECT g.*,clock_timestamp() at_time,
@@ -99,7 +124,8 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp SET timezone='UTC' SET da
     FROM frames f WHERE prev IS DISTINCT FROM on_pit_road OR prev_seq IS DISTINCT FROM frame_sequence-1
     WINDOW w AS (PARTITION BY session_key ORDER BY frame_sequence)
   )
-  SELECT e.id,e.session_key,e.frame_sequence,v.lap,e.next_seq,e.next_time,v.expiry,v.key
+  SELECT e.id,e.session_key,e.frame_sequence,v.lap,e.next_seq,e.next_time,v.expiry,
+    encode(sha256(convert_to(v.key||coalesce(gen.generation,installation.generation)::text,'UTF8')),'hex'),v.key
   FROM edges e CROSS JOIN permission g CROSS JOIN LATERAL (
     SELECT min(x.lap) FILTER (WHERE x.on_pit_road) lap,least(min(x.received_at),min(x.captured))+interval '24 hours' expiry,
       encode(sha256(convert_to(string_agg(x.row_hash,'' ORDER BY x.frame_sequence),'UTF8')),'hex') key
@@ -132,6 +158,8 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp SET timezone='UTC' SET da
         AND NOT EXISTS (SELECT FROM unnest(ARRAY['race','driver','car','track','layout','compound','capturedAt']) k
           WHERE nullif(btrim(x.proof->>k),'') IS NULL)) IS TRUE)
   ) v
+  JOIN wheel_private.generations installation ON installation.source_key=''
+  LEFT JOIN wheel_private.generations gen ON gen.source_key=v.key
   WHERE e.on_pit_road AND e.prev IS FALSE AND e.prev_seq=e.frame_sequence-1 AND e.next_pit IS FALSE
     AND e.next_seq-e.frame_sequence BETWEEN 2 AND 600
   ORDER BY e.next_time DESC,e.id DESC LIMIT 5
@@ -168,11 +196,12 @@ BEGIN
   -- Serialize even the first write. Lock in sequence order and recheck after waiting.
   PERFORM FROM public.simhub_tyre_observations WHERE device_id=p_device_id AND session_key=s.transport
     AND frame_sequence BETWEEN s.anchor_seq-1 AND s.exit_seq ORDER BY frame_sequence FOR NO KEY UPDATE;
+  -- A concurrent deletion can rotate the generation while we wait on the report.
+  SELECT * INTO r FROM wheel_private.reports WHERE anchor_id=s.anchor_id FOR UPDATE;
   IF NOT EXISTS (SELECT FROM wheel_private.stops(p_device_id) WHERE stop_key=p_session_key AND anchor_id=s.anchor_id)
     THEN RETURN denied; END IF;
   w:=nullif(p_wheels,'["unknown","unknown","unknown","unknown"]'::jsonb);
-  SELECT * INTO r FROM wheel_private.reports WHERE anchor_id=s.anchor_id FOR UPDATE;
-  IF FOUND THEN
+  IF r.anchor_id IS NOT NULL THEN
     IF r.owner_id<>uid OR r.stop_key<>s.stop_key OR r.expires_at<=clock_timestamp() THEN RETURN denied; END IF;
     IF r.wheels IS NOT DISTINCT FROM w AND p_expected_revision IN (r.revision,r.revision-1) THEN
       RETURN jsonb_build_object('ok',true,'revision',r.revision);
@@ -182,8 +211,8 @@ BEGIN
       WHERE anchor_id=s.anchor_id RETURNING revision INTO rev;
   ELSE
     IF p_expected_revision<>0 THEN RETURN denied; END IF;
-    INSERT INTO wheel_private.reports(anchor_id,device_id,owner_id,stop_key,exit_seq,revision,wheels,reported_at,expires_at)
-      VALUES(s.anchor_id,p_device_id,uid,s.stop_key,s.exit_seq,1,w,clock_timestamp(),s.expires_at) RETURNING revision INTO rev;
+    INSERT INTO wheel_private.reports(anchor_id,device_id,owner_id,stop_key,source_key,exit_seq,revision,wheels,reported_at,expires_at)
+      VALUES(s.anchor_id,p_device_id,uid,s.stop_key,s.source_key,s.exit_seq,1,w,clock_timestamp(),s.expires_at) RETURNING revision INTO rev;
   END IF;
   RETURN jsonb_build_object('ok',true,'revision',rev);
 EXCEPTION WHEN lock_not_available OR unique_violation THEN RETURN denied;
@@ -211,7 +240,10 @@ CREATE FUNCTION wheel_private.prune(n integer) RETURNS void LANGUAGE sql SET sea
   DELETE FROM wheel_private.reports WHERE anchor_id IN (
     SELECT r.anchor_id FROM wheel_private.reports r WHERE r.expires_at<=statement_timestamp()
       OR NOT EXISTS (SELECT FROM pitwall_learning.pit_visit_grants g WHERE g.owner_user_id=r.owner_id AND g.device_id=r.device_id)
-    ORDER BY r.expires_at LIMIT n FOR UPDATE SKIP LOCKED)
+    ORDER BY r.expires_at LIMIT n FOR UPDATE SKIP LOCKED);
+  DELETE FROM wheel_private.generations WHERE source_key IN (
+    SELECT g.source_key FROM wheel_private.generations g WHERE g.expires_at<=statement_timestamp()
+    ORDER BY g.expires_at LIMIT n FOR UPDATE SKIP LOCKED)
 $$;
 REVOKE ALL ON FUNCTION wheel_private.prune(integer) FROM PUBLIC,anon,authenticated,service_role,pitwall_learning_worker;
 DO $$
