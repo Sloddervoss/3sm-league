@@ -1,5 +1,5 @@
 import { checkDeviceHealth } from "./deviceHealthTransitions";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -263,6 +263,142 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.clearAllMocks();
+});
+
+describe("personal wheel reports", () => {
+  const id = "10000000-0000-4000-8000-000000000001";
+  const stop = { sessionKey: "earlier", anchorSeq: 32, lap: 12, exitAt: "2026-01-01T10:00:00+00:00", revision: 0, wheels: null };
+  const read = "get_personal_wheel_stops";
+  const write = "report_personal_wheel_stop";
+  const response = (data: unknown) => ({ data, error: null });
+  const toggle = /Banden na de rit/;
+  const click = (name: RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+  const open = async () => {
+    renderPage(<PersonalPitwallPage />);
+    fireEvent.click(await screen.findByRole("button", { name: toggle }));
+  };
+  beforeEach(() => {
+    vi.stubEnv("VITE_TYRE_WHEEL_REPORTS", "true");
+    h.devices = [device({ id, fresh: false, online: false, shareable: false, session_key: null })];
+    h.detail = null;
+    h.sandboxRpc.mockImplementation(async name => name === read ? response({ stops: [stop] }) : response(null));
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([undefined, "false", "TRUE"])("keeps preview off for %s", async flag => {
+    vi.stubEnv("VITE_TYRE_WHEEL_REPORTS", flag);
+    renderPage(<PersonalPitwallPage />);
+    await screen.findByText("Wachten op live telemetrie");
+    expect(screen.queryByText(toggle)).toBeNull();
+    expect(h.sandboxRpc).not.toHaveBeenCalledWith(read, expect.anything());
+  });
+
+  it("loads only on request offline, saves the chosen earlier visit and verifies withdrawal", async () => {
+    const wheels = ["used", "new", "retained", "unknown"];
+    const newer = { ...stop, sessionKey: "later", exitAt: "2026-01-01T11:00:00Z", lap: null };
+    let revision = 0;
+    h.sandboxRpc.mockImplementation(async name => {
+      if (name === write) return response({ ok: true, revision: ++revision });
+      return response({ stops: [newer, { ...stop, revision, wheels: revision === 1 ? wheels : null }] });
+    });
+    renderPage(<PersonalPitwallPage />);
+    const button = await screen.findByRole("button", { name: toggle });
+    const calls = () => h.sandboxRpc.mock.calls.filter(([name]) => name === read || name === write);
+    expect(calls()).toEqual([]);
+    fireEvent.click(button);
+    const visit = await screen.findByLabelText("Pitstop");
+    expect(screen.queryByLabelText("Linksvoor")).toBeNull();
+    fireEvent.change(visit, { target: { value: "1" } });
+    const values = () => ["Linksvoor", "Rechtsvoor", "Linksachter", "Rechtsachter"].map(label => (screen.getByLabelText(label) as HTMLSelectElement).value);
+    expect(values()).toEqual(Array(4).fill("unknown"));
+    expect(screen.getByRole("button", { name: "Opslaan" })).toBeDisabled();
+    click(/Vier behouden/);
+    expect(values()).toEqual(Array(4).fill("retained"));
+    click(/Vier nieuw/);
+    expect(values()).toEqual(Array(4).fill("new"));
+    for (const [label, value] of [["Linksvoor", "used"], ["Linksachter", "retained"], ["Rechtsachter", "unknown"]]) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    }
+    expect(calls()).toEqual([[read, { p_device_id: id }]]);
+    click(/^Opslaan$/);
+    await screen.findByText("Opgeslagen");
+    expect(values()).toEqual(wheels);
+    click(/^Wissen$/);
+    await screen.findByText("Gewist");
+    expect(values()).toEqual(Array(4).fill("unknown"));
+    const target = { p_device_id: id, p_session_key: "earlier", p_anchor_seq: 32 };
+    const get = [read, { p_device_id: id }];
+    expect(calls()).toEqual([get, [write, { ...target, p_expected_revision: 0, p_wheels: wheels }], get,
+      [write, { ...target, p_expected_revision: 1, p_wheels: Array(4).fill("unknown") }], get]);
+    click(toggle);
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("Pitstop")).toBeNull();
+  });
+
+  it.each(["denied", "revision", "identity", "values", "network"])("fails closed on %s", async mode => {
+    let sent = false;
+    h.sandboxRpc.mockImplementation(async name => {
+      if (name === write) {
+        sent = true;
+        return response({ ok: mode !== "denied", revision: 1 });
+      }
+      if (!sent) return response({ stops: [stop] });
+      if (mode === "network") throw Error("private");
+      return response({ stops: [{ ...stop, revision: mode === "revision" ? 2 : 1,
+        sessionKey: mode === "identity" ? "another" : stop.sessionKey,
+        wheels: Array(4).fill(mode === "values" ? "used" : "new") }] });
+    });
+    await open();
+    fireEvent.change(await screen.findByLabelText("Pitstop"), { target: { value: "0" } });
+    click(/Vier nieuw/);
+    click(/^Opslaan$/);
+    await screen.findByRole("alert");
+    expect(screen.queryByText(/Opgeslagen|private|Opslaan/)).toBeNull();
+  });
+
+  it.each([
+    [stop, stop], [{ ...stop, wheels: ["new"] }], [{ ...stop, anchorSeq: Number.MAX_SAFE_INTEGER + 1 }],
+    [{ ...stop, exitAt: "not a date" }], [{ ...stop, revision: -1 }],
+  ].map(stops => ({ stops })))("rejects malformed or ambiguous stops %#", async payload => {
+    h.sandboxRpc.mockImplementation(async name => response(name === read ? payload : null));
+    await open();
+    await screen.findByRole("alert");
+    expect(screen.queryByLabelText("Pitstop")).toBeNull();
+  });
+
+  it("keeps the previous report on screen until explicit edits and rejects unverified clears", async () => {
+    const prior = { ...stop, revision: 3, wheels: ["used", "new", "unknown", "retained"] };
+    h.sandboxRpc.mockImplementation(async name => name === write ? response({ ok: true, revision: 4 }) : response({ stops: [prior] }));
+    await open();
+    fireEvent.change(await screen.findByLabelText("Pitstop"), { target: { value: "0" } });
+    expect(screen.getByLabelText("Linksvoor")).toHaveValue("used");
+    click(/^Wissen$/);
+    await screen.findByRole("alert");
+    expect(screen.queryByText("Gewist")).toBeNull();
+  });
+
+  it("handles an empty list without exposing an editor", async () => {
+    h.sandboxRpc.mockResolvedValue(response({ stops: [] }));
+    await open();
+    await screen.findByText(/Geen beschikbare pitstops/);
+    expect(screen.queryByLabelText("Pitstop")).toBeNull();
+  });
+
+  it("drops a delayed response on device switch and presents English controls", async () => {
+    h.devices.push(device({ id: "10000000-0000-4000-8000-000000000002", name: "Other", fresh: false }));
+    let release: () => void;
+    h.sandboxRpc.mockImplementation(name => name === read ? new Promise(resolve => {
+      release = () => resolve(response({ stops: [stop] }));
+    }) : Promise.resolve(response(null)));
+    renderPage(<LanguageContext.Provider value={{ language: "en", setLanguage: vi.fn(), toggleLanguage: vi.fn(), t: s => s }}>
+      <PersonalPitwallPage /></LanguageContext.Provider>);
+    fireEvent.click(await screen.findByRole("button", { name: /Mijn PC/ }));
+    click(/Tyres after driving/);
+    click(/Other/);
+    await act(async () => release());
+    expect(screen.getByRole("button", { name: /Tyres after driving/ })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("Pit stop")).toBeNull();
+  });
 });
 
 describe("personal Pitwall owner", () => {
