@@ -166,6 +166,38 @@ def capture_admission(coordinator):
             'return result != null; } } finally { if (acquired) ReleaseLease(); EndOperation(); }'))
 
 
+def sample_route():
+    # Only the tick reads the short publication fence. Segment boundaries and
+    # feedback still require exclusive authority; rebind publishes under both.
+    pipeline = class_body(strip_comments(read(PLUGIN / 'MeasurementPipeline.cs')), 'MeasurementPipeline') or ''
+    outbox = class_body(strip_comments(read(PLUGIN / 'MeasurementOutbox.cs')), 'MeasurementOutbox') or ''
+    fence = class_body(strip_comments(read(PLUGIN / 'ObservationLedger.cs')), 'ObservationBindingFence') or ''
+    compact = ' '.join(outbox.split())
+    return (method(pipeline, 'Observe', 'TelemetrySample').startswith(
+            'if (sample == null || sample.ObservedAtUtc == default(DateTime)) { _sampler.InterruptLine(); '
+            '_pits?.Interrupt(); _pendingExit = null; } if (sample == null) return; sample.SegmentId = null; '
+            'if (sample.ObservedAtUtc == default(DateTime)) return; var binding = _outbox.SampleBinding; '
+            'if ((_segmentId != null || _interruptedSession != null) && _captureBinding != binding) DiscardSegment(); '
+            'if (binding == null) return; var previousUtc = _utc; if (!EnsureSession(sample)) return; '
+            'if (_partialLapSession == null) _sampler.Offer(sample);')
+        and pipeline.count('SampleBinding') == 1
+        and '_ended = false; _captureBinding = _outbox.ActiveBinding; _lastAnchorKind = null;' in method(pipeline, 'StartSegment')
+        and method(pipeline, 'CloseSegment').startswith(
+            'if (_captureBinding == null || _captureBinding != _outbox.ActiveBinding) { DiscardSegment(); return new LapAggregate[0]; }')
+        and method(outbox, 'Bind', 'Func<string> authority, Func<string> sampleAuthority = null') == (
+            'lock (_gate) { _authority = authority; _sampleAuthority = authority == null ? null : sampleAuthority; }')
+        and 'internal string SampleBinding { get { lock (_gate) { return (_sampleAuthority ?? _authority)?.Invoke(); } } }' in compact
+        and 'internal string ActiveBinding { get { lock (_gate) return _authority == null ? null : _authority(); } }' in compact
+        and outbox.count('SampleBinding') == 1 and outbox.count('_sampleAuthority') == 3
+        and method(outbox, 'TryApplyFeedback') == 'lock (_gate) return fence.TryExecuteIfCurrent(expected, feedback);'
+        and 'private readonly object _gate = new object(); private readonly object _publication = new object();' in ' '.join(fence.split())
+        and method(fence, 'SampleCurrent') == 'lock (_publication) { return SameBinding(_current, expected); }'
+        and method(fence, 'IsCurrent') == 'lock (_gate) { return SameBinding(_current, expected); }'
+        and method(fence, 'Rebind') == 'lock (_gate) { lock (_publication) { _current = next; } }'
+        and method(fence, 'TryExecuteIfCurrent') == (
+            'lock (_gate) { if (!SameBinding(_current, expected)) return false; action(); return true; }'))
+
+
 def capture_route(host, coordinator, store):
     # Host capture no longer passes Eligible as a delegate to public TryCapture.
     # Follow the stamped candidate through both admission checks and the writer.
@@ -177,10 +209,14 @@ def capture_route(host, coordinator, store):
         and method(host, 'RevokeIntake') == 'RevokeCapture(); _legacy.Bind(null); Pipeline.DiscardSegment();'
         and method(host, 'RevokeCapture') == '_consentEpoch = new object(); if (_pending != null) _captureBlocked = true;'
         and method(host, 'CanObserve') == (
-            'if (_intakeStopped || _ended || _transitioning) return false; if (ActiveBinding() != null) return true; '
+            'if (_intakeStopped || _ended || _transitioning) return false; if (SampleBinding() != null) return true; '
             'if (_pending != null) RevokeCapture(); return false;')
+        and method(host, 'Observe', 'Func<TelemetrySample>') == (
+            'lock (_gate) { if (!CanObserve()) return; var previous = _lineAtFactoryStart; try { '
+            '_lineAtFactoryStart = _readiness != null && SampleEligible() && WireLevel() == ObservationWireLevel.Line; '
+            'Observe(freshSample()); } finally { _lineAtFactoryStart = previous; } }')
         and method(host, 'Observe', 'TelemetrySample') == (
-            'lock (_gate) { if (!CanObserve()) return; _samplerOptions.ObservationCaptureEnabled = Eligible(); '
+            'lock (_gate) { if (!CanObserve()) return; _samplerOptions.ObservationCaptureEnabled = SampleEligible(); '
             'if (sample != null && sample.LineV1Enabled && (!_samplerOptions.ObservationCaptureEnabled '
             '|| WireLevel() != ObservationWireLevel.Line)) sample.LineV1Enabled = false; '
             'RetryPending(); Pipeline.Observe(sample); }')
@@ -426,7 +462,7 @@ def main():
         and ordered(method(plugin_source, 'UnpairAsync'), 'await _observationHost.TransitionAsync(', 'if (!UnpairCore())')
         and ordered(method(plugin_source, 'End'), '_observationHost.Stop()', '_observationHost.Settlement')
         and 'Pipeline = new MeasurementPipeline(legacy, ids, _samplerOptions, CaptureSummary)' in host
-        and 'Observe(freshSample());' in method(host, 'Observe', 'Func<TelemetrySample>')
+        and sample_route()
         and capture_route(host, coordinator, store),
         "static real Init/sample/End/send/Pair/Unpair/shutdown -> shared host -> real pipeline/capture seam")
     check("W09-lease-boundary", leased_dispatch(host, coordinator)
@@ -569,11 +605,21 @@ def main():
         and ordered(' '.join(host.split()), 'public ObservationProducerHost(',
                     'ObservationReadinessCache readiness = null, Func<ObservationProducerIdentity, bool> central = null)',
                     '_optIn = optIn ?? delegate { return false; };', '_readiness = readiness;',
-                    '_central = central ?? delegate { return true; };', 'new OwnedTransport(this, transport)')
+                    'var fence = new ObservationBindingFence(_identity.Binding); _fence = fence; _legacy = legacy; '
+                    '_central = central ?? delegate { return true; };',
+                    'Coordinator = ObservationSendCoordinator.CreateLazy(fence, () => storeProvider(fence), '
+                    'legacy, new OwnedTransport(this, transport), () => CurrentToken(), capabilities, options, limits); '
+                    'Pipeline = new MeasurementPipeline(legacy, ids, _samplerOptions, CaptureSummary); '
+                    '_legacy.Bind(ActiveBinding, SampleBinding); ' + publish)
+        and len(re.findall(r'\b_legacy\s*\.\s*Bind\s*\(', host)) == 6  # four registrations, RevokeIntake and Stop
         and method(host, 'ActiveBinding') == ('var id = _identity; return id.HasAuthorization && _central(id) '
                                            '&& _fence.IsCurrent(id.Binding) ? id.BindingKey : null;')
+        and method(host, 'SampleBinding') == ('var id = _identity; return id.HasAuthorization && _central(id) '
+                                              '&& _fence.SampleCurrent(id.Binding) ? id.BindingKey : null;')
         and method(host, 'Eligible') == ('return !_ended && !_transitioning && ActiveBinding() != null '
                                          '&& _identity.Binding.IsComplete && _optIn() && ReceiverReady();')
+        and method(host, 'SampleEligible') == ('return !_ended && !_transitioning && SampleBinding() != null '
+                                               '&& _identity.Binding.IsComplete && _optIn() && ReceiverReady();')
         and method(host, 'ReceiverReady') == (
             'var cache = _readiness; if (cache == null) return _receiverReady(); var identity = _identity; '
             'if (identity == null || !identity.HasAuthorization || identity.Binding == null || !identity.Binding.IsComplete) return false; '
@@ -585,7 +631,7 @@ def main():
             '|| !ObservationBindingFence.SameBinding(state.Binding, _identity.Binding)) return ObservationWireLevel.V1; '
             'return state.LineV1 ? ObservationWireLevel.Line : ObservationWireLevel.V2;')
         and method(host, 'BindSample') == (
-            'if (sample == null) return; lock (_gate) { sample.ObservationPairingBinding = Eligible() ? _identity.Binding : null; '
+            'if (sample == null) return; lock (_gate) { sample.ObservationPairingBinding = SampleEligible() ? _identity.Binding : null; '
             'sample.ObservationLapContext = sameTickContext; var level = sample.ObservationPairingBinding != null ? WireLevel() : ObservationWireLevel.V1; '
             'sample.ObservationSchemaVersion = level >= ObservationWireLevel.V2 ? 2 : 1; '
             'sample.LineV1Enabled = _lineAtFactoryStart != false && level == ObservationWireLevel.Line; }')
@@ -613,10 +659,10 @@ def main():
         and method(host, 'CommitIdentityAsync') == (
                     'try { lock (_gate) { if (_ended || cancel.IsCancellationRequested) return ObservationPairCommit.Failed(""); '
                     'var previous = _identity; RevokeIntake(); _identity = new ObservationProducerIdentity(null, null); ' + publish + ' '
-                    'if (!tryStart()) { if (!_ended) { _identity = previous; _legacy.Bind(ActiveBinding); ' + publish +
+                    'if (!tryStart()) { if (!_ended) { _identity = previous; _legacy.Bind(ActiveBinding, SampleBinding); ' + publish +
                     ' } return ObservationPairCommit.Failed(""); } } var identity = await commit(cancel).ConfigureAwait(false); '
                     'if (identity == null) return ObservationPairCommit.Failed(""); lock (_gate) { '
-                    '_identity = identity; if (!_ended) _legacy.Bind(ActiveBinding); ' + publish +
+                    '_identity = identity; if (!_ended) _legacy.Bind(ActiveBinding, SampleBinding); ' + publish +
                     ' } return ObservationPairCommit.CommittedWith(identity.Binding); } finally { lock (_gate) _transitioning = false; }')
         and ordered(method(host, 'ObserveIngestAsync'),
                     'await Coordinator.TransitionAsync(token => { lock (_launch) lock (_gate) { '
@@ -624,12 +670,15 @@ def main():
                     'return Task.FromResult(ObservationPairCommit.Failed("")); _transitioning = true; try { '
                     'if (!_legacy.PrepareFreshGeneration()) return Task.FromResult(ObservationPairCommit.Failed("")); '
                     'var upgraded = durableUpgrade(expected); if (upgraded == null) return Task.FromResult(ObservationPairCommit.Failed("")); '
-                    'RevokeIntake(); _identity = upgraded; _legacy.Bind(ActiveBinding); '
+                    'RevokeIntake(); _identity = upgraded; _legacy.Bind(ActiveBinding, SampleBinding); '
                     'if (!string.Equals(expected.Token, upgraded.Token, StringComparison.Ordinal) '
                     '|| !_readiness.TryCarryAfterUpgrade(request, upgraded)) ' + publish +
                     ' return Task.FromResult(ObservationPairCommit.CommittedWith(upgraded.Binding));')
         and 'cache.SetCurrentIdentity(identity.Binding, identity.HasAuthorization, reasonCode)' in method(host, 'PublishReadinessIdentity')
-        and 'InvalidateReadinessLifetime(ObservationReadinessReasons.HostStopped);' in method(host, 'Stop')
+        and method(host, 'Stop').startswith(
+            'lock (_launch) lock (_gate) { if (_ended) return; _intakeStopped = true; '
+            'InvalidateReadinessLifetime(ObservationReadinessReasons.HostStopped); RevokeCapture(); '
+            'SettleRevokedClaim(); Pipeline.End(""); _legacy.Bind(null); _operations++; _ended = true;')
         and 'cache.InvalidateLifetime(reasonCode)' in method(host, 'InvalidateReadinessLifetime')
         and "lock (_settingsGate)" not in readiness
         and "IObservationSendTransport" in readiness,
