@@ -62,11 +62,19 @@ WITH settings AS (
 ), facts AS MATERIALIZED (
   SELECT * FROM current_pins WHERE has_fuel
 ), active AS (
-  SELECT context_key,array_agg(revision) AS revisions FROM current_pins GROUP BY context_key
+  SELECT context_key, array_agg(revision) AS revisions,
+         jsonb_agg(revision) FILTER (WHERE has_fuel AND sealed_at IS NOT NULL) AS fuel_revisions
+  FROM current_pins GROUP BY context_key
 ), decisions AS (
   SELECT h.revision,
     CASE WHEN h.pins <@ a.revisions
-         AND h.revision=ANY(h.pins) THEN
+         AND h.revision=ANY(h.pins)
+         -- A stored fact may retain anchors since dropped by line_current.
+         -- Pace eligibility cannot satisfy either frozen fuel dependency.
+         AND (NOT (h.frozen ? 'features') OR
+              h.frozen#>'{features,revisions}' <@ a.fuel_revisions)
+         AND (NOT (h.frozen ? 'model') OR
+              h.frozen#>'{model,revisions}' <@ a.fuel_revisions) THEN
       CASE WHEN h.frozen->>'status'='refused' THEN
         CASE h.frozen->>'reason' WHEN 'inputs-unavailable' THEN 'inputs_unavailable'
              WHEN 'no-fit' THEN 'no_fit' ELSE 'refused' END

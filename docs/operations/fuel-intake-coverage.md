@@ -52,6 +52,10 @@ persoonlijke bron-/voorspeltermijn. Geen gegevens van verlopen of ingetrokken ap
   temporeferentie zijn voor een latere beslissing. Ze telt zelf niet als brandstoffeit,
   uitgifte-, tussen- of doelronde. Vervalt die referentie, dan vervallen ook de beslissingen
   die ernaar verwijzen, niet de afzonderlijke brandstofmetingen van die rondes.
+  Elke revisie in `features.revisions` of `model.revisions` vereist bovendien een actueel
+  verzegeld brandstoffeit in dezelfde context, ook als die ronde tegelijk voor tempo meetelt.
+  Vervallen tankankers na een migratie, dan wordt de afhankelijke beslissing `none`, ook
+  bij een eerder opgeslagen score. Een uitsluitend voor tempo gebruikte ronde mag blijven.
   Alleen bevestigd `issued` met actuele invoer telt:
   `issued_paired` bij passende latere `attempt` op N+2 met tussenronde, `line_timely`,
   geldige bronverwijzingen en overeenkomende voorspelling, referentie en verbruik; anders
