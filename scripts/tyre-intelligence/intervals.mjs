@@ -79,7 +79,7 @@ function mean(rows, key) {
 }
 
 /** One pre-scoped session, in receipt order. Rejections count wheel events. */
-export function extract(frames, laps, {includeOpen = false, diagnose = false, cycleInput = null} = {}) {
+export function extract(frames, laps, {includeOpen = false, diagnose = false, cycleInput = null, observeCycle} = {}) {
   const samples = [], rejected = {}, endLabels = [], candidates = [];
   const evidence = Array.from({length:4},()=>({candidates:0,before:0,same:0,after:0,endLabels:0}));
   const shortAnchorPairs = {zeroLaps:0, oneLap:0, twoLaps:0};
@@ -87,7 +87,7 @@ export function extract(frames, laps, {includeOpen = false, diagnose = false, cy
   for (const row of laps) {
     if (natural(row?.lap)) byLap.set(row.lap, byLap.has(row.lap) ? null : row);
   }
-  const cycle = includeOpen === true && cycleInput ? cycleDiagnostics(cycleInput,frames,byLap) : null;
+  const cycle = includeOpen === true && cycleInput ? cycleDiagnostics(cycleInput,frames,byLap,observeCycle) : null;
   const anchors = Array(4).fill(null), frozen = Array(4).fill(null);
   const blocked = Array(4).fill(false);
   function reject(w, reason) {

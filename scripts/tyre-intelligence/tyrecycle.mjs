@@ -29,30 +29,57 @@ function coverage(start,end,byLap,bySeq) {
   return available;
 }
 
-// Repeated blocks must never weight one mount twice. Compare only within
-// this snapshot; never join fragments or use a local visit ordinal as ID.
-export function reconcileEndpoints(seen,{kind,group,session},rows) {
-  const previous = [];
-  for (const row of rows) {
-    const {wheel} = row;
-    const start = previous[wheel];
-    previous[wheel] = row;
-    if (!start) continue;
-    const key = JSON.stringify([kind,group,session,start.epoch,wheel,start.exitSeq]);
-    const first = seen.get(key);
-    if (!first) {
-      seen.set(key,row);
-      continue;
-    }
-    if (JSON.stringify(first.firstEndpoint) !== JSON.stringify(row.firstEndpoint)) {
-      first.firstEndpoint = null;
-      first.endpointReason = row.endpointReason = 'conflicting_endpoint';
-    } else if (row.firstEndpoint) row.endpointReason = 'duplicate_endpoint';
-    row.firstEndpoint = null;
+// Only veto locally computed endpoints. Index even single closed visits and
+// keep every alias of a disputed visit: another block may reuse just one.
+export function endpointSnapshot() {
+  const seen = new Map(), conflicts = new Set(), candidates = [];
+  function record(key,value) {
+    if (!seen.has(key)) seen.set(key,value);
+    else if (seen.get(key)!==value) conflicts.add(key);
+    return key;
   }
+
+  function block({kind,group,session}) {
+    const previous = [];
+    return (row,{entry,refresh},exit) => {
+      const {wheel,epoch,exitSeq,proof,incoming} = row;
+      const scope = JSON.stringify([kind,group,session,epoch,wheel]);
+
+      const id = `${scope}:exit:${exitSeq}`;
+      // Do not compare local generations, previous lap coverage or outgoing
+      // service decisions when checking a measured arrival.
+      const reading = JSON.stringify([entry,exitSeq,proof,incoming]);
+      const arrival = [record(id,reading),record(`${scope}:entry:${entry}`,reading)];
+      if (refresh) {
+        arrival.push(record(`${scope}:incoming:${refresh.seq}`,reading),
+          record(`${scope}:measuredAt:${refresh.at}`,reading));
+      }
+      if (proof) arrival.push(record(`${scope}:serviceAt:${proof.serviceAt}`,reading));
+      const departure = record(`${id}:departure`,JSON.stringify([row.action,row.brandNew,exit.at,exit.lap,exit.fuel]));
+      const start = previous[wheel];
+      previous[wheel] = {id,arrival,departure,epoch};
+      if (start?.epoch !== epoch) return;
+      const pair = record(`${start.id}:pair`,JSON.stringify(row.firstEndpoint));
+      if (row.firstEndpoint) candidates.push({row,pair,keys:[...start.arrival,start.departure,...arrival,pair]});
+    };
+  }
+
+  function finish() {
+    const emitted = new Set();
+    for (const {row,pair,keys} of candidates) {
+      if (keys.some(key=>conflicts.has(key))) row.endpointReason = 'conflicting_endpoint';
+      else if (emitted.has(pair)) row.endpointReason = 'duplicate_endpoint';
+      else {
+        emitted.add(pair);
+        continue;
+      }
+      row.firstEndpoint = null;
+    }
+  }
+  return {block,finish};
 }
 
-export function cycleDiagnostics(scope,frames,byLap) {
+export function cycleDiagnostics(scope,frames,byLap,observe) {
   const rows = [], state = Array(4), proofs = new Map(), bySeq = new Map();
   const identities = new Set(), conflicts = new Set();
   const ordered = frames.every((f,i)=>{
@@ -186,7 +213,10 @@ export function cycleDiagnostics(scope,frames,byLap) {
       const declarations = pending.map((wheel,i)=>declarationFor(wheel,i,f));
       const conflictAt = f.answer==='tyres' && declarations.every(p=>p?.action==='retained')
         ? Math.max(...declarations.map(p=>p.knownAt)) : null;
-      pending.forEach((wheel,i)=>close(wheel,i,f,ordinal,declarations[i],conflictAt));
+      pending.forEach((wheel,i)=>{
+        close(wheel,i,f,ordinal,declarations[i],conflictAt);
+        observe?.(rows.at(-1),wheel,f);
+      });
     }
   }
   return {rows,update,

@@ -135,6 +135,79 @@ test('snapshot deduplicates identical mounts and rejects conflicting readings pe
   assert.equal(endpoints(a,b).length,8);
 });
 
+function orders(rows) {
+  return rows.length ? rows.flatMap((row,i)=>orders(rows.filter((_,j)=>j!==i)).map(rest=>[row,...rest])) : [[]];
+}
+
+function fragment(row,first,last) {
+  return {...row,frames:row.frames.slice(first,last+1),laps:[],
+    wheelVisits:row.wheelVisits.filter(p=>p.entry>first && p.exit<=last)};
+}
+
+test('revising the exit of A cannot count the same B twice',()=>{
+  const early=example();
+  early.frames.splice(4,0,{...early.frames[3],at:244000,received:244010});
+  early.frames.forEach((f,i)=>f.seq=i);
+  for(const p of early.wheelVisits) {
+    if(p.entry===1) p.knownAt=245000;
+    else for(const key of ['entry','incoming','exit','from']) if(p[key]>3) p[key]++;
+  }
+  const late=structuredClone(early);
+  late.frames[3].pit=true;
+  for(const p of late.wheelVisits) {
+    if(p.entry===1) p.exit=4;
+    if(p.from===3) p.from=4;
+  }
+  for(const block of [early,late]) assert.equal(endpoints(block).length,4);
+  for(const pair of orders([early,late])) assert.deepEqual(endpoints(...pair),[]);
+  const revised=fragment(late,0,4);
+  revised.wheelVisits=[]; // Even without proof the overlapping entry is observable.
+  for(const pair of orders([early,revised])) assert.deepEqual(endpoints(...pair),[]);
+});
+
+test('closed A and B fragments can only veto; all orders including duplicates',()=>{
+  const base=example(), prefix=fragment(example(),0,3), suffix=fragment(example(),3,6);
+  const expected=endpoints(base);
+  assert.deepEqual(endpoints(prefix,suffix),[]);
+  assert.deepEqual(endpoints(prefix,base,suffix),expected);
+  prefix.wheelVisits[0].brandNew=false;
+  for(const f of suffix.frames.slice(2)) f.zones[1][2]+=0.25;
+  for(const blocks of orders([base,prefix,suffix,structuredClone(base)])) {
+    assert.deepEqual(endpoints(...blocks),expected.slice(2));
+  }
+});
+
+test('conflict chains through distinct aliases survive permutations without crossing context',()=>{
+  const base=example(), bridge=example(), last=example();
+  // The bridge shares sequence IDs with base, but only clocks with last.
+  for(const row of [bridge,last]) {
+    for(const f of row.frames) for(const key of ['at','measured','received']) f[key]+=100;
+    evidence(row.frames);
+    for(const p of row.wheelVisits) for(const key of ['measuredAt','serviceAt','knownAt']) p[key]+=100;
+  }
+  for(const f of last.frames) f.seq+=20;
+  for(const p of last.wheelVisits) for(const key of ['from','entry','incoming','exit']) p[key]+=20;
+  const other=example();
+  other.group=2;
+  for(const p of other.wheelVisits) p.group=2;
+  for(const row of [base,bridge,last]) assert.equal(endpoints(row).length,4);
+  for(const blocks of orders([base,bridge,last])) assert.deepEqual(endpoints(...blocks,other),endpoints(other));
+});
+
+test('a new epoch following an identical prefix cannot veto the old epoch',()=>{
+  const base=example(), restart=example(), epoch='cd'.repeat(16);
+  for(const f of restart.frames.slice(4)) f.evidence.epoch=epoch;
+  for(const p of restart.wheelVisits.slice(4)) p.epoch=epoch;
+  for(const pair of orders([base,restart])) assert.deepEqual(endpoints(...pair),endpoints(base));
+});
+
+test('a revised B departure vetoes B to C only, not the incoming B profile',()=>{
+  const row=example(), suffix=fragment(example(),3,6);
+  Object.assign(row.wheelVisits[4],{action:'replaced',brandNew:true});
+  assert.equal(endpoints(row).length,5);
+  for(const blocks of orders([row,suffix])) assert.deepEqual(endpoints(...blocks),endpoints(example()));
+});
+
 test('incoming A closes old rubber; B and C measure the new generation, not a change at B',()=>{
   const row = example();
   const {wheelVisits,...plain} = row;
