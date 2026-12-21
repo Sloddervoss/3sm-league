@@ -29,6 +29,29 @@ function coverage(start,end,byLap,bySeq) {
   return available;
 }
 
+// Repeated blocks must never weight one mount twice. Compare only within
+// this snapshot; never join fragments or use a local visit ordinal as ID.
+export function reconcileEndpoints(seen,{kind,group,session},rows) {
+  const previous = [];
+  for (const row of rows) {
+    const {wheel} = row;
+    const start = previous[wheel];
+    previous[wheel] = row;
+    if (!start) continue;
+    const key = JSON.stringify([kind,group,session,start.epoch,wheel,start.exitSeq]);
+    const first = seen.get(key);
+    if (!first) {
+      seen.set(key,row);
+      continue;
+    }
+    if (JSON.stringify(first.firstEndpoint) !== JSON.stringify(row.firstEndpoint)) {
+      first.firstEndpoint = null;
+      first.endpointReason = row.endpointReason = 'conflicting_endpoint';
+    } else if (row.firstEndpoint) row.endpointReason = 'duplicate_endpoint';
+    row.firstEndpoint = null;
+  }
+}
+
 export function cycleDiagnostics(scope,frames,byLap) {
   const rows = [], state = Array(4), proofs = new Map(), bySeq = new Map();
   const identities = new Set(), conflicts = new Set();
@@ -74,8 +97,8 @@ export function cycleDiagnostics(scope,frames,byLap) {
   function close(v,w,exit,visit,p,conflictAt) {
     const previous = state[w];
     const f = v.refresh;
-    const result = {visit,wheel:w,generation:null,incoming:null,interval:null,estimate:null,
-      action:'unknown',outgoing:null,reason:null};
+    const result = {visit,wheel:w,epoch:exit.evidence.epoch,exitSeq:exit.seq,generation:null,incoming:null,interval:null,estimate:null,
+      action:'unknown',outgoing:null,reason:null,firstEndpoint:null,endpointReason:null};
     rows.push(result);
     // Always advance the coverage boundary, even when this visit failed.
     state[w] = {from:exit.seq};
@@ -98,6 +121,7 @@ export function cycleDiagnostics(scope,frames,byLap) {
     if (start) {
       result.availableAt = availableAt;
       const laps = incoming.lap-start.lap;
+
       if (start.zones && laps > 0) {
         result.interval = {laps,rate:(start.remaining-incoming.remaining)/laps,availableAt};
       }
@@ -107,9 +131,19 @@ export function cycleDiagnostics(scope,frames,byLap) {
       }
     }
 
+    if (conflictAt !== null) result.availableAt = Math.max(result.availableAt,conflictAt);
+    // Only a new replacement carries a mount. Retention below advances
+    // to the measured profile, never to another cumulative endpoint.
+    if (start?.mount) {
+      if (start.availableAt >= incoming.measuredAt) result.endpointReason = 'late_mount';
+      else if (incoming.remaining === 100) result.endpointReason = 'full_scale';
+      else result.firstEndpoint = {...start.mount,incoming:incoming.seq,measuredAt:incoming.measuredAt,
+        zones:[...incoming.zones],remaining:incoming.remaining,lineCrossings:incoming.lap-start.lap,
+        availableAt:result.availableAt};
+    }
+
     // Only now apply the executed service. No incoming zones on a new mount.
     const replace = p.action === 'replaced';
-    if (conflictAt !== null) result.availableAt = Math.max(result.availableAt,conflictAt);
     if (conflictAt !== null || typeof p.brandNew !== 'boolean' || (replace ? ['none','fuel'].includes(exit.answer) :
         p.action !== 'retained' || p.brandNew || v.step || v.totalChanged)) {
       result.reason = 'unproven_departure';
@@ -118,9 +152,11 @@ export function cycleDiagnostics(scope,frames,byLap) {
     result.action = p.action;
     result.brandNew = p.brandNew;
     result.outgoing = replace ? `mounted:${visit}` : result.generation;
+    const mount = replace && p.brandNew ? {kind:p.kind,group:p.group,session:p.session,epoch:p.epoch,wheel:w,
+      mountExit:exit.seq,serviceAt:p.serviceAt,exitAt:exit.at,startFuel:exit.fuel,startAvailableAt:result.availableAt} : null;
     state[w] = {from:exit.seq,generation:result.outgoing,
       newLap:replace ? (p.brandNew ? exit.lap : null) : previous.newLap,
-      start:replace ? {seq:exit.seq,lap:exit.lap,measuredAt:p.serviceAt,availableAt:result.availableAt} :
+      start:replace ? {seq:exit.seq,lap:exit.lap,measuredAt:p.serviceAt,availableAt:result.availableAt,mount} :
         {...incoming,availableAt:result.availableAt}};
   }
 

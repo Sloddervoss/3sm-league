@@ -1,4 +1,5 @@
 import { extract } from './intervals.mjs';
+import { reconcileEndpoints } from './tyrecycle.mjs';
 import { evaluate } from './estimator.mjs';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
@@ -40,6 +41,7 @@ const late = f => f.confirmedAt !== null && f.confirmedAt > f.at;
 // Only consume an entire private snapshot. Numeric groups are snapshot-local.
 export function collect(rows, {diagnoseCycles = false} = {}) {
   const tyreCycles = diagnoseCycles === true ? [] : null;
+  const mounts = tyreCycles ? new Map() : null;
   const groups = new Map(), latest = new Map(), report = {};
   for (const row of rows) {
     const {kind, group, session, frames, laps} = row;
@@ -57,7 +59,10 @@ export function collect(rows, {diagnoseCycles = false} = {}) {
     const prepared = prepare(frames);
     const {samples, rejected, anchors, shortAnchorPairs, evidence, cycles} = extract(prepared, laps,
       {includeOpen:true, cycleInput:tyreCycles ? row : null});
-    if (tyreCycles) tyreCycles.push(cycles);
+    if (tyreCycles) {
+      reconcileEndpoints(mounts,row,cycles);
+      tyreCycles.push(cycles);
+    }
     const spans = stats.shortAnchorPairs ??= {zeroLaps:0, oneLap:0, twoLaps:0};
     for (const name of Object.keys(spans)) spans[name] += shortAnchorPairs[name];
     // Blocks arrive in arbitrary order; even an empty candidate set supersedes
