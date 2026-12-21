@@ -1,4 +1,4 @@
-import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LanguageContext } from "@/i18n/languageContextCore";
 import { all, choices, readStops, reportStop, same, verifiedIndex, type Visit, type Wheels } from "./wheelReportsRpc";
 
@@ -6,6 +6,7 @@ const labels = {
   nl: {
     title: "Banden na de rit · optioneel", note: "Je eigen opgave, geen sensormeting. Bij twijfel kies je Onbekend.",
     visit: "Pitstop", choose: "Kies een stop", exit: "Uitrit", lap: "ronde",
+    ambiguous: "Stops met dezelfde omschrijving kun je niet kiezen.",
     corners: ["Linksvoor", "Rechtsvoor", "Linksachter", "Rechtsachter"],
     unknown: "Onbekend", new: "Nieuw", used: "Gebruikt gemonteerd", retained: "Behouden",
     fresh: "Vier nieuw", keep: "Vier behouden", save: "Opslaan", clear: "Wissen",
@@ -16,6 +17,7 @@ const labels = {
   en: {
     title: "Tyres after driving · optional", note: "Your own report, not a sensor reading. Leave uncertain tyres as unknown.",
     visit: "Pit stop", choose: "Choose a stop", exit: "Pit exit", lap: "lap",
+    ambiguous: "Stops with identical labels cannot be selected.",
     corners: ["Front left", "Front right", "Rear left", "Rear right"],
     unknown: "Unknown", new: "New", used: "Fitted used", retained: "Kept on",
     fresh: "Four new", keep: "Kept all four", save: "Save", clear: "Clear",
@@ -28,6 +30,17 @@ const labels = {
 const control = "rounded-md border border-white/20 bg-gray-900 px-2 py-2 text-white disabled:opacity-50";
 type Phase = "closed" | "loading" | "ready" | "saving" | "saved" | "cleared" | "error";
 
+function stopOptions(stops: Visit[], en: boolean) {
+  const text = en ? labels.en : labels.nl;
+  const names = stops.map(stop => {
+    const time = new Date(stop.exitAt).toLocaleString(en ? "en-GB" : "nl-NL", {
+      timeZone: "UTC", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit",
+    });
+    return `${text.exit} ${time} UTC${stop.lap === null ? "" : ` · ${text.lap} ${stop.lap}`}`;
+  });
+  return names.map(name => ({ name, ambiguous: names.indexOf(name) !== names.lastIndexOf(name) }));
+}
+
 export function WheelReports({ deviceId }: { deviceId: string }) {
   const en = useContext(LanguageContext)?.language === "en";
   const text = en ? labels.en : labels.nl;
@@ -37,7 +50,8 @@ export function WheelReports({ deviceId }: { deviceId: string }) {
   const [draft, setDraft] = useState<Wheels>(all("unknown"));
   const request = useRef(0);
   useLayoutEffect(() => () => { request.current++; }, []);
-  const selected = stops[index];
+  const options = useMemo(() => stopOptions(stops, en), [stops, en]);
+  const selected = options[index]?.ambiguous ? undefined : stops[index];
   const original = selected?.wheels ?? all("unknown");
   const busy = phase === "saving";
   const open = phase !== "closed";
@@ -74,6 +88,7 @@ export function WheelReports({ deviceId }: { deviceId: string }) {
       const rows = await readStops(deviceId);
       if (token !== request.current) return;
       const next = verifiedIndex(rows, selected, values, version);
+      if (stopOptions(rows, en)[next].ambiguous) throw Error();
       setStops(rows);
       setIndex(next);
       setDraft(rows[next].wheels ?? all("unknown"));
@@ -101,19 +116,18 @@ export function WheelReports({ deviceId }: { deviceId: string }) {
           <p>{text.note}</p>
           <label className="grid min-w-0 gap-1">{text.visit}
             <select className={`${control} w-full min-w-0`} value={index} onChange={event => {
-              const next = Number(event.target.value);
+              const choice = Number(event.target.value);
+              const next = options[choice]?.ambiguous ? -1 : choice;
               setIndex(next);
               edit(stops[next]?.wheels ?? all("unknown"));
             }}>
               <option value={-1}>{text.choose}</option>
-              {stops.map((stop, i) => (
-                <option key={i} value={i}>
-                  {text.exit} {new Date(stop.exitAt).toLocaleString(en ? "en-GB" : "nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-                  {stop.lap !== null && ` · ${text.lap} ${stop.lap}`}
-                </option>
+              {options.map(({ name, ambiguous }, i) => (
+                <option key={i} value={i} disabled={ambiguous}>{name}</option>
               ))}
             </select>
           </label>
+          {options.some(option => option.ambiguous) && <p role="alert">{text.ambiguous}</p>}
           {selected && <>
             <div className="flex flex-wrap gap-2">
               <button type="button" className={control} onClick={() => edit(all("new"))}>{text.fresh}</button>

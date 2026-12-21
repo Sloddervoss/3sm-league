@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PersonalPitwallPage from "@/pages/PersonalPitwallPage";
+import { WheelReports } from "@/features/personal-pitwall/WheelReports";
 import { LanguageContext } from "@/i18n/languageContextCore";
 import PersonalPitwallSharePage from "@/pages/PersonalPitwallSharePage";
 import type { SharedRace } from "@/features/personal-pitwall/share";
@@ -291,6 +292,78 @@ describe("personal wheel reports", () => {
     await screen.findByText("Wachten op live telemetrie");
     expect(screen.queryByText(toggle)).toBeNull();
     expect(h.sandboxRpc).not.toHaveBeenCalledWith(read, expect.anything());
+  });
+
+  it.each(["nl", "en"] as const)("shows both Amsterdam 02:15 exits in UTC and keeps the chosen stop after reorder (%s)", async language => {
+    const en = language === "en";
+    const early = { ...stop, lap: null, exitAt: "2026-10-25T00:15:00Z" };
+    const late = { ...early, sessionKey: "later", exitAt: "2026-10-25T01:15:00Z" };
+    let saved = false;
+    h.sandboxRpc.mockImplementation(async name => {
+      if (name === write) {
+        saved = true;
+        return response({ ok: true, revision: 1 });
+      }
+      return response({ stops: saved ? [{ ...early, revision: 1, wheels: Array(4).fill("new") }, late] : [late, early] });
+    });
+    renderPage(<LanguageContext.Provider value={{ language, setLanguage: vi.fn(), toggleLanguage: vi.fn(), t: s => s }}>
+      <PersonalPitwallPage /></LanguageContext.Provider>);
+    fireEvent.click(await screen.findByRole("button", { name: en ? /Tyres after driving/ : toggle }));
+    const visit = await screen.findByLabelText(en ? "Pit stop" : "Pitstop");
+    expect(screen.getByRole("option", { name: en ? /^Pit exit .*01:15:00 UTC$/ : /^Uitrit .*01:15:00 UTC$/ })).toBeEnabled();
+    const choice = screen.getByRole("option", { name: /00:15:00 UTC$/ }) as HTMLOptionElement;
+    fireEvent.change(visit, { target: { value: choice.value } });
+    click(en ? /Four new/ : /Vier nieuw/);
+    click(en ? /^Save$/ : /^Opslaan$/);
+    await screen.findByText(en ? "Saved" : "Opgeslagen");
+    expect(visit).toHaveDisplayValue(/00:15:00 UTC$/);
+    expect(h.sandboxRpc).toHaveBeenCalledWith(write, expect.objectContaining({ p_session_key: early.sessionKey, p_anchor_seq: early.anchorSeq }));
+  });
+
+  it.each([false, true])("blocks both indistinguishable stops before save or clear (reverse: %s)", async reverse => {
+    const pair = [stop, { ...stop, sessionKey: "other", revision: 1, wheels: Array(4).fill("new") }];
+    const distinct = { ...stop, anchorSeq: 33, lap: 13 };
+    h.sandboxRpc.mockResolvedValue(response({ stops: [...(reverse ? pair.reverse() : pair), distinct] }));
+    await open();
+    const visit = await screen.findByLabelText("Pitstop") as HTMLSelectElement;
+    for (const option of Array.from(visit.options).slice(1, 3)) {
+      expect(option).toBeDisabled();
+      fireEvent.change(visit, { target: { value: option.value } });
+      expect(screen.queryByText(/^(Opslaan|Wissen)$/)).toBeNull();
+    }
+    expect(h.sandboxRpc).not.toHaveBeenCalledWith(write, expect.anything());
+    fireEvent.change(visit, { target: { value: "2" } });
+    expect(screen.getByLabelText("Linksvoor")).toBeEnabled();
+  });
+
+  it("blocks a newly indistinguishable stop after reordered readback at subsecond precision", async () => {
+    let saved = false;
+    h.sandboxRpc.mockImplementation(async name => {
+      if (name === write) {
+        saved = true;
+        return response({ ok: true, revision: 1 });
+      }
+      return response({ stops: saved ? [{ ...stop, sessionKey: "other", exitAt: "2026-01-01T10:00:00.999Z" },
+        { ...stop, revision: 1, wheels: Array(4).fill("new") }] : [stop] });
+    });
+    await open();
+    fireEvent.change(await screen.findByLabelText("Pitstop"), { target: { value: "0" } });
+    click(/Vier nieuw/);
+    click(/^Opslaan$/);
+    await screen.findByRole("alert");
+    expect(screen.queryByText(/^(Opgeslagen|Wissen|Opslaan)$/)).toBeNull();
+    expect(h.sandboxRpc.mock.calls.filter(([name]) => name === write)).toHaveLength(1);
+  });
+
+  it("does not poll wheel reports while the panel stays open", async () => {
+    vi.useFakeTimers();
+    try {
+      render(<WheelReports deviceId={id} />);
+      await act(async () => { click(toggle); });
+      expect(screen.getByLabelText("Pitstop")).toBeEnabled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      expect(h.sandboxRpc.mock.calls.filter(([name]) => name === read)).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
   });
 
   it("loads only on request offline, saves the chosen earlier visit and verifies withdrawal", async () => {
