@@ -15,12 +15,13 @@ function validEvidence({evidence:e, capturedAt, at, zones, setsUsed, setsAvailab
     [setsUsed,setsAvailable].every(n => n == null || (natural(n) && n <= 255));
 }
 
-function wheel(f,w) {
+function wheel(f,w,zonesOnly = false) {
   const values = f.zones[w];
   const times = f.evidence.zoneMs.slice(w*3,w*3+3);
   const count = f.sets?.[w], changed = f.evidence.counterMs[w];
   if (!Array.isArray(values) || values.length !== 3 || !Array.from(values).every(percent) ||
-      !times.every(Boolean) || !changed || !Array.isArray(f.sets) || !counter(count)) return null;
+      !times.every(Boolean)) return null;
+  if (!zonesOnly && (!changed || !Array.isArray(f.sets) || !counter(count))) return null;
   const remaining = Math.min(...values);
   if (f.wear != null && (!Array.isArray(f.wear) || f.wear[w] !== remaining)) return null;
   return {values:[...values],times,count,changed,remaining};
@@ -28,12 +29,17 @@ function wheel(f,w) {
 
 // Track the value at the last material change, not successive rounded snapshots.
 // A different corner or a temperature refresh cannot advance these clocks.
-function transition(prev,f,old,next, incoming = false) {
+const fresh = (prev,f,time) => time > prev.at && f.at-time <= 5000;
+
+function transition(prev,f,old,next) {
   if (!old || !next) return 'missing_data';
   const step = next.count !== old.count;
-  const fresh = time => time > prev.at && f.at-time <= 5000;
-  if (step ? next.count !== old.count+1 || !old.count || next.changed <= old.changed || !fresh(next.changed)
+  if (step ? next.count !== old.count+1 || !old.count || next.changed <= old.changed || !fresh(prev,f,next.changed)
     : next.changed !== old.changed) return 'counter_conflict';
+  return zoneTransition(prev,f,old,next,step,false);
+}
+
+function zoneTransition(prev,f,old,next,step,incoming) {
   let time = null;
   for (let k=0;k<3;k++) {
     const delta = next.values[k]-old.values[k];
@@ -45,7 +51,7 @@ function transition(prev,f,old,next, incoming = false) {
       next.values[k] = old.values[k];
       continue;
     }
-    if (clock < old.times[k] || !fresh(clock) || Math.abs(delta)<=0.050000001 ||
+    if (clock < old.times[k] || !fresh(prev,f,clock) || Math.abs(delta)<=0.050000001 ||
         clock > f.measured || f.measured <= prev.at || f.at-f.measured > 5000) return 'stale_wear';
     if (!incoming && delta > 0) return {error:'wear_increase',riseAt:clock};
     if (time !== null && time !== clock) return 'stale_wear';
@@ -202,8 +208,20 @@ export function extract(frames, laps, {includeOpen = false, diagnose = false, cy
         const visit = visits?.[w];
         if (!visit) { if (!f.pit) reject(w,'missing_entry'); continue; }
         if (cycle) {
-          const incoming = error === 'wear_increase' ? transition(prev,f,old,{...next,values:[...next.values]},true) : event;
-          cycle.update(visit,w,f,entry,incoming,next,totalChanged,ordinal);
+          // A counter rejection precedes zone validation. Recover only the
+          // identity for collective contradictions, never the local reading.
+          // Recheck on a private copy: zoneTransition freezes unchanged values.
+          let incoming = event, snapshot = next;
+          if (error === 'wear_increase' || error === 'counter_conflict' || error === 'missing_data') {
+            const prior = old ?? wheel(prev,w,true);
+            snapshot = wheel(f,w,true);
+            if (prior && snapshot) {
+              const zones = zoneTransition(prev,f,prior,snapshot,prior.count!==snapshot.count,true);
+              if (error === 'wear_increase') incoming = zones;
+              else if (zones.time) incoming = {error,time:zones.time};
+            }
+          }
+          cycle.update(visit,w,f,entry,incoming,snapshot,totalChanged,ordinal);
         }
         if (visitDiagnostics && !entry && (refresh || event.riseAt)) {
           const at = refresh?.at ?? event.riseAt;

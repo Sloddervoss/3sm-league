@@ -243,6 +243,103 @@ for (const answer of ['both','tyres']) for (const mode of ['twoSteps','rise']) {
   });
 }
 
+function counterAtReading(answer,w,mode) {
+  const row=example();
+  row.frames[4].confirmation={answer,time:370000};
+  row.wheelVisits[4+w].knownAt=555000;
+  if (mode==='rise') Object.assign(row.wheelVisits[w],{action:'retained',brandNew:false});
+  if (mode==='twoSteps') row.frames[4].sets[w]++;
+  if (mode==='jump' || mode==='twoSteps') for (const f of row.frames.slice(5)) f.sets[w]+=2;
+  evidence(row.frames);
+  if (mode==='missingClock') row.frames[5].evidence.counterMs[w]=null;
+  if (mode==='clock' || mode==='rise') {
+    for (const f of row.frames.slice(5)) f.evidence.counterMs[w]=row.frames[5].at;
+  }
+  return row;
+}
+
+for (const answer of ['both','tyres']) for (const bad of [0,1,2,3]) {
+  for (const mode of ['clock','jump','missingClock','rise','twoSteps']) {
+    test(`${answer}: ${mode} at refresh on wheel ${bad} preserves only the declaration`,()=>{
+      const row=counterAtReading(answer,bad,mode);
+      const [,local,next]=diagnose(row,bad);
+      assert.deepEqual([local.incoming,local.outgoing,local.estimate,next.interval],[null,null,null,null]);
+      assert.equal(local.reason,mode==='twoSteps' ? 'counter_conflict' : 'invalid_transition');
+      for (const w of [0,1,2,3]) if (w!==bad) {
+        const [a,b,c]=diagnose(row,w);
+        assert.equal(a.outgoing,b.generation);
+        assert.deepEqual([b.incoming.availableAt,b.estimate.rate],[370000,1.5]);
+        assert.deepEqual([b.outgoing,b.availableAt,c.interval,c.estimate],[null,555000,null,null]);
+      }
+    });
+  }
+}
+
+function insertAfterReading(row,extra) {
+  row.frames.splice(6,0,extra);
+  row.frames.forEach((f,i)=>f.seq=i);
+  for (const p of row.wheelVisits) for (const k of ['from','entry','incoming','exit']) if (p[k]>=6) p[k]++;
+}
+
+for (const age of [5000,5001]) {
+  test(`counter conflict: independent refresh age ${age} ms`,()=>{
+    const row=counterAtReading('tyres',3,'clock');
+    const [entry,reading,exit]=row.frames.slice(4,7);
+    // Only the faulty wheel refreshes on the delayed frame.
+    const extra=structuredClone(reading);
+    reading.at=reading.measured+age;
+    reading.received=reading.at+10;
+    for (const w of [0,1,2]) {
+      reading.zones[w]=entry.zones[w];
+      reading.wear[w]=entry.wear[w];
+    }
+    reading.evidence.zoneMs.splice(0,9,...entry.evidence.zoneMs.slice(0,9));
+    Object.assign(extra,{at:367000,measured:367000,received:367010});
+    Object.assign(exit,{at:369000,measured:369000,received:369010});
+    for (const f of [extra,exit,row.frames[7]]) f.evidence.zoneMs.fill(extra.at,0,9);
+    insertAfterReading(row,extra);
+    for (const p of row.wheelVisits.slice(4,7)) {
+      Object.assign(p,{incoming:extra.seq,measuredAt:extra.at,serviceAt:368000,knownAt:369100});
+    }
+    const [,b,c]=diagnose(row);
+    assert.equal(b.incoming.availableAt,370000);
+    assert.equal(b.availableAt,age===5000 ? 555000 : 370000);
+    assert.equal(c.interval?.rate,age===5000 ? undefined : 1.5);
+  });
+}
+
+for (const mode of ['split','unchanged','multiple','missing','partial']) {
+  test(`counter error does not create four proven retained declarations: ${mode}`,()=>{
+    const row=counterAtReading('both',3,'clock');
+    const reading=row.frames[5];
+    if (mode==='split') reading.evidence.zoneMs[9]--;
+    if (mode==='unchanged') for (const f of row.frames.slice(2,5)) f.zones[3][0]=reading.zones[3][0];
+    if (mode==='multiple') {
+      const extra=structuredClone(reading);
+      Object.assign(extra,{at:361500,measured:361500,received:361510});
+      reading.evidence.counterMs[3]=row.frames[4].evidence.counterMs[3];
+      for (const f of [extra,...row.frames.slice(6,8)]) {
+        f.evidence.counterMs[3]=extra.at;
+        f.wear[3]=96;
+        f.zones[3]=[97,96,96.5];
+        f.evidence.zoneMs.fill(extra.at,9);
+      }
+      insertAfterReading(row,extra);
+    }
+    if (mode==='missing') row.wheelVisits.splice(7,1);
+    if (mode==='partial') row.wheelVisits[4].action='replaced';
+    const [,local]=diagnose(row,3);
+    assert.deepEqual([local.incoming,local.outgoing],[null,null]);
+    for (const w of [0,1,2]) {
+      const [,b,c]=diagnose(row,w);
+      const changed=mode==='partial' && w===0;
+      assert.equal(b.action,changed ? 'replaced' : 'retained');
+      assert.equal(c.generation,b.outgoing);
+      assert.equal(c.interval?.rate,changed ? undefined : 1.5);
+    }
+  });
+}
+
 test('global tyres does not imply retention for an undeclared wheel',()=>{
   const row=example();
   row.frames[4].confirmation={answer:'tyres',time:370000};
