@@ -7,6 +7,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { apply } from './worker.mjs';
 import { buildReport } from './reporter.mjs';
 import { collect } from './replay.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const source = readFileSync(new URL('./source.sql',import.meta.url),'utf8');
 async function fixture(t) {
@@ -90,6 +92,19 @@ test('authorized Race: two visits, measured service, clean interior laps and con
     return {report, samples:[...collect(rows.slice(0,-1)).groups.values()][0].samples};
   }
   const opportunities = async () => (await db.exec(aggregate))[2].rows[0].json_build_object.opportunitiesByKind;
+  async function intake() {
+    const projected=(await db.exec(operator))[2].rows;
+    const input=projected.map(x=>JSON.stringify(x.json_build_object)).join('\n');
+    const result=spawnSync(process.execPath,[fileURLToPath(new URL('./intake-coverage.mjs',import.meta.url))],{input,encoding:'utf8'});
+    assert.equal(result.status,0);
+    assert.equal(result.stderr,'');
+    return JSON.parse(result.stdout);
+  }
+  const passive=(await intake()).byKind.race;
+  assert.equal(passive.frames,10);
+  assert.equal(passive.visits.closed,2);
+  assert.equal(passive.trainingIntervals,0);
+  assert.equal(passive.firstEndpoints,0);
   const [before] = await opportunities();
   assert.equal(before.blocksWithTwoPotentialAnchors,0);
   const unconfirmed = await replay();
@@ -107,6 +122,10 @@ test('authorized Race: two visits, measured service, clean interior laps and con
   assert.equal((await replay()).report.wheelSamples,0);
   await db.exec(`INSERT INTO simhub_tyre_stop_anchors SELECT 1,'transport',240,1,1,'fuel',t+interval '265 seconds' FROM origin`);
   const {report,samples} = await replay();
+  const trained=(await intake()).byKind.race;
+  assert.equal(trained.trainingIntervals,4);
+  assert.equal(trained.trainOnly,4);
+  assert.equal(trained.firstEndpoints,0);
   assert.equal(report.cleanLaps,2);
   assert.equal(report.wheelSamples,4);
   assert.deepEqual(samples.map(s => [s.wheel,s.laps,s.rate]),[[0,3,2],[1,3,2],[2,3,2],[3,3,2]]);
@@ -118,6 +137,7 @@ test('authorized Race: two visits, measured service, clean interior laps and con
   assert.deepEqual((await replay()).report.rejected,{invalid_frame:4});
   await db.exec('UPDATE pitwall_learning.account_policy SET personal_fit_enabled=false');
   assert.deepEqual(await opportunities(),[]);
+  assert.equal((await intake()).frames,0);
   assert.deepEqual((await db.exec(sql))[2].rows,[]);
 });
 

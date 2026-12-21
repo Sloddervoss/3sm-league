@@ -132,3 +132,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error('Snapshot rejected'); process.exitCode = 1;
   }
 }
+// Shared with the opt-in intake audit.
+export { prepare };

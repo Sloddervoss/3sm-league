@@ -266,3 +266,5 @@ export function extract(frames, laps, {includeOpen = false, diagnose = false, cy
     ...(visitDiagnostics ? {visitDiagnostics} : {}) };
   return { samples, rejected };
 }
+// Shared with the opt-in intake audit.
+export { validFrame, validEvidence, wheel, zoneTransition };
