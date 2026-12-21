@@ -81,7 +81,8 @@ internal static class LineMeasurementTests
     }
 
     private const string Ice = "DriverInfo:\n DriverCarIdx: 0\n DriverCarIsElectric: 0\n Drivers:\n";
-    private static List<LapAggregate> Ride(string scenario, string type = "Race", int pulseMs = 12527, bool lineEnabled = true)
+    private static List<LapAggregate> Ride(string scenario, string type = "Race", int pulseMs = 12527, bool lineEnabled = true,
+        bool clockBack = false, bool newSession = false)
     {
         var rows = new List<LapAggregate>();
         var box = LegacyFixture.Open(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "outbox.json"));
@@ -114,6 +115,12 @@ internal static class LineMeasurementTests
                 AirTempC = 20, TrackTempC = 30, LatAccelG = 1, LongAccelG = 0
             };
             if (mode == "aggregate-fill" || scenario == "sustained" && ms >= pulseMs) s.FuelLitres += 10;
+            if (clockBack && pulse)
+            {
+                s.SessionTimeSeconds -= 6; // SDK and wall time still advance
+                if (mode == "fill") s.FuelLitres += 10;
+            }
+            if (newSession && ms >= 12567) s.ObservedSessionId = "sim-sub12-s3";
             IrSdkImage.PopulateResetEvidence(s, sdk);
             if (mode == "duplicate-tow") { s.SdkTick -= (ms - 9507) % 60; s.ResetOrTow = true; }
             var session = new Session {
@@ -171,6 +178,34 @@ internal static class LineMeasurementTests
                     pair.First.ObservationResult.Observation.Interval.Samples == pair.Second.ObservationResult.Observation.Interval.Samples &&
                     pair.First.FuelStartLitres == pair.Second.FuelStartLitres && pair.First.FuelEndLitres == pair.Second.FuelEndLitres &&
                     pair.First.TrackTempCMean == pair.Second.TrackTempCMean), $"only lap 2, same sampling {mode} at {at}");
+        }
+        foreach (bool line in new[] { true, false })
+        foreach (var mode in new[] { "tow", "swap", "fill" })
+        {
+            // First skipped tick after crossing, mid-lap and last before crossing.
+            foreach (int at in new[] { 10007, 12527, 19987 })
+            {
+                var rows = Ride(mode, pulseMs: at, lineEnabled: line, clockBack: true);
+                var obs = rows.Single(r => r.LapNumber == 2).ObservationResult.Observation;
+                var q = obs.FuelQuality;
+                bool veto = mode == "tow" ? q.ResetOrTow == true : mode == "swap" ?
+                    q.DriverChanged == true && q.DriverId == null && q.Refuel == null : q.Refuel == null;
+                Test(veto && obs.LineV1 == null && obs.Refuel == null && q.Refuel != true,
+                    $"clock skip veto {mode} at {at}, line={line}");
+                Test(rows.Count == control.Count && rows.Where(r => r.LapNumber != 2).All(Clean) &&
+                    rows.Zip(control).All(p => p.First.LapNumber == p.Second.LapNumber &&
+                        p.First.ObservationResult.Observation.Interval.Samples == p.Second.ObservationResult.Observation.Interval.Samples &&
+                        p.First.FuelStartLitres == p.Second.FuelStartLitres && p.First.FuelEndLitres == p.Second.FuelEndLitres),
+                    $"clock skip isolated {mode} at {at}, line={line}");
+            }
+            var split = Ride(mode, pulseMs: 12507, lineEnabled: line, clockBack: true).Where(r => r.LapNumber == 2).ToList();
+            Test(split.Count == 2 && split[0].InvalidReasons.Contains("session_time_reset") &&
+                split[1].ObservationResult.Observation.FuelQuality.ResetOrTow == true,
+                $"accepted clock reset splits {mode}, line={line}");
+            var changed = Ride(mode, lineEnabled: line, clockBack: true, newSession: true);
+            Test(changed.Last(r => r.LapNumber == 2).SegmentId != changed.First().SegmentId &&
+                Clean(changed.Last(r => r.LapNumber == 2)) && Clean(changed.Single(r => r.LapNumber == 3)),
+                $"new segment clean {mode}, line={line}");
         }
         var telemetry = new MutableTelemetry();
         var snapshot = new { RawData = new { Telemetry = telemetry,

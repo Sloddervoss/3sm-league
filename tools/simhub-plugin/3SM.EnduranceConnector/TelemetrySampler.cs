@@ -149,9 +149,12 @@ namespace ThreeSM.EnduranceConnector
             }
         }
 
-        private void ObserveFuel(TelemetrySample s)
+        private void ObserveFuel(TelemetrySample s, bool accepted)
         {
-            var sameSession = _current != null && !SessionChanged(s) && !SessionTimeWentBackwards(s);
+            if (!_options.ObservationCaptureEnabled || s == null) return;
+            // Only an accepted clock reset splits the lap. On a skipped callback
+            // retain the veto by identity and lap, including the crossing baseline.
+            var sameSession = _current != null && !SessionChanged(s) && !(accepted && SessionTimeWentBackwards(s));
             if (sameSession && (!s.LapNumber.HasValue || s.LapNumber == _currentLapNumber))
             {
                 _fuel?.Observe(s);
@@ -201,15 +204,14 @@ namespace ThreeSM.EnduranceConnector
             // Safety and passage evidence belong to raw callbacks, not the 20 Hz subset.
             if (_options.ObservationCaptureEnabled) _line.Observe(sample);
             else InterruptLine();
-            if (sample == null) return Reject("sample_null");
-            if (_options.ObservationCaptureEnabled) ObserveFuel(sample);
+            if (sample == null) return Reject(sample, "sample_null");
 
             // De identiteitsfence hoort bij elke tick, ook bij een duplicate of
             // een rate-limited tick. Zo kan een pairingwissel niet verdwijnen
             // zonder één geaccepteerd punt of één verzonnen feit.
             if (_current != null) _current.ObservePairing(sample.ObservationPairingBinding);
 
-            if (sample.ObservedAtUtc == default(DateTime)) return Reject("observed_at_missing");
+            if (sample.ObservedAtUtc == default(DateTime)) return Reject(sample, "observed_at_missing");
             var at = sample.ObservedAtUtc;
             var timestampUtcKnown = at.Kind == DateTimeKind.Utc;
             if (at.Kind != DateTimeKind.Utc) at = at.ToUniversalTime();
@@ -218,8 +220,7 @@ namespace ThreeSM.EnduranceConnector
             if (IsDuplicate(sample))
             {
                 DuplicateTickCount++;
-                Skipped("duplicate_tick");
-                return SamplerOutcome.Skip("duplicate_tick");
+                return Skipped(sample, "duplicate_tick");
             }
 
             if (_lastAcceptedUtc.HasValue)
@@ -231,11 +232,11 @@ namespace ThreeSM.EnduranceConnector
                 if (since >= 0 && since < _options.MinIntervalSeconds - RateToleranceSeconds)
                 {
                     ThrottledCount++;
-                    Skipped("rate_limited");
-                    return SamplerOutcome.Skip("rate_limited");
+                    return Skipped(sample, "rate_limited");
                 }
             }
 
+            ObserveFuel(sample, accepted: true);
             var completedBefore = _completed.Count;
 
             // Sessie- of segmentwissel: de lopende ronde is niet af te maken.
@@ -399,16 +400,17 @@ namespace ThreeSM.EnduranceConnector
             _current = null;
         }
 
-        private SamplerOutcome Reject(string reason)
+        private SamplerOutcome Reject(TelemetrySample sample, string reason)
         {
             RejectedCount++;
-            Skipped(reason);
-            return SamplerOutcome.Skip(reason);
+            return Skipped(sample, reason);
         }
 
-        private void Skipped(string reason)
+        private SamplerOutcome Skipped(TelemetrySample sample, string reason)
         {
+            ObserveFuel(sample, accepted: false);
             _lastSkipReason = reason;
+            return SamplerOutcome.Skip(reason);
         }
     }
 }
