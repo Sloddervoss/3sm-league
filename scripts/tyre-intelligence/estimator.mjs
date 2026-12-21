@@ -155,3 +155,5 @@ export function evaluate(samples) {
     return score(predictFromClosed(pool, target), target);
   });
 }
+// Shared with the opt-in intake audit.
+export { intervals };
