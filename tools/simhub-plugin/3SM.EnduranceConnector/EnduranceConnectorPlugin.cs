@@ -538,10 +538,18 @@ namespace ThreeSM.EnduranceConnector
                         {
                             // Closed start alleen de exit-wacht, niet de installatie.
                             // Signaleer vóór mogelijk trage opslag; Set is geen ontvangstbewijs.
-                            if (!helperAvailable() || !closed.Set()) return;
-                            var now = DateTime.UtcNow;
-                            Settings.LastAutoUpdateRestartUtcTicks = now.Ticks;
-                            this.SaveCommonSettings("ConnectorSettings", Settings);
+                            try
+                            {
+                                if (helperAvailable()) closed.Set();
+                            }
+                            finally
+                            {
+                                // De 24u-rem telt elke geautoriseerde automatische sluiting,
+                                // ook als de helper wegvalt. Geen bewijs van overdracht of herstart.
+                                var now = DateTime.UtcNow;
+                                Settings.LastAutoUpdateRestartUtcTicks = now.Ticks;
+                                this.SaveCommonSettings("ConnectorSettings", Settings);
+                            }
                         }
                     };
                     window.Closed += commit;

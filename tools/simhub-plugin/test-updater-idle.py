@@ -95,7 +95,9 @@ class Application {
 }
 class SimHub { public static SimHub Logging=new SimHub(); public SimHub Current=>this;
     public bool ClaimedOpen;
-    public void Info(string s){} public void Warn(string s){ClaimedOpen|=s.Contains("bleef open");Console.WriteLine(s);} public void Error(string s)=>throw new Exception(s); }
+    public bool ReportedSuccess;
+    public void Info(string s){ReportedSuccess|=s.Contains("SimHub-venster gesloten voor auto-update");}
+    public void Warn(string s){ClaimedOpen|=s.Contains("bleef open");Console.WriteLine(s);} public void Error(string s)=>throw new Exception(s); }
 class MessageBox { public static int Show(params object[] args)=>1; }
 enum MessageBoxButton {YesNo}
 enum MessageBoxImage {Question}
@@ -117,7 +119,10 @@ class Host {
     long LastKnownRemoteByteLength=1;
     Version LocalVersion=new Version(1,0,0,0);
     Action DuringSave;
-    void SaveCommonSettings(string key,Host value){Saves++; DuringSave?.Invoke();}
+    void SaveCommonSettings(string key,Host value){
+        Saves++; DuringSave?.Invoke();
+        File.WriteAllText(key, value.LastAutoUpdateRestartUtcTicks.ToString());
+    }
     void SetUpdateStatus(string text){}
     void SetUpdaterState(UpdaterState state){_updaterState=state;}
     string NormalizeSha256(string hash)=>hash;
@@ -221,7 +226,8 @@ class Host {
     }
     void Handoff(string fault,string phase){
         var ui=Application.Current=new Application();
-        SimHub.Logging.ClaimedOpen=false;
+        SimHub.Logging=new SimHub();
+        File.Delete("ConnectorSettings");
         Process.Exited=Process.Unreadable=false;
         Starts=Waiting=Installs=0; Acquired.Reset(); Proceed.Set(); TimeoutExit=false;
         Tick(false,0);
@@ -254,9 +260,39 @@ class Host {
             && (ui.Closes==0 || !SimHub.Logging.ClaimedOpen),id+" close and report");
         Check(Process.Closed.WaitOne(0)==sent && Process.Cancel.WaitOne(0)==!sent && Installs==(sent?1:0)
             && Waiting==0 && acceptedDuringSave==sent,id+" helper before Save");
-        Check(Saves==(sent?1:0) && LastAutoUpdateRestartUtcTicks==(sent?UtcNow.Ticks:0)
-            && _autoApplyBlockedUntilUtcTicks==(sent?0:UtcNow.AddMinutes(30).Ticks)
-            && ui.Detached && _sendBusy==0 && _updateInstallBusy==0,id+" budget and cleanup");
+        Check(SimHub.Logging.ReportedSuccess==sent && _autoApplyBlockedUntilUtcTicks==(sent?0:UtcNow.AddMinutes(30).Ticks),id+" signal outcome and backoff");
+        bool charged=phase=="closed" || phase=="save";
+        Check(Saves==(charged?1:0) && LastAutoUpdateRestartUtcTicks==(charged?UtcNow.Ticks:0),id+" close budget");
+        Check(ui.Detached && _sendBusy==0 && _updateInstallBusy==0,id+" cleanup");
+        if(phase=="closed"){
+            // Preserve the first close's settings even if an early retry wrongly saves again.
+            File.Delete("first-close");
+            if(File.Exists("ConnectorSettings")) File.Move("ConnectorSettings","first-close");
+            new Host().Reopen(id,UtcNow,TimeSpan.FromMinutes(5),false);
+            new Host().Reopen(id,UtcNow,TimeSpan.FromHours(24)-TimeSpan.FromTicks(1),false);
+            new Host().Reopen(id,UtcNow,TimeSpan.FromHours(24),true);
+        }
+    }
+    void Reopen(string id,DateTime first,TimeSpan delay,bool eligible){
+        // Fresh STAGED host: only the saved setting survives, not the 30-minute RAM backoff.
+        const string key="first-close";
+        LastAutoUpdateRestartUtcTicks=File.Exists(key)?long.Parse(File.ReadAllText(key)):0;
+        UtcNow=first+delay;
+        id+=" reopen "+delay;
+        Check(LastAutoUpdateRestartUtcTicks==first.Ticks,id+" persisted brake");
+        var ui=Application.Current=new Application();
+        SimHub.Logging=new SimHub();
+        Process.Exited=Process.Unreadable=false;
+        Starts=Waiting=Installs=0; Worker=null; Acquired.Reset(); Proceed.Set();
+        Tick(false,0);
+        var call=Task.Run(()=>TryAutoApplyUpdate(!CanAutoRestart(),true));
+        if(!SpinWait.SpinUntil(()=>ui.Queue.Count>0 || call.IsCompleted,3000)) throw new Exception("reopen blocked");
+        if(ui.Queue.Count>0) ui.Drain();
+        if(!call.Wait(3000) || (Worker!=null && !Worker.Wait(3000))) throw new Exception("reopen stuck");
+        int expected=eligible?1:0;
+        Check(Starts==expected && ui.Calls==expected && ui.Closes==expected && Saves==expected
+            && LastAutoUpdateRestartUtcTicks==(eligible?UtcNow:first).Ticks,id+" close budget");
+        Check(Installs==expected && Waiting==0 && SimHub.Logging.ReportedSuccess==eligible,id+" handoff");
     }
     static int Main(){
         File.WriteAllText("stage.dll","x");
