@@ -29,15 +29,33 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   )
 $$;
 
+-- Consent can be withdrawn before relinking. Keep provenance separately,
+-- without retaining a customer ID or rating after withdrawal.
+CREATE TABLE rating_sync.last_write (
+  user_id uuid PRIMARY KEY REFERENCES public.profiles(user_id) ON DELETE CASCADE,
+  written_at timestamptz NOT NULL
+);
+ALTER TABLE rating_sync.last_write ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON rating_sync.last_write FROM PUBLIC, anon, authenticated, service_role;
 CREATE FUNCTION rating_sync.unlink() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   DELETE FROM rating_sync.consent WHERE user_id = OLD.user_id;
+  DELETE FROM rating_sync.last_write WHERE user_id = OLD.user_id
+    AND written_at = OLD.rating_updated_at;
+  IF FOUND AND NEW.rating_updated_at IS NOT DISTINCT FROM OLD.rating_updated_at
+      AND NEW.rating_source = 'imported' THEN
+    NEW.irating := NULL;
+    NEW.safety_rating := NULL;
+    NEW.rating_updated_at := NULL;
+    NEW.rating_source := 'self';
+  END IF;
+  DELETE FROM rating_sync.last_write WHERE user_id = OLD.user_id;
   RETURN NEW;
 END $$;
 REVOKE ALL ON FUNCTION rating_sync.customer(uuid), rating_sync.unlink()
   FROM PUBLIC, anon, authenticated, service_role;
-CREATE TRIGGER revoke_rating_sync AFTER UPDATE ON public.profiles
+CREATE TRIGGER revoke_rating_sync BEFORE UPDATE ON public.profiles
   FOR EACH ROW WHEN (OLD.iracing_id IS DISTINCT FROM NEW.iracing_id)
   EXECUTE FUNCTION rating_sync.unlink();
 
@@ -128,6 +146,10 @@ BEGIN
     WHERE p.user_id = p_owner_user_id AND p.iracing_id = customer::text
       AND (p.rating_updated_at IS NULL OR p.rating_updated_at < p_captured_at)
       AND (p.irating IS DISTINCT FROM ir::integer OR p.safety_rating IS DISTINCT FROM license);
+  IF FOUND THEN
+    INSERT INTO rating_sync.last_write VALUES (p_owner_user_id,p_captured_at)
+      ON CONFLICT (user_id) DO UPDATE SET written_at = excluded.written_at;
+  END IF;
   RETURN customer;
 END $$;
 

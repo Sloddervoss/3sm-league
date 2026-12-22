@@ -133,12 +133,19 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub',me::text,true);
   PERFORM update_own_racing_profile('123',2000,'D 2.00');
   ASSERT get_my_rating_sync();
+  ASSERT NOT set_my_rating_sync(false);
+  PERFORM update_own_racing_profile('789',NULL,NULL);
+  RESET ROLE;
+  ASSERT (SELECT irating IS NULL AND safety_rating IS NULL AND rating_updated_at IS NULL
+    AND rating_source='self' FROM profiles WHERE user_id=me);
+  SET LOCAL ROLE authenticated;
+  ASSERT set_my_rating_sync(true);
   PERFORM update_own_racing_profile(NULL,NULL,NULL);
   PERFORM update_own_racing_profile('123',NULL,NULL);
   ASSERT NOT get_my_rating_sync();
   SET LOCAL ROLE service_role;
   ASSERT simhub_self_rating(device,me,clock_timestamp(),sample) IS NULL;
-  ASSERT (SELECT irating = 6000 FROM profiles WHERE user_id = me);
+  ASSERT (SELECT irating IS NULL FROM profiles WHERE user_id = me);
   SET LOCAL ROLE authenticated;
   ASSERT set_my_rating_sync(true);
   ASSERT NOT set_my_rating_sync(false);
