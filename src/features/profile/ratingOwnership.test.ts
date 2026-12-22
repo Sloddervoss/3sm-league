@@ -7,6 +7,13 @@ import {
 } from "./ratingOwnership";
 
 describe("rating-herkomst", () => {
+  it("stuurt geen oude rating bij opnieuw opslaan met een verouderde profielcache", () => {
+    expect(ownRacingProfilePayload({
+      ratingSource: "imported", savedId: "123", iracingId: "456",
+      iratingInput: "1900", safetyRatingInput: "A 3.45",
+      currentIrating: 1900, currentSafetyRating: "A 3.45",
+    })).toEqual({ iracingId: "456", irating: null, safetyRating: null });
+  });
   it("valt terug op 'self' als de kolom leeg of onbekend is", () => {
     expect(normalizeRatingSource(null)).toBe("self");
     expect(normalizeRatingSource(undefined)).toBe("self");

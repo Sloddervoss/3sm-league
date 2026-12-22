@@ -200,8 +200,10 @@ const ProfilePage = () => {
   };
 
   useEffect(() => {
-    if (!profile || hydratedProfileRef.current === profile.user_id) return;
-    hydratedProfileRef.current = profile.user_id;
+    if (!profile) return;
+    const binding = JSON.stringify([profile.user_id, profile.iracing_id, profile.rating_source]);
+    if (hydratedProfileRef.current === binding) return;
+    hydratedProfileRef.current = binding;
     setDisplayName(profile.display_name || "");
     setIracingId(profile.iracing_id?.toString() ?? "");
     setIracingName(profile.iracing_name || "");
@@ -229,6 +231,7 @@ const ProfilePage = () => {
       // ratings met herkomst 'imported' staan, dus alleen de koppeling wijzigt.
       await updateOwnRacingProfileRpc(ownRacingProfilePayload({
         ratingSource: profile?.rating_source,
+        savedId: profile?.iracing_id?.toString() ?? null,
         iracingId,
         iratingInput: irating,
         safetyRatingInput: safetyRating,
@@ -236,9 +239,14 @@ const ProfilePage = () => {
         currentSafetyRating: profile?.safety_rating ?? null,
       }));
     },
-    onSuccess: () => {
+    onSuccess: async () => {
+      // Do not reuse the previous driver's editable draft on a second save.
+      if (iracingId.trim() !== (profile?.iracing_id?.toString() ?? "")) {
+        setIrating("");
+        setSafetyRating("");
+      }
+      await queryClient.invalidateQueries({ queryKey: ["profile", user?.id] });
       toast.success("Profiel opgeslagen!");
-      queryClient.invalidateQueries({ queryKey: ["profile", user?.id] });
     },
     onError: (err: unknown) => toast.error(profileWriteErrorMessage(err, "Profiel opslaan mislukt")),
   });

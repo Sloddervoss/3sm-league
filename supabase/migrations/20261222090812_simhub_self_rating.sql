@@ -61,10 +61,9 @@ CREATE TRIGGER revoke_rating_sync BEFORE UPDATE ON public.profiles
 
 CREATE FUNCTION public.get_my_rating_sync() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT EXISTS (
-    SELECT FROM rating_sync.consent c WHERE c.user_id = auth.uid()
-      AND c.customer_id = rating_sync.customer(c.user_id)
-  )
+  -- Show the saved preference even during a numeric collision, so the owner
+  -- can revoke it. The ingest RPC independently rejects ambiguous links.
+  SELECT EXISTS (SELECT FROM rating_sync.consent c WHERE c.user_id = auth.uid())
 $$;
 
 CREATE FUNCTION public.set_my_rating_sync(p_enabled boolean) RETURNS boolean

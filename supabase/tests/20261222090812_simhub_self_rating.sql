@@ -85,8 +85,16 @@ BEGIN
   UPDATE profiles SET iracing_id = '0123' WHERE user_id = other_id;
   SET LOCAL ROLE service_role;
   ASSERT simhub_self_rating(device,me,clock_timestamp(),NULL) IS NULL;
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub',me::text,true);
+  ASSERT get_my_rating_sync();
+  ASSERT NOT set_my_rating_sync(false);
   RESET ROLE;
   UPDATE profiles SET iracing_id = '456' WHERE user_id = other_id;
+  SET LOCAL ROLE authenticated;
+  ASSERT NOT get_my_rating_sync();
+  ASSERT set_my_rating_sync(true);
+  RESET ROLE;
   UPDATE simhub_devices SET revoked_at = now();
   SET LOCAL ROLE service_role;
   ASSERT simhub_self_rating(device,me,clock_timestamp(),sample) IS NULL;

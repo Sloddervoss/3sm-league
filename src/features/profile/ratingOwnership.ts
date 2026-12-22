@@ -45,6 +45,7 @@ export type OwnRacingProfilePayload = {
 export function ownRacingProfilePayload(input: {
   ratingSource: string | null | undefined;
   iracingId: string;
+  savedId?: string | null;
   iratingInput: string;
   safetyRatingInput: string;
   currentIrating: number | null;
@@ -53,6 +54,10 @@ export function ownRacingProfilePayload(input: {
   const iracingId = input.iracingId.trim() || null;
 
   if (!canEditRatingsFromSource(input.ratingSource)) {
+    // A repeat save after relinking may still have the old cached profile.
+    if (input.savedId !== undefined && iracingId !== input.savedId) {
+      return { iracingId, irating: null, safetyRating: null };
+    }
     return { iracingId, irating: input.currentIrating, safetyRating: input.currentSafetyRating };
   }
 
