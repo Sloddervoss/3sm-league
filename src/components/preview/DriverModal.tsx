@@ -1,6 +1,7 @@
 /**
  * DriverModal — driver profiel in popup
  */
+import { useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useTeams } from "@/hooks/data/useSharedQueries";
@@ -66,6 +67,92 @@ interface Props {
   driver: Driver;
 }
 
+const categories = [
+  ["sports_car", "Sports Car"],
+  ["formula_car", "Formula Car"],
+  ["oval", "Oval"],
+  ["dirt_oval", "Dirt Oval"],
+  ["dirt_road", "Dirt Road"],
+] as const;
+
+function DriverPerformance({ driver, winRate }: Props & { winRate: number }) {
+  const en = useLanguage().language === "en";
+  const label = en ? "iRacing category" : "iRacing-categorie";
+  const id = useId();
+  const [selected, setSelected] = useState(0);
+  const [category, name] = categories[selected];
+  const ratings = useQuery({
+    queryKey: ["driver-category-ratings", driver.user_id],
+    enabled: !!driver.user_id,
+    staleTime: 0,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("get_driver_category_ratings", { p_user_id: driver.user_id });
+      if (error) throw error;
+      return data;
+    },
+  });
+
+  // Never substitute the Sports Car profile for an absent discipline.
+  const sports = category === "sports_car";
+  const loading = !sports && ratings.isFetching;
+  const failed = !sports && ratings.isError;
+  const row = sports ? driver : (!loading && !failed ? ratings.data?.find(r => r.category === category) : undefined);
+  const rating = Number.isFinite(row?.irating) && row.irating > 0 ? row.irating : undefined;
+  const safety = row?.safety_rating?.trim();
+  const tier = iRatingTier(rating);
+  const missing = en ? "No data" : "Geen gegevens";
+  const status = loading ? (en ? "Loading…" : "Laden…") : failed ? (en ? "Unavailable" : "Niet beschikbaar") : missing;
+
+  return (
+    <>
+      <div className="ad-performance">
+        <h3><span className="ad-cut"/>iRacing performance</h3>
+        <div role="tablist" aria-label={label}>
+          {categories.map(([key, title], index) => (
+            <button type="button" role="tab" key={key} aria-selected={index === selected}
+              aria-controls={id} tabIndex={index === selected ? 0 : -1}
+              onClick={() => setSelected(index)}
+              onKeyDown={event => {
+                const last = categories.length - 1;
+                let next: number;
+                switch (event.key) {
+                  case "ArrowLeft": next = index === 0 ? last : index - 1; break;
+                  case "ArrowRight": next = index === last ? 0 : index + 1; break;
+                  case "Home": next = 0; break;
+                  case "End": next = last; break;
+                  default: return;
+                }
+                event.preventDefault();
+                setSelected(next);
+                event.currentTarget.parentElement.querySelectorAll("button")[next].focus();
+              }}>
+              {title}
+            </button>
+          ))}
+        </div>
+        <select aria-label={label} aria-controls={id} value={category}
+          onChange={event => setSelected(event.target.selectedIndex)}>
+          {categories.map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+        </select>
+      </div>
+      <div className="ad-panel" id={id} role="tabpanel" aria-label={name} tabIndex={0} aria-live="polite" aria-busy={loading}>
+        <div className="ad-rating">
+          <div className="ad-row">iRating <em style={{ color: rating ? tier.color : "var(--ink)" }}>{rating ? tier.label : status}</em>
+            <b className={rating ? undefined : "ad-missing"}>{rating?.toLocaleString() ?? "—"}</b>
+          </div>
+          <div className="ad-bar"><i style={{ width: `${Math.min(100, (rating ?? 0) / 80)}%`, color: tier.color }}/></div>
+          <div className="ad-scale"><span>0</span><span>8000+</span></div>
+        </div>
+        <div className="ad-bottom">
+          <span><Shield size={14}/>Safety Rating <b style={{ color: SAFETY_COLOR[safety?.split(" ")[0]] || "#9ca3af" }}>{safety || "—"}</b></span>
+          <span><Zap size={13}/>{winRate}% win</span>
+        </div>
+      </div>
+    </>
+  );
+}
+
 const DriverModal = ({ driver }: Props) => {
   const en = useLanguage().language === "en";
   const { data: teams = [] } = useTeams();
@@ -98,9 +185,6 @@ const DriverModal = ({ driver }: Props) => {
   const team         = teams.find((t) => t.id === driver.team_id);
   const teamColor    = team?.color || "#f97316";
 
-  const safetyLetter = (driver.safety_rating || "").split(" ")[0] || "?";
-  const safColor     = SAFETY_COLOR[safetyLetter] || "#6b7280";
-  const ir           = iRatingTier(driver.irating);
   const name         = driver.display_name || driver.iracing_name || "Unknown";
 
   const wins       = raceResults.filter((r) => r.position === 1).length;
@@ -139,15 +223,7 @@ const DriverModal = ({ driver }: Props) => {
           <div><b>{raceResults.length}</b>Races</div><div><b style={{color:"#ffd36b"}}>{wins}</b>Wins</div><div><b>{podiums}</b>Podiums</div>
           <div><b>{bestFinish ? `P${bestFinish}` : "—"}</b>{en ? "Best" : "Beste"}</div><div><b style={{color:"#cf9aff"}}>{fastestLaps}</b>{en ? "Fastest laps" : "Snelste ronden"}</div><div><b>{avgInc}</b>Inc/race</div>
         </div>
-        <h3><span className="ad-cut"/>iRacing performance</h3>
-        <div className="ad-panel">
-          {!!driver.irating && <div className="ad-rating">
-            <div className="ad-row">iRating <em style={{color:ir.color}}>{ir.label}</em><b>{driver.irating.toLocaleString()}</b></div>
-            <div className="ad-bar"><i style={{width:`${Math.min(100,driver.irating / 80)}%`,color:ir.color}}/></div>
-            <div className="ad-scale"><span>0</span><span>8000+</span></div>
-          </div>}
-          <div className="ad-bottom">{driver.safety_rating && <span><Shield size={14}/>Safety Rating <b style={{color:safColor}}>{driver.safety_rating}</b></span>}<span><Zap size={13}/>{winRate}% win</span></div>
-        </div>
+        <DriverPerformance key={driver.user_id} driver={driver} winRate={winRate} />
         <h3><span className="ad-cut"/>{en ? "Race history" : "Racehistorie"}</h3>
         {raceResults.length ? <div className="ad-history">
           <div className="ad-head"><span>Pos</span><span>Race</span><span>Pts</span><span>FL</span><span>Inc</span></div>
