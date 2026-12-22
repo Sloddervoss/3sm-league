@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.110.7";
 import { assertAllowedOrigin, consumeEdgeRateLimit, deviceToken, jsonResponse, readBoundedJson, sha256Hex } from "../_shared/simhub.ts";
+import { selfRatingAck } from "./selfRating.ts";
 import { pitVisitCapability } from "./pitVisitCapability.ts";
 import { privateWearEvidence, wearReady } from "./wearEvidenceV1.ts";
 import { tyreLayouts } from "./tyreLayouts.generated.ts";
@@ -168,6 +169,11 @@ Deno.serve(async (request) => {
         }
       }
       const observationMode = observationCaptureMode(OBSERVATION_V1_ENABLED, observationCapability);
+      // Keep private fields out of normalization, unknown-key logs and team history.
+      const { selfRatingProbe, selfRating } = root;
+      delete root.selfRatingProbe;
+      delete root.selfRating;
+      delete root.selfRatingUserId; // response-only; ignore forged input
       const context = await resolveTelemetryContext(token, rawBody, contextClient, sha256Hex, {
         observationCapture: observationMode,
       });
@@ -279,6 +285,8 @@ Deno.serve(async (request) => {
         return jsonResponse(request, { error: "internal_error", measurements, aggregates: aggregateStatus }, 500);
       }
 
+      const pendingRating = selfRatingAck(context, root.source, selfRatingProbe, selfRating,
+        (args, signal) => service.rpc("simhub_self_rating", args).abortSignal(signal));
       const canCaptureWear = () => WEAR_ENABLED && observationMode === "on" &&
         wearReady(row, context.normalized!.capturedAt, context.deviceId, context.ownerUserId, observationCapability, started);
 
@@ -451,6 +459,7 @@ Deno.serve(async (request) => {
       const pitVisitsV1 = pendingVisit && await pendingVisit;
       const upgrade = await pendingUpgrade;
       const lineV1 = await pendingLine;
+      const ratingAck = await pendingRating;
       // Optional history work can outlive a grant. Never advertise facts on
       // a stale response or issue a second grant query to refresh it.
       const grantAge = performance.now() - visitStarted;
@@ -459,6 +468,7 @@ Deno.serve(async (request) => {
       return jsonResponse(request, {
         accepted: true,
         receivedAt: row.received_at,
+        ...ratingAck,
         measurements,
         aggregates: aggregateStatus,
         ...(lineV1 && observationCapability.available ? { lineV1: true } : {}),
