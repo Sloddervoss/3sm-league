@@ -125,7 +125,7 @@ Deno.test("private self rating is isolated from V3 persistence and its ACK", asy
       equal(args, []);
     }
     for (
-      const value of [null, sample, {
+      const value of [null, sample, ...["formula_car", "oval", "dirt_oval", "dirt_road"].map(category => ({ ...sample, category })), {
         ...sample,
         carIdx: 63,
         driverCarIdx: 63,
@@ -154,6 +154,10 @@ Deno.test("private self rating is isolated from V3 persistence and its ACK", asy
         { userId: 0 },
         { userId: null },
         { category: "road" },
+        { category: "Formula" },
+        { category: null },
+        { category: ["oval"] },
+        { category: "oval " },
         { iRating: 1 },
         { iRating: 20001 },
         { iRating: 2.5 },

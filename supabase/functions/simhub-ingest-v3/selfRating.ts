@@ -21,14 +21,16 @@ function validSample(value: unknown) {
   const { carIdx, safetyRating, licenseClass } = value;
   return integer(value.userId, 1, 2147483647) && integer(carIdx, 0, 63) &&
     value.playerCarIdx === carIdx && value.driverCarIdx === carIdx &&
-    value.category === "sports_car" && integer(value.iRating, 2, 20000) &&
+    typeof value.category === "string" &&
+    ["sports_car", "formula_car", "oval", "dirt_oval", "dirt_road"].includes(value.category) &&
+    integer(value.iRating, 2, 20000) &&
     typeof licenseClass === "string" && ["A", "B", "C", "D", "R"].includes(licenseClass) &&
     typeof safetyRating === "number" && safetyRating >= 1 && safetyRating <= 4.99 &&
     Math.round(safetyRating * 100) / 100 === safetyRating;
 }
 
 // Called only after simhub_persist_v3 accepted this frame. SDK-only evidence
-// (occupant, spectator, replay) stays with the sender; SQL rechecks consent,
+// (occupant, spectator, replay) stays with the sender; SQL rechecks the link,
 // freshness, device ownership and the sample against the owner's verified ID.
 export async function selfRatingAck(
   context: ResolvedTelemetryContext,
