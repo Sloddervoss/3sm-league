@@ -803,12 +803,24 @@ namespace ThreeSM.EnduranceConnector
             return value;
         }
 
+        // For identity ACKs, verify the original token rather than a rounded double.
+        internal static int AcceptedPositiveId(string json, string member)
+        {
+            var reader = new JsonReader(json, 0) { IdMember = member };
+            var root = reader.ReadValue(0) as Dictionary<string, object>;
+            object accepted;
+            return root != null && reader.AtEnd() && root.TryGetValue("accepted", out accepted)
+                && true.Equals(accepted) ? reader.PositiveId : 0;
+        }
+
         private sealed class JsonReader
         {
             private readonly string _text;
             private int _index;
             private const int MaxDepth = 32;
             internal int ObservationBytes { get; private set; }
+            internal string IdMember;
+            internal int PositiveId;
 
             public JsonReader(string text, int index)
             {
@@ -858,6 +870,13 @@ namespace ThreeSM.EnduranceConnector
                     if (result.ContainsKey(key)) throw new FormatException("dubbele sleutel");
                     int start = _index;
                     result.Add(key, ReadValue(depth + 1));
+                    if (depth == 0 && key == IdMember)
+                    {
+                        var token = _text.Substring(start, _index - start).TrimStart(' ', '\r', '\n', '\t');
+                        if (token.Length > 0 && token[0] != '0')
+                            int.TryParse(token, System.Globalization.NumberStyles.None,
+                                System.Globalization.CultureInfo.InvariantCulture, out PositiveId);
+                    }
                     if (depth == 0 && key == "observation")
                         ObservationBytes = Encoding.UTF8.GetByteCount(_text.Substring(start, _index - start));
                     SkipWhitespace();

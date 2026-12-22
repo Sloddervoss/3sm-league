@@ -18,6 +18,8 @@ namespace ThreeSM.EnduranceConnector
                 && ObservationRules.IsUuid(Binding.CaptureDeviceId) && ObservationRules.IsUuid(Binding.CaptureOwnerUserId);
             BindingKey = MeasurementOutbox.BindingKey(Binding);
         }
+        // Opaque per-pair scope: a short-lived grant must not retain an old token.
+        internal readonly object RatingScope = new object();
         internal string Token { get; private set; }
         public ObservationPairingBinding Binding { get; private set; }
         public bool HasAuthorization { get; }

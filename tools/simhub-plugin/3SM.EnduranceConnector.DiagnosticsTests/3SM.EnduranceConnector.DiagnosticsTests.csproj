@@ -33,6 +33,7 @@
     <Compile Include="..\3SM.EnduranceConnector\TyreZoneReader.cs" Link="TyreZoneReader.cs" />
     <Compile Include="..\3SM.EnduranceConnector\TyreSnapshotTracker.cs" Link="TyreSnapshotTracker.cs" />
     <Compile Include="..\3SM.EnduranceConnector\RawChannelReader.cs" Link="RawChannelReader.cs" />
+    <Compile Include="..\3SM.EnduranceConnector\SelfRatingSync.cs" Link="SelfRatingSync.cs" />
     <Compile Include="..\3SM.EnduranceConnector\PitwallWire.cs" Link="PitwallWire.cs" />
     <!-- Automodel per tegenstander uit DriverInfo (objectboom of YAML). Puur. -->
     <Compile Include="..\3SM.EnduranceConnector\OpponentCarName.cs" Link="OpponentCarName.cs" />

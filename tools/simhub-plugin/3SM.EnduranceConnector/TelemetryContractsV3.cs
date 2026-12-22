@@ -30,6 +30,7 @@ namespace ThreeSM.EnduranceConnector
         /// </summary>
         [DataMember(Name = "pitVisits", Order = 21, EmitDefaultValue = false)] public List<V3PitVisit> PitVisits { get; set; }
         [IgnoreDataMember] internal object VisitConsent;
+        [IgnoreDataMember] internal SelfRatingSync.Offer RatingOffer;
         /// <summary>
         /// 0.7.6.7 additief — live sectorklok, afgeleid uit baanpositie. Geen
         /// SDK-sectortijd: de klok loopt mee binnen de sector. Ontbreekt het blok,

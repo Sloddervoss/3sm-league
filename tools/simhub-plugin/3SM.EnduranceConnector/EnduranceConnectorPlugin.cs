@@ -74,6 +74,7 @@ namespace ThreeSM.EnduranceConnector
         private readonly WearLaunchGate _wearLaunch = new WearLaunchGate();
         private readonly Stopwatch _sendClock = Stopwatch.StartNew();
         private readonly Stopwatch _stintClock = new Stopwatch();
+        private readonly SelfRatingSync _selfRating = new SelfRatingSync();
         private readonly PaceCaptureBuffer _paceCapture = new PaceCaptureBuffer();
         private readonly LapAttributionEngine _lapAttribution = new LapAttributionEngine();
         private readonly List<LapTimeDto> _pendingLapTimes = new List<LapTimeDto>();
@@ -1013,7 +1014,12 @@ namespace ThreeSM.EnduranceConnector
                     }
                     DiagnosticsObservation observation;
                     envelope = null;
-                    if (central) envelope = CaptureV3(pluginManager, data, isInCar, out observation);
+                    if (central)
+                    {
+                        envelope = CaptureV3(pluginManager, data, isInCar, out observation);
+                        envelope.RatingOffer = _selfRating.Capture(RatingAuthority(producerIdentity), envelope,
+                            data.NewData, _sendClock.ElapsedMilliseconds);
+                    }
                     else localEnvelope = Capture(pluginManager, data, false, isInCar, out observation);
                     if(envelope!=null && _controlClient!=null && _controlClient.Current.FeatureEnabled("paceCapture"))
                       {
@@ -2982,6 +2988,24 @@ namespace ThreeSM.EnduranceConnector
             catch (Exception) { }
         }
 
+        private ObservationProducerIdentity RatingAuthority(ObservationProducerIdentity identity)
+        {
+            return Volatile.Read(ref _ending) == 0 && Volatile.Read(ref _pairingBusy) == 0
+                && Settings != null && Settings.UseCentralRelay && identity != null
+                && _observationHost != null && identity == _observationHost.Snapshot()
+                && identity.HasAuthorization && identity.Token == _deviceToken
+                && !Settings.ObservationPairingGenerationPoisoned
+                && ObservationBindingFence.SameBinding(Settings.ObservationBinding(), identity.Binding) ? identity : null;
+        }
+
+        private string FinalizeV3(string body, PaceCaptureFrame pace, TelemetryEnvelopeV3 envelope, ObservationProducerIdentity identity)
+        {
+            var normal = PitwallWire.AppendWithinBudget(PaceCaptureBuffer.AppendWithinBudget(body, pace),
+                envelope.StopEvidence, MaxPayloadBytes);
+            return envelope.RatingOffer == null ? normal : _selfRating.Append(normal, envelope.RatingOffer,
+                RatingAuthority(identity), _sessionId, _sendClock.ElapsedMilliseconds);
+        }
+
         private async Task SendV3Async(TelemetryEnvelopeV3 envelope, Uri endpoint, string token,
             ObservationProducerIdentity identity, CancellationToken cancellationToken)
         {
@@ -3000,12 +3024,14 @@ namespace ThreeSM.EnduranceConnector
                     try { return SerializePermittedTelemetry(envelope, identity); }
                     finally { envelope.PaceCapture = pace; }
                 }, endpoint, identity, attemptUtc,
-                    body => PitwallWire.AppendWithinBudget(PaceCaptureBuffer.AppendWithinBudget(body, pace),
-                        envelope.StopEvidence, MaxPayloadBytes),
+                    body => FinalizeV3(body, pace, envelope, identity),
                     () => SendLegacyV3Async(envelope, endpoint, token, identity, cancellationToken), cancellationToken,
                     () => WearEvidenceValid(envelope, identity)).ConfigureAwait(false);
                 if (result != null)
                 {
+                    if (envelope.RatingOffer != null && !cancellationToken.IsCancellationRequested)
+                        _selfRating.Complete(envelope.RatingOffer, RatingAuthority(identity), _sessionId,
+                            result.RatingAck, _sendClock.ElapsedMilliseconds);
                     var wasRequired = UpdateRequired;
                     _rejections.Record(envelope.TransportSessionId, result.HttpStatus, _sendClock.ElapsedMilliseconds, result.UpdateRequired);
                     if (wasRequired != UpdateRequired) NotifyUpdateWarning();
@@ -3052,8 +3078,7 @@ namespace ThreeSM.EnduranceConnector
                     envelope.PaceCapture = null; // core and outbox have priority
                     var pending = MeasurementSender.LaunchLegacyV3(_http, request, _wearLaunch, _measurementSender,
                         () => SerializePermittedTelemetry(envelope, identity),
-                        body => PitwallWire.AppendWithinBudget(PaceCaptureBuffer.AppendWithinBudget(body, pace),
-                            envelope.StopEvidence, MaxPayloadBytes),
+                        body => FinalizeV3(body, pace, envelope, identity),
                         MaxPayloadBytes, attemptUtc, cancellationToken, out measurementPlan,
                         () => WearEvidenceValid(envelope, identity));
                     using (var response = await pending.ConfigureAwait(false))
@@ -3068,6 +3093,9 @@ namespace ThreeSM.EnduranceConnector
                         // Alleen een echt gelezen antwoord kan een bevestiging per rij bevatten.
                         responseBody = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                         readinessHttpStatus = (int)response.StatusCode;
+                        if (envelope.RatingOffer != null && !cancellationToken.IsCancellationRequested)
+                            _selfRating.Complete(envelope.RatingOffer, RatingAuthority(identity), _sessionId,
+                                SelfRatingSync.ReadAck(readinessHttpStatus, responseBody), _sendClock.ElapsedMilliseconds);
                         ObserveVisitResponse(visitRequest, cancellationToken.IsCancellationRequested ? 0 : readinessHttpStatus, responseBody);
                         ObserveObservationReadiness(readinessRequest, (int)response.StatusCode, responseBody);
                     }

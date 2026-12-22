@@ -396,6 +396,7 @@ internal static class FaseDTests
             if (string.Equals(args[0], "--only-driver-ratings", StringComparison.Ordinal))
             {
                 Group("DriverRatingTests", () => DriverRatingTests.Run(Check));
+                Group("SelfRatingTests", () => SelfRatingTests.Run(Check));
                 Console.WriteLine("SUMMARY PASS=" + passed + " FAIL=" + failed);
                 return failed == 0 ? 0 : 1;
             }
@@ -551,6 +552,7 @@ internal static class FaseDTests
             baselineChecks += Group("RejectionTests", () => RejectionTests.Run(Check));
             baselineChecks += Group("FlagMappingTests", () => FlagMappingTests.Run(Check));
             baselineChecks += Group("DriverRatingTests", () => DriverRatingTests.Run(Check));
+            baselineChecks += Group("SelfRatingTests", () => SelfRatingTests.Run(Check));
             baselineChecks += Group("OpponentCarNameTests", () => OpponentCarNameTests.Run(Check));
             baselineChecks += Group("CaptureNullSemanticsTests", () => CaptureNullSemanticsTests.Run(Check));
             baselineChecks += Group("UpdatePathTests", () => UpdatePathTests.Run(Check));
