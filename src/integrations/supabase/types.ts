@@ -2604,6 +2604,14 @@ export type Database = {
         Args: { p_action: string; p_discord_id: string; p_race_id: string }
         Returns: string
       }
+      get_driver_category_ratings: {
+        Args: { p_user_id: string }
+        Returns: {
+          category: string
+          irating: number
+          safety_rating: string
+        }[]
+      }
       get_driver_sp: {
         Args: { p_league_id?: string; p_user_id: string }
         Returns: number
