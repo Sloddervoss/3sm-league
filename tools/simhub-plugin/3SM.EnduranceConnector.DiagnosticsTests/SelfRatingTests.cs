@@ -190,7 +190,7 @@ internal static class SelfRatingTests
             x => x.Edit = s => s.Replace(" Drivers:", " Drivers:\n - UserID: 42"),
             x => { x.Telemetry["IsOnTrack"] = x.Telemetry["IsOnTrackCar"] = false; x.Telemetry["IsReplayPlaying"] = true; },
             x => x.Id = Pair(), x => x.Id = null, x => x.Frame.TransportSessionId = "changed", x => x.Frame.Session.IsInCar = false,
-            x => x.Weekend["Category"] = "Road", x => x.Weekend["Category"] = "Formula", x => x.Weekend["SimMode"] = "replay",
+            x => x.Weekend["Category"] = "Road", x => x.Weekend["Category"] = "FormulaCar", x => x.Weekend["SimMode"] = "replay",
             x => x.Weekend.Remove("Category"), x => x.Telemetry["IsReplayPlaying"] = true, x => x.Telemetry.Remove("IsOnTrack"),
             x => x.Telemetry["IsOnTrackCar"] = 0, x => x.Telemetry["PlayerCarIdx"] = 7.1, x => x.Driver["DriverCarIdx"] = 6,
             x => x.Driver["DriverUserID"] = 91, x => x.Driver.Remove("DriverUserID"), x => x.Driver["PaceCarIdx"] = 7,
@@ -223,6 +223,40 @@ internal static class SelfRatingTests
         Test(f.Capture(500) == null, "late response cannot grant another pair");
         f = new Fixture(); f.Grant(); offer = f.Capture(500); f.Send(offer, 500); f.Complete(offer, 0, 501);
         Test(f.Capture(1000) == null, "no sample retry after revocation");
+        // iRDashies test-data/1783998516193 uses Formula, not FormulaCar;
+        // racedirector/iracing.rs b_mustang_bristol_race.ibt uses Oval.
+        foreach (var (sdk, category) in new[] {
+            ("SportsCar", "sports_car"), ("Formula", "formula_car"), ("Oval", "oval"),
+            ("DirtOval", "dirt_oval"), ("DirtRoad", "dirt_road") })
+        {
+            f = new Fixture(); f.Weekend["Category"] = sdk;
+            f.Grant();
+            using var body = JsonDocument.Parse(f.Send(f.Capture(500), 500));
+            Test(body.RootElement.TryGetProperty("selfRating", out var rating)
+                && rating.EnumerateObject().Count() == 8 && rating.GetProperty("category").GetString() == category
+                && rating.GetProperty("iRating").GetInt32() == 1900, "SDK to wire: " + sdk);
+            f = new Fixture(); f.Weekend["Category"] = sdk; f.Grant(); f.Own["UserID"] = 91;
+            Test(f.Capture(500) == null, "reject swapped driver: " + sdk);
+        }
+        foreach (var bad in new[] { "Road", "FormulaCar", "formula", "Dirt Road", "dirt_oval", "OvalX", "", null })
+        {
+            f = new Fixture(); f.Weekend["Category"] = bad;
+            Test(f.Capture(0) == null, "no discovery for unknown SDK category: " + bad);
+        }
+        f = new Fixture(); f.Grant(); f.Weekend["Category"] = "Formula";
+        Test(f.Capture(500) == null, "no grant reuse across category change with same sub-session ID");
+        probe = f.Capture(60000);
+        Test(f.Send(probe, 60000) == "{\"selfRatingProbe\":true}", "changed category requires fresh probe");
+        f.Complete(probe, 42, 60001);
+        offer = f.Capture(60500);
+        Test(offer?.Value?.Category == "formula_car", "new category after fresh ACK");
+        f.Send(offer, 60500); f.Complete(offer, 42, 60501);
+        f.Weekend["SubSessionID"] = 24; f.Weekend["Category"] = "Oval";
+        Test(f.Send(f.Capture(120000), 120000).Contains("selfRatingProbe"), "session switch resets delivered flag");
+        f = new Fixture(); f.Grant(); f.Weekend["Category"] = "Road";
+        Test(f.Capture(500) == null, "unknown category after grant fails closed");
+        f.Weekend["Category"] = "SportsCar";
+        Test(f.Capture(5500) == null, "unknown category invalidates prior grant");
         Http(Test).GetAwaiter().GetResult();
         return n;
     }

@@ -19,7 +19,7 @@ namespace ThreeSM.EnduranceConnector
             [DataMember(Name = "playerCarIdx")] internal int Player;
             [DataMember(Name = "driverCarIdx")] internal int Driver;
             [DataMember(Name = "carIdx")] internal int Car;
-            [DataMember(Name = "category")] internal string Category = "sports_car";
+            [DataMember(Name = "category")] internal string Category;
             [DataMember(Name = "iRating")] internal int Rating;
             [DataMember(Name = "licenseClass")] internal string License;
             [DataMember(Name = "safetyRating")] internal decimal Safety;
@@ -35,6 +35,7 @@ namespace ThreeSM.EnduranceConnector
         private object _pair;
         private string _transport;
         private int _subSession;
+        private string _category;
         private long _nextProbe, _expires;
         private int _expected, _probeTick;
         private long _nextRead;
@@ -72,15 +73,30 @@ namespace ThreeSM.EnduranceConnector
                 var weekend = new Fields();
                 var info = new Fields();
                 var rows = new List<Fields>();
-                if (!Session(image.RatingSessionInfo(), weekend, info, rows, player, _expected)) return null;
+                // Restore a grant only after proving the same session and discipline.
+                // Missing, duplicate or unrecognized metadata must not carry it forward.
+                var expected = _expected;
+                _expected = 0;
+                if (!Session(image.RatingSessionInfo(), weekend, info, rows, player, expected)) return null;
                 var sub = Integer(weekend, "SubSessionID");
-                if (sub < 1 || weekend["Category"] != "SportsCar" || weekend["SimMode"] != "full") return null;
-                if (sub != _subSession)
+                if (sub < 1 || weekend["SimMode"] != "full") return null;
+                string category;
+                switch (weekend["Category"])
+                {
+                    case "SportsCar": category = "sports_car"; break;
+                    case "Formula": category = "formula_car"; break;
+                    case "Oval": category = "oval"; break;
+                    case "DirtOval": category = "dirt_oval"; break;
+                    case "DirtRoad": category = "dirt_road"; break;
+                    default: return null;
+                }
+                if (sub != _subSession || category != _category)
                 {
                     _subSession = sub;
-                    _expected = 0;
+                    _category = category;
                     _delivered = false;
                 }
+                else _expected = expected;
                 int pace = Integer(info, "PaceCarIdx");
                 if (_delivered || Integer(info, "DriverCarIdx") != player || pace == player || pace >= 128
                     || (pace < 0 && info["PaceCarIdx"] != "-1")) return null;
@@ -92,7 +108,7 @@ namespace ThreeSM.EnduranceConnector
                     return _pending = new Offer { Captured = now };
                 }
                 if (image.TickCount <= _probeTick) return null;
-                var sample = ReadOwnDriver(info, rows, player, _expected);
+                var sample = ReadOwnDriver(info, rows, player, _expected, category);
                 return sample == null ? null : (_pending = new Offer { Captured = now, Value = sample });
             }
             catch { return null; } // A malformed SDK tree must not cost a normal frame.
@@ -172,7 +188,7 @@ namespace ThreeSM.EnduranceConnector
 
         // DriverUserID is the local user, not
         // necessarily the driver currently occupying a shared car.
-        private static Sample ReadOwnDriver(Fields info, List<Fields> rows, int player, int expected)
+        private static Sample ReadOwnDriver(Fields info, List<Fields> rows, int player, int expected, string category)
         {
             if (Integer(info, "DriverUserID") != expected) return null;
             Fields own = null;
@@ -194,7 +210,7 @@ namespace ThreeSM.EnduranceConnector
             var license = "RDCBA"[(level - 1) / 4].ToString();
             if (own.TryGetValue("LicString", out var text) && text != license + " " + (sr / 100m).ToString("0.00", CultureInfo.InvariantCulture)) return null;
             return new Sample { User = expected, Player = player, Driver = player, Car = player,
-                Rating = rating, License = license, Safety = sr / 100m };
+                Category = category, Rating = rating, License = license, Safety = sr / 100m };
         }
 
         private static int Integer(Fields source, string key)
