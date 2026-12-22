@@ -399,6 +399,8 @@ def main():
             'var normal = PitwallWire.AppendWithinBudget(PaceCaptureBuffer.AppendWithinBudget(body, pace), envelope.StopEvidence, MaxPayloadBytes); '
             'return envelope.RatingOffer == null ? normal : _selfRating.Append(normal, envelope.RatingOffer, RatingAuthority(identity), _sessionId, _sendClock.ElapsedMilliseconds);')
         and 'envelope.RatingOffer = _selfRating.Capture(RatingAuthority(producerIdentity), envelope,' in method(plugin_source, 'DataUpdate')
+        and 'ReadRatingSdk, _sendClock.ElapsedMilliseconds)' in method(plugin_source, 'DataUpdate')
+        and 'return _irSdk?.RatingSnapshot();' in method(plugin_source, 'ReadRatingSdk')
         and 'result.RatingAck = SelfRatingSync.ReadAck(response.HttpStatus, response.Body);' in strip_comments(read(PLUGIN / 'ObservationSend.cs'))
         and '_selfRating.Complete(envelope.RatingOffer, RatingAuthority(identity), _sessionId, result.RatingAck,' in send
         and send.endswith('finally { Volatile.Write(ref _sendBusy, 0); }')

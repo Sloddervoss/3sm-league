@@ -57,6 +57,8 @@ class Wiring(unittest.TestCase):
             ('W06', PLUGIN, '}, endpoint, identity, attemptUtc,', '}, endpoint, null, attemptUtc,'),
             ('W06', FRAME, 'body = finalized;', 'body = buildCore();'),
             ('W06', PLUGIN, '_selfRating.Capture(RatingAuthority(producerIdentity)', '_selfRating.Capture(null'),
+            ('W06', PLUGIN, 'ReadRatingSdk, _sendClock.ElapsedMilliseconds)', 'null, _sendClock.ElapsedMilliseconds)'),
+            ('W06', PLUGIN, 'return _irSdk?.RatingSnapshot();', 'return null;'),
             ('W06', PLUGIN, '_selfRating.Append(normal,', '_selfRating.Append(body,'),
             ('W06', SEND, 'result.RatingAck = SelfRatingSync.ReadAck', 'result.RatingAck = Other.ReadAck'),
             ('W06', PLUGIN, 'var ack = MeasurementAckParser.Parse(responseBody, plan.Batch);', 'return; var ack = MeasurementAckParser.Parse(responseBody, plan.Batch);'),

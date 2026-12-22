@@ -1018,7 +1018,7 @@ namespace ThreeSM.EnduranceConnector
                     {
                         envelope = CaptureV3(pluginManager, data, isInCar, out observation);
                         envelope.RatingOffer = _selfRating.Capture(RatingAuthority(producerIdentity), envelope,
-                            data.NewData, _sendClock.ElapsedMilliseconds);
+                            ReadRatingSdk, _sendClock.ElapsedMilliseconds);
                     }
                     else localEnvelope = Capture(pluginManager, data, false, isInCar, out observation);
                     if(envelope!=null && _controlClient!=null && _controlClient.Current.FeatureEnabled("paceCapture"))
@@ -2541,6 +2541,12 @@ namespace ThreeSM.EnduranceConnector
                 SimHub.Logging.Current.Warn("3SM iRacing-SDK: lezing mislukt (niet-blokkerend): " + error.Message);
                 return null;
             }
+        }
+
+        private IrSdkImage ReadRatingSdk()
+        {
+            lock (_settingsGate) if (Settings?.IrSdkDirectRead != true) return null;
+            return _irSdk?.RatingSnapshot();
         }
 
         /// <summary>

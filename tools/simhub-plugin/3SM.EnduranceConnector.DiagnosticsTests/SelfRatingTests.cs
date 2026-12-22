@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using ThreeSM.EnduranceConnector;
@@ -39,8 +40,58 @@ internal static class SelfRatingTests
             Frame.TransportSessionId = "simhub-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
             Driver["Drivers"] = new[] { Other, Own };
         }
-        internal SelfRatingSync.Offer Capture(long now) => Sync.Capture(Id, Frame,
-            new { RawData = new { Telemetry, SessionData = new { WeekendInfo = Weekend, DriverInfo = Driver } } }, now);
+        // teamtactics/data/lime-r.txt supplies the SDK YAML indentation and document
+        // markers. iRDashies GT3 Sprint Arrays session.json supplies the SportsCar
+        // schema; telemetry.json has scalar types 2/1/1/1 and is a replay (negative
+        // control below). IDs, ratings, tick and active driving are synthetic.
+        internal Func<string,string> Edit = s => s;
+        internal Action<byte[]> Damage = _ => { };
+        internal int Tick = 100;
+        internal SelfRatingSync.Offer Capture(long now) => Sync.Capture(Id, Frame, Image, now);
+
+        IrSdkImage Image()
+        {
+            var yaml = new StringBuilder("---\nWeekendInfo:\n");
+            void Fields(Row row, string indent)
+            {
+                foreach (var kv in row.Where(kv => kv.Key != "Drivers"))
+                    yaml.Append(indent).Append(kv.Key).Append(": ").Append(kv.Value).Append('\n');
+            }
+            Fields(Weekend, " ");
+            yaml.Append("\nSessionInfo:\n Sessions:\n - SessionNum: 0\n\nDriverInfo:\n");
+            Fields(Driver, " ");
+            yaml.Append(" Drivers:\n");
+            foreach (var row in (Row[])Driver["Drivers"])
+            {
+                int start = yaml.Length;
+                Fields(row, "   ");
+                yaml[start + 1] = '-';
+            }
+            var text = Encoding.ASCII.GetBytes(Edit(yaml.Append("\nSplitTimeInfo:\n Sectors:\n...\n").ToString()) + "\0");
+            var bytes = new byte[1024 + text.Length];
+            void I(int at, int value) => BitConverter.GetBytes(value).CopyTo(bytes, at);
+            I(0, 2); I(4, 1); I(8, 60); I(12, 9); I(16, text.Length); I(20, 1024);
+            I(24, Telemetry.Count); I(28, 112); I(32, 2); I(36, 16);
+            I(48, 1); I(52, 800); I(64, Tick++); I(68, 816);
+            int n = 0;
+            foreach (var kv in Telemetry)
+            {
+                int at = 112 + n * 144;
+                I(at, kv.Value is int ? 2 : kv.Value is bool ? 1 : 4);
+                I(at + 4, n * 4); I(at + 8, 1);
+                Encoding.ASCII.GetBytes(kv.Key).CopyTo(bytes, at + 16);
+                I(816 + n++ * 4, Convert.ToInt32(kv.Value));
+            }
+            text.CopyTo(bytes, 1024);
+            Damage(bytes);
+            using var map = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(null, bytes.Length);
+            using var view = map.CreateViewAccessor();
+            using var reader = new IrSdkMemoryReader();
+            typeof(IrSdkMemoryReader).GetField("_view", System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic).SetValue(reader, view);
+            view.WriteArray(0, bytes, 0, bytes.Length);
+            return reader.RatingSnapshot();
+        }
         internal string Send(SelfRatingSync.Offer offer, long now, string body = "{}") => Sync.Append(body, offer, Id, Frame.TransportSessionId, now);
         internal void Complete(SelfRatingSync.Offer offer, int user, long now) => Sync.Complete(offer, Id, Frame.TransportSessionId, user, now);
         internal void Grant()
@@ -51,10 +102,53 @@ internal static class SelfRatingTests
         }
     }
 
+    // Optional external GT3 Sprint Arrays replay; never copy identities into the
+    // repo, exported HTTP fixtures or test output. Only the driving flags change.
+    static void Replay(string fixture, Action<bool, string> test)
+    {
+        var f = new Fixture();
+        using var session = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(fixture, "session.json")));
+        using var telemetry = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(fixture, "telemetry.json")));
+        var data = session.RootElement[0];
+        var info = data.GetProperty("DriverInfo");
+        var uid = info.GetProperty("DriverUserID").GetInt32();
+        var driver = info.GetProperty("Drivers").EnumerateArray().Single(x => x.GetProperty("UserID").GetInt32() == uid);
+        var real = new StringBuilder("---\nWeekendInfo:\n");
+        foreach (var section in new[] {"WeekendInfo", "DriverInfo"})
+        {
+            if (section == "DriverInfo") real.Append("DriverInfo:\n");
+            foreach (var property in data.GetProperty(section).EnumerateObject())
+                if (property.Value.ValueKind != JsonValueKind.Array && property.Value.ValueKind != JsonValueKind.Object)
+                    real.Append(" ").Append(property.Name).Append(": ").Append(property.Value).Append('\n');
+        }
+        real.Append(" Drivers:\n");
+        foreach (var row in info.GetProperty("Drivers").EnumerateArray())
+            foreach (var key in row.EnumerateObject()) real.Append(key.Name == "CarIdx" ? " - " : "   ").Append(key.Name).Append(": ").Append(key.Value).Append('\n');
+        real.Append("...\n");
+        f.Edit = _ => real.ToString();
+        foreach (var key in f.Telemetry.Keys.ToArray())
+        {
+            var channel = telemetry.RootElement[0].GetProperty(key);
+            var first = channel.GetProperty("value")[0];
+            f.Telemetry[key] = channel.GetProperty("varType").GetInt32() == 2 ? first.GetInt32() : first.GetBoolean();
+        }
+        test(f.Capture(0) == null, "offline real GT3 replay rejected");
+        f.Telemetry["IsOnTrack"] = f.Telemetry["IsOnTrackCar"] = true;
+        f.Telemetry["IsReplayPlaying"] = false;
+        var request = f.Capture(5000);
+        f.Send(request, 5000); f.Complete(request, uid, 5001);
+        var sample = f.Capture(5300)?.Value;
+        test(sample?.User == uid && sample.Rating == driver.GetProperty("IRating").GetInt32()
+            && sample.Safety == driver.GetProperty("LicSubLevel").GetInt32() / 100m,
+            "offline GT3 schema projection with simulated active flags");
+    }
+
     public static int Run(Action<string, bool, string> check)
     {
         int n = 0;
         void Test(bool ok, string detail) => check("SELF" + ++n, ok, detail);
+        var fixture = Environment.GetEnvironmentVariable("SELF_RATING_GT3_ARRAYS");
+        if (!string.IsNullOrEmpty(fixture)) Replay(fixture, Test);
         var f = new Fixture();
         var probe = f.Capture(0);
         Test(f.Send(probe, 0) == "{\"selfRatingProbe\":true}", "only discovery before permission");
@@ -81,8 +175,20 @@ internal static class SelfRatingTests
         f.Complete(offer, 42, 501);
         Test(f.Capture(180000) == null, "no second submission for acknowledged session");
         f.Weekend["SubSessionID"] = 24;
-        Test(f.Send(f.Capture(180001), 180001).Contains("selfRatingProbe"), "new session needs discovery");
+        Test(f.Capture(180001) == null && f.Send(f.Capture(185000), 185000).Contains("selfRatingProbe"), "new session needs discovery at next bounded read");
         foreach (var change in new Action<Fixture>[] {
+            x => x.Tick = 100, x => x.Damage = b => b[4] = 0,
+            x => x.Damage = b => b[0] = 3, x => x.Damage = b => b[21] = 1,
+            x => x.Other.Remove("UserID"), x => x.Driver.Remove("PaceCarIdx"),
+            x => x.Edit = s => s.Replace(" Category:", " Category: Road\n Category:"),
+            x => x.Edit = s => s.Replace("   UserID: 91", "   UserID: 91\n   UserID: 42"),
+            x => x.Edit = s => s.Replace("DriverInfo:", "\0DriverInfo:"),
+            x => x.Damage = b => b[19] = 127, x => x.Damage = b => b[23] = 127,
+            x => x.Damage = b => b[120] = 2, x => x.Damage = b => b[820] = 2,
+            x => x.Edit = s => s.Replace("...", ""), x => x.Edit = s => s.Replace("DriverInfo:", "DriverInfo:\nDriverInfo:"),
+            x => x.Edit = s => s.Replace("UserID: 42\n   IRating", "UserID: 91\n   UserID: 42\n   IRating"),
+            x => x.Edit = s => s.Replace(" Drivers:", " Drivers:\n - UserID: 42"),
+            x => { x.Telemetry["IsOnTrack"] = x.Telemetry["IsOnTrackCar"] = false; x.Telemetry["IsReplayPlaying"] = true; },
             x => x.Id = Pair(), x => x.Id = null, x => x.Frame.TransportSessionId = "changed", x => x.Frame.Session.IsInCar = false,
             x => x.Weekend["Category"] = "Road", x => x.Weekend["Category"] = "Formula", x => x.Weekend["SimMode"] = "replay",
             x => x.Weekend.Remove("Category"), x => x.Telemetry["IsReplayPlaying"] = true, x => x.Telemetry.Remove("IsOnTrack"),
