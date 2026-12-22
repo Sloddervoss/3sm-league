@@ -1,7 +1,7 @@
 import { ingestDenied, updatePaused, useFleetUpdates } from "@/features/control-room/connectors/updatePolicy";
 import { UpdateNotice } from "@/features/control-room/connectors/ConnectorUpdates";
 import { useLiveRowSizes } from "@/features/endurance/pitwall/test-premium/useLiveRowSizes";
-import { deviceHealthLost, useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
+import { deviceHealthLost, telemetryPollInterval, useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
 import { sourceInputFromV3, useSourceIdentity } from "@/features/endurance/pitwall/sourceIdentity";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { LanguageContext } from "@/i18n/languageContextCore";
@@ -232,7 +232,12 @@ export default function PitwallDeviceTestPage() {
       const cached = queryClient.getQueryData<SimHubDeviceDetail>(['pitwall-test', 'device', deviceId, user?.id]);
       return newestDeviceTelemetry(result, cached?.telemetry ?? null, deviceId!) ?? result;
     },
-    refetchInterval: 1_000,
+    refetchInterval: ({ state }) => {
+      const tele = state.data?.telemetry;
+      return state.error ? 1000 : telemetryPollInterval(
+        tele?.v3_normalized?.capturedAt ?? tele?.captured_at, tele?.received_at, state.dataUpdatedAt,
+      );
+    },
     retry:false, gcTime:0,
   });
 

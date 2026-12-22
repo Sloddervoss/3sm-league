@@ -1,4 +1,4 @@
-import { deviceHealthLost, useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
+import { deviceHealthLost, telemetryPollInterval, useTelemetryState } from "@/features/endurance/pitwall/telemetryState";
 import { sourceInputFromV3, useSourceIdentity } from "@/features/endurance/pitwall/sourceIdentity";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { WheelReports } from "@/features/personal-pitwall/WheelReports";
@@ -318,7 +318,12 @@ export default function PersonalPitwallPage() {
     queryKey: ["personal-pitwall", "detail", deviceId, user?.id, selected?.paused],
     enabled: Boolean(user) && Boolean(deviceId) && Boolean(selected?.fresh),
     queryFn: () => loadOwnerDeviceDetail(deviceId!),
-    refetchInterval: 1_000,
+    refetchInterval: ({ state }) => {
+      const tele = state.data?.telemetry;
+      return state.error ? 1000 : telemetryPollInterval(
+        tele?.v3_normalized?.capturedAt ?? tele?.captured_at, tele?.received_at, state.dataUpdatedAt,
+      );
+    },
     retry:false, gcTime:0,
   });
 

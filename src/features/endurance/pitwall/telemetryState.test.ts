@@ -1,10 +1,24 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { deviceHealthLost, telemetryState, useTelemetryState } from "./telemetryState";
+import { deviceHealthLost, telemetryState, useTelemetryState, telemetryPollInterval } from "./telemetryState";
 const epoch = Date.parse("2026-12-13T10:00:00Z");
 const iso = (ms: number) => new Date(epoch + ms).toISOString();
 const input = {scope:"A", received:iso(0), captured:iso(0), failed:false};
 afterEach(() => vi.useRealTimers());
+
+it("pulls the next poll forward before advice expires, without extending either deadline", () => {
+  const interval = (age: number) => telemetryPollInterval(iso(0), iso(410), epoch + age);
+  expect(interval(800)).toBe(1000);
+  const next = interval(2100);
+  expect(next).toBeGreaterThanOrEqual(500);
+  expect(2100 + next + 100).toBeLessThan(3000);
+  expect(telemetryState(input, epoch + 3000).canAdvise).toBe(false);
+  expect(interval(3000)).toBe(1000);
+  expect(interval(11000)).toBe(1000);
+  expect(telemetryPollInterval(iso(410), iso(0), epoch + 2100)).toBe(next);
+  expect(telemetryPollInterval(null, iso(0), epoch + 2100)).toBe(1000);
+  expect(telemetryPollInterval(iso(2500), iso(0), epoch + 2100)).toBe(1000);
+});
 it.each([[0,"live"],[2999,"live"],[3000,"delayed"],[3001,"delayed"],[9999,"delayed"],[10000,"stale"],[10001,"stale"]] as const)("age %i", (age,status) => {
   expect(telemetryState(input, epoch+age)).toMatchObject({status,canAdvise:status==="live"});
 });

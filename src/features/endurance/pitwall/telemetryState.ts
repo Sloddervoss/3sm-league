@@ -18,6 +18,18 @@ interface Frame {
 }
 const time = (value: unknown) => typeof value === "string" ? Date.parse(value) : NaN;
 
+// Plan from query completion, not Date.now() on every render: a changing
+// interval would repeatedly reset the query timer. Keep the usual 1 Hz,
+// leaving 350 ms for the round trip if the frame already arrived late.
+// Never refresh a timestamp or change the independent three-second cutoff.
+export function telemetryPollInterval(captured: unknown, received: unknown, updatedAt: number) {
+  const captureAge = updatedAt - time(captured);
+  const receiptAge = updatedAt - time(received);
+  const age = Math.max(captureAge, receiptAge);
+  if (!(captureAge >= 0 && receiptAge >= 0 && age < 2700)) return 1000;
+  return Math.min(1000, Math.max(300, 2650 - age));
+}
+
 export function deviceHealthLost(health: {
   received_at?: string | null;
   game_connected?: boolean | null;

@@ -1,5 +1,5 @@
 import { teamFuelComparison } from "./strategy/fuelVariants";
-import { useTelemetryState } from "./telemetryState";
+import { telemetryPollInterval, useTelemetryState } from "./telemetryState";
 import { useState, useMemo, useRef, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { sourceInputFromV3, telemetrySession, useSourceIdentity } from "./sourceIdentity";
@@ -124,7 +124,12 @@ export function usePitwallData(eventId: string, initialTeamId: string | null, ac
   const rpcQuery = useQuery({
     queryKey: ["pitwall", "rpc", eventId, selectedTeamId, actorId],
     enabled: Boolean(eventId) && Boolean(selectedTeamId),
-    refetchInterval: 1_000,
+    refetchInterval: ({ state }) => {
+      const tele = state.data?.telemetry;
+      return state.error ? 1000 : telemetryPollInterval(
+        state.data?.v3_normalized?.capturedAt ?? tele?.captured_at, tele?.received_at, state.dataUpdatedAt,
+      );
+    },
     retry: false,
     gcTime: 0,
     queryFn: async () => await fetchPitwallData(eventId, selectedTeamId!) as PitwallRpcResponse,
