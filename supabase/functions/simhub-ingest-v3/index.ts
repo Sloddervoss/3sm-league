@@ -468,7 +468,6 @@ Deno.serve(async (request) => {
       return jsonResponse(request, {
         accepted: true,
         receivedAt: row.received_at,
-        ...ratingAck,
         measurements,
         aggregates: aggregateStatus,
         ...(lineV1 && observationCapability.available ? { lineV1: true } : {}),
@@ -482,6 +481,7 @@ Deno.serve(async (request) => {
           ...(factsReady && pitVisitsV1 && observationCapability.available ? { pitFactsV1: pitVisitsV1 } : {}),
           ...upgrade,
         },
+        ...ratingAck,
       }, 202);
     }
 
