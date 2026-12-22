@@ -2608,6 +2608,14 @@ export type Database = {
         Args: { p_league_id?: string; p_user_id: string }
         Returns: number
       }
+      get_my_rating_sync: {
+        Args: never
+        Returns: boolean
+      }
+      set_my_rating_sync: {
+        Args: { p_enabled: boolean }
+        Returns: boolean
+      }
       get_my_visible_protests: {
         Args: never
         Returns: {

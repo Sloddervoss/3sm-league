@@ -725,6 +725,7 @@ namespace ThreeSM.EnduranceConnector
         public bool Posted { get; internal set; }
         // Explicit local pre-transport proof; Posted=false alone never authorizes fallback.
         public bool SafeToBypass { get; internal set; }
+        internal int RatingAck { get; set; }
         public int HttpStatus { get; internal set; }
         internal bool UpdateRequired { get; set; }
         public int BodyBytes { get; internal set; }
@@ -1694,6 +1695,7 @@ namespace ThreeSM.EnduranceConnector
                 ObservationSendStatus.NotDelivered, attemptId, diagnostic);
             result.Posted = true;
             result.HttpStatus = response.HttpStatus;
+            result.RatingAck = SelfRatingSync.ReadAck(response.HttpStatus, response.Body);
             result.Offered = envelope.Batch;
             result.Binding = envelope.Binding;
             result.BodyBytes = envelope.BodyBytes;

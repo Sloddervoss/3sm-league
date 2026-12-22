@@ -391,12 +391,17 @@ def main():
         'var pace = envelope.PaceCapture; var attemptUtc = DateTime.UtcNow; '
         'var result = await _observationHost.SendAsync(() => { envelope.PaceCapture = null; '
         'try { return SerializePermittedTelemetry(envelope, identity); } finally { envelope.PaceCapture = pace; } '
-        '}, endpoint, identity, attemptUtc, body => PitwallWire.AppendWithinBudget('
-        'PaceCaptureBuffer.AppendWithinBudget(body, pace), envelope.StopEvidence, MaxPayloadBytes), '
+        '}, endpoint, identity, attemptUtc, body => FinalizeV3(body, pace, envelope, identity), '
         '() => SendLegacyV3Async(envelope, endpoint, token, identity, cancellationToken), cancellationToken, '
         '() => WearEvidenceValid(envelope, identity)).ConfigureAwait(false);')
     sends = (
-        mixed and send.endswith('finally { Volatile.Write(ref _sendBusy, 0); }')
+        mixed and method(plugin_source, 'FinalizeV3') == (
+            'var normal = PitwallWire.AppendWithinBudget(PaceCaptureBuffer.AppendWithinBudget(body, pace), envelope.StopEvidence, MaxPayloadBytes); '
+            'return envelope.RatingOffer == null ? normal : _selfRating.Append(normal, envelope.RatingOffer, RatingAuthority(identity), _sessionId, _sendClock.ElapsedMilliseconds);')
+        and 'envelope.RatingOffer = _selfRating.Capture(RatingAuthority(producerIdentity), envelope,' in method(plugin_source, 'DataUpdate')
+        and 'result.RatingAck = SelfRatingSync.ReadAck(response.HttpStatus, response.Body);' in strip_comments(read(PLUGIN / 'ObservationSend.cs'))
+        and '_selfRating.Complete(envelope.RatingOffer, RatingAuthority(identity), _sessionId, result.RatingAck,' in send
+        and send.endswith('finally { Volatile.Write(ref _sendBusy, 0); }')
         and ordered(method(frame, 'BuildBody'), 'plan = Plan(coreBodyBytes, nowUtc);',
                     'if (!plan.HasMeasurements) return null;', 'return MeasurementJson.InjectIntoFrame(coreBodyJson, members);')
         and launch.startswith(
@@ -484,10 +489,12 @@ def main():
             end += 1
         return raw_plugin[start:end]
 
-    # Invert ONLY the reviewed visit observer, wear validation and authorization
+    # Invert ONLY the reviewed rating and visit observers, wear validation and authorization
     # changes. The additional full pin rejects relocation of these statements.
     # Runtime counterparts: DiagnosticsTests OH60/OH61 (disabled bytes + ACK).
     changes = [
+        ('body => FinalizeV3(body, pace, envelope, identity)', 'body => PitwallWire.AppendWithinBudget(PaceCaptureBuffer.AppendWithinBudget(body, pace),\n                            envelope.StopEvidence, MaxPayloadBytes)'),
+        ('                        if (envelope.RatingOffer != null && !cancellationToken.IsCancellationRequested)\n                            _selfRating.Complete(envelope.RatingOffer, RatingAuthority(identity), _sessionId,\n                                SelfRatingSync.ReadAck(readinessHttpStatus, responseBody), _sendClock.ElapsedMilliseconds);\n', ''),
         ('            var visitRequest = BeginVisitRequest(identity?.Binding);\n', ''),
         ('SerializePermittedTelemetry(envelope, identity)', 'SerializePermittedTelemetry(envelope)'),
         ('out measurementPlan,\n                        () => WearEvidenceValid(envelope, identity));', 'out measurementPlan);'),
@@ -507,10 +514,10 @@ def main():
         and hashlib.sha256(reconstructed.encode()).hexdigest()
         == "4546795813ddf0fbee89958a70b38fc74716dce0fd63e511611d07a5a44b4123"
         and hashlib.sha256(legacy_body.encode()).hexdigest()
-        == "93254c400419c2e9e39de0f0b9ddb0ff17517b446970c361f05f49b6544645c2"
+        == "15c56502351761a4cb1f414d06ae59eb029773b89318b4aee0af20165ae8e8b1"
         and hashlib.sha256(method_body("SendAsync").encode()).hexdigest()
         == "a7f3d09c5e8fcb00a4b805b94f54ad2dfc2f435c4b155486099ab4caee8fd303",
-        'legacy body pinned; reversing visit/wear/authority edits recovers 198f572a; bridge unchanged')
+        'legacy body pinned; reversing rating/visit/wear/authority edits recovers 198f572a; bridge unchanged')
 
     release = (ROOT / 'release.sh').read_bytes().decode('utf-8')
     updater = ROOT / (PLUGIN.name + '.Updater')
@@ -522,12 +529,13 @@ def main():
         lists = re.findall(r'/' + re.escape(project.name) + r'/\{([^}]+)\}', release)
         return len(lists) == 1 and sorted(lists[0].split(',')) == sorted(names + [project.name + '.csproj'])
 
-    # Exact inverse of the three additions to the 198f572a SCP list; nothing
+    # Exact inverse of the additions to the 198f572a SCP list; nothing
     # outside those positions (including the updater command) may change.
     previous_release = release
     additions_present = True
     for anchor, additions in [('MeasurementOutbox.cs', 'MeasurementSplit.cs'),
                               ('TelemetrySampler.cs', 'LineMeasurement.cs'),
+                              ('RawChannelReader.cs', 'SelfRatingSync.cs'),
                               ('PitVisitLearner.cs', 'PitGateTracker.cs,PitFactWire.cs,PitVisitDelivery.cs,PitVisitDeliveryWire.cs')]:
         additions_present &= previous_release.count(f',{anchor},{additions},') == 1
         previous_release = previous_release.replace(f',{anchor},{additions},', f',{anchor},', 1)

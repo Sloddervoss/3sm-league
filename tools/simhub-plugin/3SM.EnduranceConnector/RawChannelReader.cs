@@ -622,7 +622,7 @@ namespace ThreeSM.EnduranceConnector
             return GetMember(telemetry, channel);
         }
 
-        private static object GetMember(object target, string member)
+        internal static object GetMember(object target, string member)
         {
             if (target == null || string.IsNullOrEmpty(member)) return null;
             var dictionary = target as IDictionary;

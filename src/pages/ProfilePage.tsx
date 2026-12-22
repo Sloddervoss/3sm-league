@@ -11,6 +11,7 @@ import { Navigate, Link as RouterLink } from "react-router-dom";
 import { useEnduranceCapabilities } from "@/features/endurance/repository/capabilitiesRepository";
 import { profileWriteErrorMessage, unlinkOwnDiscordRpc, updateOwnRacingProfileRpc } from "@/features/profile/profileRpc";
 import { canEditRatingsFromSource, ownRacingProfilePayload, ratingSourceLabel } from "@/features/profile/ratingOwnership";
+import { RatingSync } from "@/features/profile/RatingSync";
 import { useJoinTeam, useLeaveTeam } from "@/features/profile/useTeamAssignment";
 
 type ProfileRow = {
@@ -503,7 +504,7 @@ const ProfilePage = () => {
                       <p className="text-xs text-blue-300/90 mt-1 flex items-start gap-1.5">
                         <Info className="w-3 h-3 shrink-0 mt-0.5" />
                         <span>
-                          Deze waarde komt uit de resultatenimport{ratingsUpdatedAt ? ` (${ratingsUpdatedAt})` : ""} en kan hier niet worden aangepast. Klopt hij niet? Vraag een beheerder om de import opnieuw te draaien.
+                          <span>Deze waarde is automatisch bijgewerkt en kan hier niet worden aangepast.</span> {ratingsUpdatedAt && `(${ratingsUpdatedAt})`}
                         </span>
                       </p>
                     ) : (
@@ -527,11 +528,19 @@ const ProfilePage = () => {
                     />
                     <p className="text-xs text-muted-foreground mt-1">
                       {ratingsFromImport
-                        ? "Ook de Safety Rating komt uit de import en is hier alleen-lezen."
+                        ? "Ook de Safety Rating is automatisch bijgewerkt en hier alleen-lezen."
                         : "Format: letter + getal (A 4.50, B 3.20), waarde 0.00–5.00."}
                     </p>
                   </div>
                 </div>
+                {profile && (
+                  <RatingSync
+                    key={`${user.id}:${profile.iracing_id}`}
+                    savedId={profile.iracing_id?.toString() ?? null}
+                    draftId={iracingId}
+                    savingProfile={updateProfile.isPending}
+                  />
+                )}
               </motion.div>
             </div>
 
