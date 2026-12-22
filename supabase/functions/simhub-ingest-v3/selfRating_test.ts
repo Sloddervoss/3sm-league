@@ -99,6 +99,19 @@ Deno.test("private self rating is isolated from V3 persistence and its ACK", asy
       ok(!/private-marker|playerCarIdx|iRating|safetyRating/.test(JSON.stringify(ack)));
       return ack;
     };
+    // Optional cross-language gate: feed actual connector bodies through the
+    // HTTP entry point and export only the resulting synthetic RPC arguments.
+    const dir = Deno.env.get("SELF_RATING_WIRE_TEST");
+    if (dir) {
+      reply = 42;
+      for (const kind of ["probe", "sample"]) {
+        const wire = JSON.parse(await Deno.readTextFile(`${dir}/${kind}.json`));
+        equal((await run(wire)).selfRatingUserId, 42);
+        equal(args.length, 1);
+        await Deno.writeTextFile(`${dir}/${kind}.rpc`, JSON.stringify(args[0]));
+      }
+      reply = sample.userId;
+    }
     const baseline = await run({});
     const ordinary = [...persisted];
     ok(!("selfRatingUserId" in baseline));
