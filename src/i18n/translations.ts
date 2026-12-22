@@ -3,12 +3,6 @@ export type Language = "nl" | "en";
 export const LANGUAGE_STORAGE_KEY = "3sm-language";
 
 const exactTranslations: Record<string, string> = {
-  "Mijn iRating via SimHub bijwerken": "Update my iRating via SimHub",
-  "Als je zelf rijdt, werkt je gekoppelde SimHub alleen jouw iRating, licentieklasse en Safety Rating voor Sports Car bij op je profiel. Dit is een momentopname tijdens de sessie, geen einduitslag.": "When you drive, your paired SimHub updates only your own Sports Car iRating, license class and Safety Rating on your profile. This is a session snapshot, not a final result.",
-  "Je keuze geldt direct. Bij een ander Customer ID moet je opnieuw toestemming geven.": "Your choice takes effect immediately. Changing your Customer ID requires new consent.",
-  "Sla eerst je eigen geldige iRacing Customer ID op.": "Save your own valid iRacing Customer ID first.",
-  "Instelling onbekend. Controleer of je Customer ID uniek is en probeer opnieuw.": "Setting unknown. Check that your Customer ID is unique and try again.",
-  "Synchronisatie opslaan...": "Saving sync preference...",
   "Deze waarde is automatisch bijgewerkt en kan hier niet worden aangepast.": "This value was updated automatically and cannot be edited here.",
   "Ook de Safety Rating is automatisch bijgewerkt en hier alleen-lezen.": "The Safety Rating was also updated automatically and is read-only here.",
 

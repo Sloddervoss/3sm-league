@@ -11,7 +11,6 @@ import { Navigate, Link as RouterLink } from "react-router-dom";
 import { useEnduranceCapabilities } from "@/features/endurance/repository/capabilitiesRepository";
 import { profileWriteErrorMessage, unlinkOwnDiscordRpc, updateOwnRacingProfileRpc } from "@/features/profile/profileRpc";
 import { canEditRatingsFromSource, ownRacingProfilePayload, ratingSourceLabel } from "@/features/profile/ratingOwnership";
-import { RatingSync } from "@/features/profile/RatingSync";
 import { useJoinTeam, useLeaveTeam } from "@/features/profile/useTeamAssignment";
 
 type ProfileRow = {
@@ -541,14 +540,6 @@ const ProfilePage = () => {
                     </p>
                   </div>
                 </div>
-                {profile && (
-                  <RatingSync
-                    key={`${user.id}:${profile.iracing_id}`}
-                    savedId={profile.iracing_id?.toString() ?? null}
-                    draftId={iracingId}
-                    savingProfile={updateProfile.isPending}
-                  />
-                )}
               </motion.div>
             </div>
 
