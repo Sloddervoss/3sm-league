@@ -12,6 +12,8 @@ createdb rating_disposable
 psql -X -q -v ON_ERROR_STOP=1 -d rating_disposable -f 20261222090812_simhub_self_rating.sql
 if [[ ${1:-} == --automatic ]]; then
   psql -X -q -v ON_ERROR_STOP=1 -d rating_disposable -f 20261222185521_automatic_linked_rating.sql
+elif [[ ${1:-} == --categories ]]; then
+  psql -X -q -v ON_ERROR_STOP=1 -d rating_disposable -f 20261222192127_driver_category_ratings.sql
 elif [[ ${1:-} == --wire ]]; then
   export SELF_RATING_WIRE_TEST="$work"
   SELF_RATING_FIXTURES="$work" dotnet run --no-build --project ../../tools/simhub-plugin/3SM.EnduranceConnector.DiagnosticsTests -- --only-driver-ratings
