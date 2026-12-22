@@ -1,9 +1,10 @@
 using System;
-using System.Collections;
+using System.Collections.Generic;
+using System.IO;
 using System.Globalization;
 using System.Runtime.Serialization;
 using System.Text;
-using static ThreeSM.EnduranceConnector.RawChannelReader;
+using Fields = System.Collections.Generic.Dictionary<string, string>;
 
 namespace ThreeSM.EnduranceConnector
 {
@@ -35,11 +36,12 @@ namespace ThreeSM.EnduranceConnector
         private string _transport;
         private int _subSession;
         private long _nextProbe, _expires;
-        private int _expected;
+        private int _expected, _probeTick;
+        private long _nextRead;
         private bool _delivered;
         private Offer _pending;
 
-        internal Offer Capture(ObservationProducerIdentity pair, TelemetryEnvelopeV3 frame, object snapshot, long now)
+        internal Offer Capture(ObservationProducerIdentity pair, TelemetryEnvelopeV3 frame, Func<IrSdkImage> read, long now)
         {
             _pending = null;
             try
@@ -50,6 +52,7 @@ namespace ThreeSM.EnduranceConnector
                 {
                     _pair = pair?.RatingScope;
                     _transport = frame.TransportSessionId;
+                    _nextRead = 0;
                     _expected = 0;
                     _delivered = false;
                 }
@@ -57,93 +60,147 @@ namespace ThreeSM.EnduranceConnector
                 // to the persistent observation ledger and its generation history.
                 if (pair == null || !pair.HasAuthorization
                     || string.IsNullOrEmpty(_transport) || frame.Session?.IsInCar != true) return null;
-                var raw = GetMember(snapshot, "RawData");
-                var session = GetMember(raw, "SessionData");
-                var weekend = GetMember(session, "WeekendInfo");
+                if (now >= _expires) _expected = 0;
+                if (now < _nextRead || (_expected == 0 && now < _nextProbe)) return null;
+                _nextRead = now + 5000; // Bound retries even on malformed or missing data.
+                var image = read();
+                if (image == null || image.ReadScalar("IsOnTrack", IrSdkImage.TypeBool) != 1
+                    || image.ReadScalar("IsOnTrackCar", IrSdkImage.TypeBool) != 1
+                    || image.ReadScalar("IsReplayPlaying", IrSdkImage.TypeBool) != 0) return null;
+                int player = (int)(image.ReadScalar("PlayerCarIdx", IrSdkImage.TypeInt) ?? -1);
+                if (player < 0 || player > 63) return null;
+                var weekend = new Fields();
+                var info = new Fields();
+                var rows = new List<Fields>();
+                if (!Session(image.RatingSessionInfo(), weekend, info, rows, player, _expected)) return null;
                 var sub = Integer(weekend, "SubSessionID");
-                if (sub < 1 || (GetMember(weekend, "Category") as string) != "SportsCar"
-                    || (GetMember(weekend, "SimMode") as string) != "full") return null;
+                if (sub < 1 || weekend["Category"] != "SportsCar" || weekend["SimMode"] != "full") return null;
                 if (sub != _subSession)
                 {
                     _subSession = sub;
                     _expected = 0;
                     _delivered = false;
                 }
-                if (_delivered || (_expected == 0 && now < _nextProbe)) return null;
-                var telemetry = GetMember(raw, "Telemetry");
-                if (!Flag(telemetry, "IsOnTrack", true) || !Flag(telemetry, "IsOnTrackCar", true)
-                    || !Flag(telemetry, "IsReplayPlaying", false)) return null;
-                var player = Integer(telemetry, "PlayerCarIdx");
-                var info = GetMember(session, "DriverInfo");
-                if (player < 0 || player > 63 || Integer(info, "DriverCarIdx") != player
-                    || Integer(info, "PaceCarIdx") == player) return null;
-                if (now >= _expires) _expected = 0;
+                int pace = Integer(info, "PaceCarIdx");
+                if (_delivered || Integer(info, "DriverCarIdx") != player || pace == player || pace >= 128
+                    || (pace < 0 && info["PaceCarIdx"] != "-1")) return null;
                 if (_expected == 0)
                 {
                     if (now < _nextProbe) return null;
+                    _probeTick = image.TickCount;
+                    _nextRead = now;
                     return _pending = new Offer { Captured = now };
                 }
-                var sample = ReadOwnDriver(info, player, _expected);
+                if (image.TickCount <= _probeTick) return null;
+                var sample = ReadOwnDriver(info, rows, player, _expected);
                 return sample == null ? null : (_pending = new Offer { Captured = now, Value = sample });
             }
             catch { return null; } // A malformed SDK tree must not cost a normal frame.
         }
 
-        // Use the canonical SDK tree only. DriverUserID is the local user, not
+        // Strict subset of the SDK's line-oriented YAML, not a general YAML loader.
+        // Only project rating fields for the player slot after a positive ACK.
+        private static bool Session(string text, Fields weekend, Fields info, List<Fields> rows, int player, int expected)
+        {
+            if (text == null || text.IndexOf('\0') >= 0) return false;
+            var input = new StringReader(text);
+            if (input.ReadLine() != "---") return false;
+            bool sawWeekend = false, sawInfo = false, drivers = false;
+            Fields section = null, row = null;
+            string line;
+            for (int n = 0; n < 32768 && (line = input.ReadLine()) != null; n++)
+            {
+                if (line.Length == 0) continue;
+                if (line == "...") return sawWeekend && sawInfo && rows.Count > 0 && input.ReadToEnd().Trim().Length == 0;
+                if (line[0] != ' ')
+                {
+                    if (!line.EndsWith(":", StringComparison.Ordinal)) return false;
+                    section = null;
+                    if (line == "WeekendInfo:")
+                    {
+                        if (sawWeekend) return false;
+                        sawWeekend = true;
+                        section = weekend;
+                    }
+                    if (line == "DriverInfo:")
+                    {
+                        if (sawInfo) return false;
+                        sawInfo = true;
+                        section = info;
+                    }
+                    continue;
+                }
+                if (section == null) continue;
+                if (section == info && line == " Drivers:")
+                {
+                    if (drivers) return false;
+                    drivers = true;
+                    continue;
+                }
+                if (section == info && drivers)
+                {
+                    const string prefix = " - CarIdx: ";
+                    if (line.StartsWith(prefix, StringComparison.Ordinal))
+                    {
+                        if (rows.Count >= 128) return false;
+                        row = new Fields { ["CarIdx"] = line.Substring(prefix.Length) };
+                        rows.Add(row);
+                        continue;
+                    }
+                    if (row == null || !line.StartsWith("   ", StringComparison.Ordinal) || line.StartsWith("    ", StringComparison.Ordinal)) return false;
+                    int colon = line.IndexOf(':');
+                    if (colon < 4) return false;
+                    string key = line.Substring(3, colon - 3);
+                    if (key == "CarIdx") return false;
+                    if (key != "UserID" && (expected == 0 || Integer(row, "CarIdx") != player
+                        || (key != "CarIsAI" && key != "CarIsPaceCar" && key != "IsSpectator" && key != "IRating"
+                            && key != "LicLevel" && key != "LicSubLevel" && key != "LicString"))) continue;
+                    row.Add(key, line.Substring(colon + 1).Trim());
+                }
+                else if (line.Length > 1 && line[1] != ' ')
+                {
+                    int colon = line.IndexOf(':');
+                    if (colon < 2) return false;
+                    string key = line.Substring(1, colon - 1);
+                    if (key == "Drivers") return false;
+                    if (key == "Category" || key == "SimMode" || key == "SubSessionID" || key == "DriverCarIdx"
+                        || key == "DriverUserID" || key == "PaceCarIdx") section.Add(key, line.Substring(colon + 1).Trim());
+                }
+            }
+            return false;
+        }
+
+        // DriverUserID is the local user, not
         // necessarily the driver currently occupying a shared car.
-        private static Sample ReadOwnDriver(object info, int player, int expected)
+        private static Sample ReadOwnDriver(Fields info, List<Fields> rows, int player, int expected)
         {
             if (Integer(info, "DriverUserID") != expected) return null;
-            var rows = GetMember(info, "Drivers") as IEnumerable;
-            if (rows == null) return null;
-            object own = null;
-            int count = 0;
+            Fields own = null;
             foreach (var row in rows)
             {
-                if (++count > 128) return null;
                 var index = Integer(row, "CarIdx");
                 if (index < 0 || index >= 128) return null;
                 var user = Integer(row, "UserID");
+                if (user < 0 && row["UserID"] != "-1") return null;
                 if (index != player && user != expected) continue;
                 if (own != null || index != player || user != expected) return null;
                 own = row;
             }
-            if (own == null || !Flag(own, "IsSpectator", false) || !Flag(own, "CarIsAI", false)
-                || !Flag(own, "CarIsPaceCar", false)) return null;
+            if (own == null || own["IsSpectator"] != "0" || own["CarIsAI"] != "0" || own["CarIsPaceCar"] != "0") return null;
             var rating = Integer(own, "IRating");
             var level = Integer(own, "LicLevel");
             var sr = Integer(own, "LicSubLevel");
             if (rating < 2 || rating > 20000 || level < 1 || level > 20 || sr < 100 || sr > 499) return null;
             var license = "RDCBA"[(level - 1) / 4].ToString();
-            var text = GetMember(own, "LicString");
-            if (text != null && text as string != license + " " + (sr / 100m).ToString("0.00", CultureInfo.InvariantCulture)) return null;
+            if (own.TryGetValue("LicString", out var text) && text != license + " " + (sr / 100m).ToString("0.00", CultureInfo.InvariantCulture)) return null;
             return new Sample { User = expected, Player = player, Driver = player, Car = player,
                 Rating = rating, License = license, Safety = sr / 100m };
         }
 
-        private static int Integer(object source, string key)
+        private static int Integer(Fields source, string key)
         {
-            return Integer(GetMember(source, key));
-        }
-
-        private static int Integer(object value)
-        {
-            if (value is int) return (int)value;
-            if (value is decimal)
-            {
-                var d = (decimal)value;
-                return d >= 0 && d <= int.MaxValue && d == (int)d ? (int)d : -1;
-            }
-            int number;
-            if (value is string && int.TryParse((string)value, NumberStyles.None, CultureInfo.InvariantCulture, out number)) return number;
-            var n = value is string ? null : CaptureNumber(value);
-            return n >= 0 && n <= int.MaxValue && n == (int)n.Value ? (int)n.Value : -1;
-        }
-
-        private static bool Flag(object source, string key, bool expected)
-        {
-            var value = GetMember(source, key);
-            return value is bool ? (bool)value == expected : Integer(value) == (expected ? 1 : 0);
+            return source.TryGetValue(key, out var value) && int.TryParse(value, NumberStyles.None,
+                CultureInfo.InvariantCulture, out var number) ? number : -1;
         }
 
         internal string Append(string body, Offer offer, ObservationProducerIdentity current, string transport, long now)

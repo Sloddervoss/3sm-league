@@ -192,6 +192,22 @@ namespace ThreeSM.EnduranceConnector
             return variables;
         }
 
+        // Only used on the private rating copy, never on Snapshot's recycled buffer.
+        internal string RatingSessionInfo()
+        {
+            int size = BitConverter.ToInt32(_image, 16), start = BitConverter.ToInt32(_image, 20);
+            int table = BitConverter.ToInt32(_image, 28);
+            if (!Connected || TickCount <= 0 || HeaderVersion != 2
+                || VariableCount != BitConverter.ToInt32(_image, 24)
+                || start < 112 || size <= 0 || size > 1024 * 1024 || start > _length - size
+                || table < 112 || _dataOffset < 112
+                || (start < table + VariableCount * VariableHeaderSize && table < start + size)
+                || (start < _dataOffset + _dataLength && _dataOffset < start + size)
+                || (table < _dataOffset + _dataLength && _dataOffset < table + VariableCount * VariableHeaderSize)) return null;
+            // Only ASCII keys, numbers and enum labels are significant (CP1252 or UTF-8).
+            return Encoding.ASCII.GetString(_image, start, size).TrimEnd('\0');
+        }
+
         public bool HasVariable(string name)
         {
             return !string.IsNullOrEmpty(name) && _variables != null && _variables.ContainsKey(name);
@@ -500,6 +516,25 @@ namespace ThreeSM.EnduranceConnector
                 }
                 _lastError = null;
                 return image;
+            }
+        }
+
+        // CaptureV3 has already opened the view. Never reconnect, change LastError,
+        // or overwrite the normal telemetry buffer for an optional rating read.
+        internal IrSdkImage RatingSnapshot()
+        {
+            lock (_gate)
+            {
+                if (_view == null || _view.Capacity < 112 || _view.Capacity > MaxMapBytes) return null;
+                int version = _view.ReadInt32(12);
+                var copy = new byte[(int)_view.Capacity];
+                if (_view.ReadArray(0, copy, 0, copy.Length) != copy.Length) return null;
+                var image = IrSdkImage.Parse(copy, copy.Length);
+                if (image == null || !image.Connected || BitConverter.ToInt32(copy, 12) != version) return null;
+                // Reject a rotating or disconnected map and a concurrent YAML update.
+                for (int i = 0; i < 112; i += 4)
+                    if (_view.ReadInt32(i) != BitConverter.ToInt32(copy, i)) return null;
+                return _view.ReadInt32(12) == version ? image : null;
             }
         }
 
